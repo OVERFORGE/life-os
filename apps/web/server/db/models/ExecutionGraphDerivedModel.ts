@@ -13,11 +13,18 @@ export interface IGraphNodeSubdoc {
   status: "pending" | "completed" | "blocked" | "in_progress";
   dependencies: string[]; // Node IDs that this node depends upon
   appliedVersion: number;
+  dueDate?: string | null;
+  goalId?: string | null;
+  parentTaskId?: string | null;
+  nature?: "habit" | "deliverable" | "task" | null;
+  energyCost?: number | null;
+  estimatedDuration?: number | null;
 }
 
 export interface IExecutionGraphDerivedDoc extends Document {
   graphId: string;
   userId: string;
+  graphCacheVersion: number;
   nodes: IGraphNodeSubdoc[];
   unblockedTaskIds: string[];
   appliedGraphRevision: number;
@@ -44,6 +51,12 @@ const GraphNodeSchema = new Schema<IGraphNodeSubdoc>(
     },
     dependencies: [{ type: String }],
     appliedVersion: { type: Number, default: 0 },
+    dueDate: { type: String, default: null },
+    goalId: { type: String, default: null },
+    parentTaskId: { type: String, default: null },
+    nature: { type: String, enum: ["habit", "deliverable", "task"], default: null },
+    energyCost: { type: Number, default: null },
+    estimatedDuration: { type: Number, default: null },
   },
   { _id: false }
 );
@@ -60,6 +73,10 @@ const ExecutionGraphDerivedSchema = new Schema<IExecutionGraphDerivedDoc>(
       type: String,
       required: true,
       index: true,
+    },
+    graphCacheVersion: {
+      type: Number,
+      default: 2,
     },
     nodes: [GraphNodeSchema],
     unblockedTaskIds: [{ type: String }],

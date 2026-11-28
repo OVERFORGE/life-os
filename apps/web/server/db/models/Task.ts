@@ -66,12 +66,29 @@ const TaskSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Task-to-task blocking dependencies (IDs of prerequisite tasks that must finish first)
+    dependencies: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Task",
+      },
+    ],
+
     // ISO Date strings for when to fire push reminders
     reminders: [{ type: Date }],
 
     metadata: {
-      energyCost: { type: Number, default: null },        // 1-10: how draining
+      energyCost: { type: Number, default: null },        // 1-5: how draining
       estimatedDuration: { type: Number, default: null }, // minutes
+      energyCostSource: {
+        type: String,
+        enum: ["USER_EXPLICIT", "LEARNED_PERSONAL", "RESEARCH_HEURISTIC", "LLM_PREDICTED"],
+        default: null,
+      },
+      actualEnergyCost: { type: Number, min: 1, max: 5, default: null },
+      actualDurationMinutes: { type: Number, min: 1, default: null },
+      categoryKey: { type: String, default: null },
+      archetypeKey: { type: String, default: null },
     },
 
     // Inline subtasks (lightweight checklist items, not full Task documents)

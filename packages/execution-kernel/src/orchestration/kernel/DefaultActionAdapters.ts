@@ -32,8 +32,14 @@ function assertDatabaseConnected(actionType: string): void {
  */
 export class CreateTaskAdapter implements IKernelActionAdapter {
   async validatePreconditions(proposal: ActionProposal, userId: string): Promise<{ valid: boolean; reason?: string }> {
-    if (!proposal.payload?.title || typeof proposal.payload.title !== "string") {
-      return { valid: false, reason: "Task title is required" };
+    const { validateAndNormalizeTaskCreate } = await import("../../validation/TaskSchemaValidator");
+    const schemaCheck = validateAndNormalizeTaskCreate(proposal.payload || {}, {
+      timezone: proposal.payload?.timezone,
+      referenceTimeMs: proposal.payload?.referenceTimeMs,
+      explicitPriorityProvided: Boolean(proposal.payload?.explicitPriorityProvided || proposal.payload?.priority),
+    });
+    if (!schemaCheck.valid) {
+      return { valid: false, reason: schemaCheck.errors.join(" ") };
     }
 
     // Enforce Domain Duplicate Conflict Policy (Invariant S-4 / Phase 4)

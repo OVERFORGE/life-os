@@ -1,17 +1,9 @@
 import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
-import { PhaseHistory } from "@/features/insights/models/PhaseHistory";
-import { segmentLifeEras } from "@/features/insights/engine/segmentLifeEras";
-import { nameLifeEra } from "@/features/insights/engine/nameLifeEra";
-import { explainLifeEra } from "@/features/insights/engine/explainLifeEra";
-
-function daysBetween(a: string, b: string) {
-  const d1 = new Date(a);
-  const d2 = new Date(b);
-  const diff = Math.abs(d2.getTime() - d1.getTime());
-  return Math.max(1, Math.ceil(diff / (1000 * 60 * 60 * 24)));
-}
+import { LifeEraModel } from "@/server/db/models/LifeEraModel";
+import { StateHistoryModel } from "@/server/db/models/StateHistoryModel";
+import { lifeEraEngine } from "@life-os/execution-kernel";
 
 export async function GET() {
   const session = await getAuthSession();
@@ -19,37 +11,40 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const userId = String(session.user.id);
   await connectDB();
 
-  const phases = await PhaseHistory.find({ userId: session.user.id })
-    .sort({ startDate: 1 })
-    .lean();
+  const [persistedEras, blocks] = await Promise.all([
+    LifeEraModel.find({ userId }).sort({ fromDate: 1 }).lean(),
+    StateHistoryModel.find({ userId }).sort({ startDate: 1 }).lean(),
+  ]);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const timeline = blocks.map((b: any) => ({
+    ...b,
+    _id: String(b._id),
+    phase: b.state,
+    isCurrent: !b.endDate,
+  }));
 
-  const enriched = phases.map((p) => {
-    const end = p.endDate || today;
-    return {
-      ...p,
-      durationDays: daysBetween(p.startDate, end),
-      isCurrent: !p.endDate,
-    };
-  });
+  if (persistedEras.length > 0) {
+    return NextResponse.json({ eras: persistedEras, timeline });
+  }
 
-  const rawEras = segmentLifeEras(enriched);
+  const computedEras = lifeEraEngine.segment(
+    blocks.map((b: any) => ({
+      state: b.state,
+      startDate: b.startDate,
+      endDate: b.endDate,
+      durationDays: b.durationDays,
+      confidence: b.confidence,
+      avgCapacity: b.avgCapacity ?? null,
+      avgStrain: b.avgStrain ?? null,
+      avgSleepRecovery: b.avgSleepRecovery ?? null,
+      avgExecutionVelocity: b.avgExecutionVelocity ?? null,
+      avgMood: b.avgMood ?? null,
+      reason: b.reason ?? "",
+    }))
+  );
 
-  const eras = rawEras.map((era, i) => {
-    const prev = i > 0 ? rawEras[i - 1] : null;
-
-    return {
-      ...era,
-      narrative: nameLifeEra(era),
-      explanation: explainLifeEra(era, prev),
-    };
-  });
-
-  return NextResponse.json({
-    eras,
-    timeline: enriched,
-  });
+  return NextResponse.json({ eras: computedEras, timeline });
 }

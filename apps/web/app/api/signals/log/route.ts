@@ -12,8 +12,11 @@ const CORE_SIGNAL_MAP: Record<string, { path: string }> = {
   mood: { path: "mental.mood" },
   energy: { path: "mental.energy" },
   stress: { path: "mental.stress" },
+  anxiety: { path: "mental.anxiety" },
+  focus: { path: "mental.focus" },
 
   sleepHours: { path: "sleep.hours" },
+  sleepQuality: { path: "sleep.quality" },
   sleepTime: { path: "sleep.sleepTime" },
   wakeTime: { path: "sleep.wakeTime" },
 

@@ -3,14 +3,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  Check,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Copy,
   ExternalLink,
+  Radio,
   RefreshCw,
   Search,
-  Radio,
 } from "lucide-react";
 
 interface TraceSummary {
@@ -66,12 +68,7 @@ interface TraceDetailResponse {
   };
 }
 
-type InspectorTab =
-  | "io"
-  | "llm"
-  | "kernel_outbox"
-  | "frontend"
-  | "workers";
+type TraceWideTab = "llm" | "kernel_outbox" | "frontend" | "workers";
 
 const STATUS_BADGE: Record<string, string> = {
   COMPLETED: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
@@ -81,6 +78,9 @@ const STATUS_BADGE: Record<string, string> = {
   RUNNING: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
 };
 
+const PRE_STYLE =
+  "p-3 rounded-lg bg-stone-900 border border-stone-800 whitespace-pre-wrap break-words text-xs font-mono leading-relaxed";
+
 export default function AdminObservabilityPage() {
   const [traces, setTraces] = useState<TraceSummary[]>([]);
   const [loadingList, setLoadingList] = useState(true);
@@ -88,13 +88,23 @@ export default function AdminObservabilityPage() {
   const [detail, setDetail] = useState<TraceDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [activeStepIdx, setActiveStepIdx] = useState<number>(0);
-  const [activeTab, setActiveTab] = useState<InspectorTab>("io");
+  const [traceWideTab, setTraceWideTab] = useState<TraceWideTab>("llm");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [surfaceFilter, setSurfaceFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [liveFollow, setLiveFollow] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleCopy = useCallback(async (key: string, payload: unknown) => {
+    try {
+      const text = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch (_) {}
+  }, []);
 
   const loadTraces = useCallback(async () => {
     try {
@@ -185,7 +195,7 @@ export default function AdminObservabilityPage() {
             LifeOS Observability Inspector
           </h1>
           <p className="text-xs text-stone-400 mt-1">
-            Inspect LangGraph transitions, LangChain prompts, Kernel audits, Outbox events, and delivered frontend payloads.
+            Walk step-by-step from Ingress → Intent → Routing → Kernel/Providers → Synthesis → Frontend Delivery.
           </p>
         </div>
 
@@ -259,7 +269,7 @@ export default function AdminObservabilityPage() {
       {/* Main 3-Pane Debugger */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Interaction Feed */}
-        <div className="lg:col-span-4 bg-stone-950 border border-stone-800 rounded-xl overflow-hidden flex flex-col max-h-[75vh]">
+        <div className="lg:col-span-4 bg-stone-950 border border-stone-800 rounded-xl overflow-hidden flex flex-col max-h-[82vh]">
           <div className="px-3 py-2.5 border-b border-stone-800 text-[11px] font-mono uppercase tracking-wider text-stone-400 flex items-center justify-between">
             <span>Recent Interactions ({traces.length})</span>
             {loadingList && <span className="text-amber-400">Loading...</span>}
@@ -307,7 +317,7 @@ export default function AdminObservabilityPage() {
           </div>
         </div>
 
-        {/* Center + Right: Step Timeline & Component Inspector */}
+        {/* Right: Complete Trace Inspection */}
         <div className="lg:col-span-8 space-y-4">
           {!detail ? (
             <div className="bg-stone-950 border border-stone-800 rounded-xl p-10 text-center text-xs text-stone-500">
@@ -315,14 +325,14 @@ export default function AdminObservabilityPage() {
             </div>
           ) : (
             <>
-              {/* Trace Summary Banner */}
-              <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="text-xs font-mono text-stone-400">
+              {/* Trace Summary + Copy Full Trace + LangSmith */}
+              <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="text-xs font-mono text-stone-400 break-all">
                     Trace <span className="text-stone-200">{detail.trace.traceId}</span> · Exec{" "}
                     <span className="text-stone-200">{detail.trace.executionId}</span>
                   </div>
-                  <div className="text-sm font-semibold text-stone-100">
+                  <div className="text-sm font-semibold text-stone-100 break-words">
                     {detail.trace.userMessagePreview || detail.trace.terminationReason || "Execution Run"}
                   </div>
                   <div className="text-[11px] font-mono text-stone-400">
@@ -331,23 +341,47 @@ export default function AdminObservabilityPage() {
                     {detail.trace.durationMs}ms
                   </div>
                 </div>
-                {detail.trace.langsmithUrl && (
-                  <a
-                    href={detail.trace.langsmithUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-mono hover:bg-amber-500/25"
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy("full_trace", detail)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-200 text-xs font-mono"
                   >
-                    Open in LangSmith <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
+                    {copiedKey === "full_trace" ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copied Full Trace
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Full Trace JSON
+                      </>
+                    )}
+                  </button>
+                  {detail.trace.langsmithUrl && (
+                    <a
+                      href={detail.trace.langsmithUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-mono hover:bg-amber-500/25"
+                    >
+                      Open in LangSmith <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
               </div>
 
-              {/* Stepper Controls & Timeline */}
-              <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 space-y-3">
+              {/* Section 1: Step-by-Step Debugger (Updates Selected Step Immediately) */}
+              <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-mono uppercase tracking-wider text-stone-400">
-                    Execution Steps ({steps.length})
+                  <div>
+                    <div className="text-xs font-mono uppercase tracking-wider text-amber-400">
+                      Step-by-Step Flow ({steps.length} steps)
+                    </div>
+                    <div className="text-[11px] text-stone-400">
+                      Click any step below (or use arrows) to inspect what that component received, decided, and returned.
+                    </div>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
@@ -392,53 +426,104 @@ export default function AdminObservabilityPage() {
                   </div>
                 </div>
 
+                {/* Ordered Step Pills */}
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {steps.map((s, idx) => (
                     <button
                       key={s.stepId || idx}
                       type="button"
-                      onClick={() => {
-                        setActiveStepIdx(idx);
-                        setActiveTab("io");
-                      }}
+                      onClick={() => setActiveStepIdx(idx)}
                       className={`shrink-0 px-2.5 py-1.5 rounded-lg border text-left transition ${
                         idx === activeStepIdx
                           ? "bg-amber-500/15 border-amber-500/50 text-amber-200"
                           : "bg-stone-900/70 border-stone-800 text-stone-300 hover:border-stone-700"
                       }`}
                     >
-                      <div className="text-[10px] font-mono uppercase opacity-75">{s.layer}</div>
+                      <div className="text-[10px] font-mono uppercase opacity-75">
+                        #{idx + 1} · {s.layer}
+                      </div>
                       <div className="text-xs font-mono font-semibold">{s.operation}</div>
                       <div className="text-[10px] font-mono opacity-60">{s.durationMs}ms</div>
                     </button>
                   ))}
                 </div>
+
+                {/* Always-Visible Active Step Input / Decision / Output */}
+                {currentStep ? (
+                  <div className="pt-2 border-t border-stone-800/80 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                      <div className="text-stone-300">
+                        <span className="text-stone-500">Step #{activeStepIdx + 1}:</span>{" "}
+                        <span className="text-amber-300">{currentStep.component}</span> →{" "}
+                        {currentStep.operation} · <span className="text-stone-400">{currentStep.status}</span> (
+                        {currentStep.durationMs}ms)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`step_${activeStepIdx}`, currentStep)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-stone-900 border border-stone-800 text-[11px] text-stone-300 hover:text-stone-100"
+                      >
+                        {copiedKey === `step_${activeStepIdx}` ? "Copied Step" : "Copy Step JSON"}
+                      </button>
+                    </div>
+                    {currentStep.error && (
+                      <pre className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-200 whitespace-pre-wrap break-words text-xs font-mono">
+                        {currentStep.error}
+                      </pre>
+                    )}
+                    <div className="grid grid-cols-1 gap-3 max-h-[34vh] overflow-y-auto pr-1">
+                      <div>
+                        <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">Input</div>
+                        <pre className={PRE_STYLE}>
+                          {JSON.stringify(currentStep.inputs ?? null, null, 2)}
+                        </pre>
+                      </div>
+                      {currentStep.decision !== undefined && (
+                        <div>
+                          <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">Decision</div>
+                          <pre className={PRE_STYLE}>
+                            {JSON.stringify(currentStep.decision, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      <div>
+                        <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">Output</div>
+                        <pre className={PRE_STYLE}>
+                          {JSON.stringify(currentStep.outputs ?? null, null, 2)}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-xs text-stone-500">No steps recorded for this trace.</div>
+                )}
               </div>
 
-              {/* Tabbed Inspector Drawer */}
+              {/* Section 2: Trace-Wide Turn Artifacts */}
               <div className="bg-stone-950 border border-stone-800 rounded-xl overflow-hidden">
-                <div className="flex flex-wrap border-b border-stone-800 bg-stone-900/40">
+                <div className="px-4 py-2 border-b border-stone-800 bg-stone-900/60 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-stone-400">
+                    Entire Turn Artifacts (Trace-Wide Summary)
+                  </span>
+                </div>
+                <div className="flex flex-wrap border-b border-stone-800 bg-stone-900/30">
                   {(
                     [
-                      ["io", "Step Input / Decision / Output"],
                       ["llm", `LLM Calls (${detail.trace.llmCalls?.length || 0})`],
                       [
                         "kernel_outbox",
-                        `Kernel & Outbox (${detail.correlated.audits.length + detail.correlated.outboxEvents.length})`,
+                        `Kernel Audits & Outbox (${detail.correlated.audits.length} audits · ${detail.correlated.outboxEvents.length} outbox)`,
                       ],
                       ["frontend", "Final Frontend Payload"],
-                      [
-                        "workers",
-                        `Linked Workers (${detail.correlated.linkedWorkerTraces.length})`,
-                      ],
-                    ] as [InspectorTab, string][]
+                      ["workers", `Linked Workers (${detail.correlated.linkedWorkerTraces.length})`],
+                    ] as [TraceWideTab, string][]
                   ).map(([tabId, label]) => (
                     <button
                       key={tabId}
                       type="button"
-                      onClick={() => setActiveTab(tabId)}
+                      onClick={() => setTraceWideTab(tabId)}
                       className={`px-4 py-2.5 text-xs font-mono border-b-2 transition ${
-                        activeTab === tabId
+                        traceWideTab === tabId
                           ? "border-amber-400 text-amber-300 bg-stone-900/60"
                           : "border-transparent text-stone-400 hover:text-stone-200"
                       }`}
@@ -448,75 +533,70 @@ export default function AdminObservabilityPage() {
                   ))}
                 </div>
 
-                <div className="p-4 max-h-[42vh] overflow-y-auto text-xs font-mono space-y-3">
-                  {activeTab === "io" && (
-                    currentStep ? (
-                      <div className="space-y-3">
-                        <div className="text-stone-300">
-                          <span className="text-stone-500">Component:</span> {currentStep.component} ·{" "}
-                          <span className="text-stone-500">Operation:</span> {currentStep.operation} ·{" "}
-                          <span className="text-stone-500">Status:</span> {currentStep.status}
-                        </div>
-                        {currentStep.error && (
-                          <pre className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-200 overflow-x-auto">
-                            {currentStep.error}
-                          </pre>
-                        )}
-                        <div>
-                          <div className="text-[10px] uppercase text-stone-500 mb-1">Input</div>
-                          <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
-                            {JSON.stringify(currentStep.inputs ?? null, null, 2)}
-                          </pre>
-                        </div>
-                        {currentStep.decision !== undefined && (
+                <div className="p-4 max-h-[45vh] overflow-y-auto space-y-4">
+                  {traceWideTab === "llm" && (
+                    detail.trace.llmCalls?.length ? (
+                      detail.trace.llmCalls.map((call: any, idx: number) => (
+                        <div key={call.callId || idx} className="rounded-lg border border-stone-800 bg-stone-900/40 p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                            <span className="text-amber-300 font-semibold">
+                              LLM Call #{idx + 1} · {call.model} ({call.durationMs}ms)
+                            </span>
+                            <span className="text-stone-500">{call.provider}</span>
+                          </div>
                           <div>
-                            <div className="text-[10px] uppercase text-stone-500 mb-1">Decision</div>
-                            <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
-                              {JSON.stringify(currentStep.decision, null, 2)}
+                            <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">Response</div>
+                            <pre className={PRE_STYLE}>
+                              {typeof call.responsePreview === "string"
+                                ? call.responsePreview
+                                : JSON.stringify(call.responsePreview ?? null, null, 2)}
                             </pre>
                           </div>
-                        )}
-                        <div>
-                          <div className="text-[10px] uppercase text-stone-500 mb-1">Output</div>
-                          <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
-                            {JSON.stringify(currentStep.outputs ?? null, null, 2)}
-                          </pre>
+                          <details className="text-xs font-mono">
+                            <summary className="cursor-pointer text-stone-400 hover:text-stone-200 py-1">
+                              Prompt Sent to Model
+                            </summary>
+                            <pre className={PRE_STYLE}>
+                              {typeof call.promptPreview === "string"
+                                ? call.promptPreview
+                                : JSON.stringify(call.promptPreview ?? null, null, 2)}
+                            </pre>
+                          </details>
                         </div>
-                      </div>
+                      ))
                     ) : (
-                      <div className="text-stone-500">No steps recorded for this trace.</div>
+                      <div className="text-xs font-mono text-stone-500">No LLM calls recorded for this trace.</div>
                     )
                   )}
 
-                  {activeTab === "llm" && (
-                    <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
-                      {JSON.stringify(detail.trace.llmCalls || [], null, 2)}
-                    </pre>
-                  )}
-
-                  {activeTab === "kernel_outbox" && (
-                    <div className="space-y-3">
+                  {traceWideTab === "kernel_outbox" && (
+                    <div className="space-y-4">
+                      {detail.correlated.outboxEvents.length === 0 && (
+                        <div className="p-3 rounded-lg bg-stone-900/60 border border-stone-800 text-xs font-mono text-stone-400">
+                          0 Outbox domain mutations emitted in this turn (expected for read-only provider lookups or conversational replies). Kernel read/write records appear in Action Audits below.
+                        </div>
+                      )}
                       <div>
-                        <div className="text-[10px] uppercase text-stone-500 mb-1">
+                        <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">
                           Action Audit Records ({detail.correlated.audits.length})
                         </div>
-                        <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
+                        <pre className={PRE_STYLE}>
                           {JSON.stringify(detail.correlated.audits, null, 2)}
                         </pre>
                       </div>
                       <div>
-                        <div className="text-[10px] uppercase text-stone-500 mb-1">
+                        <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">
                           Outbox Events ({detail.correlated.outboxEvents.length})
                         </div>
-                        <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
+                        <pre className={PRE_STYLE}>
                           {JSON.stringify(detail.correlated.outboxEvents, null, 2)}
                         </pre>
                       </div>
                       <div>
-                        <div className="text-[10px] uppercase text-stone-500 mb-1">
-                          Execution Workspace & Evidence
+                        <div className="text-[10px] font-mono uppercase text-stone-500 mb-1">
+                          Execution Workspace &amp; Evidence
                         </div>
-                        <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
+                        <pre className={PRE_STYLE}>
                           {JSON.stringify(
                             {
                               workspace: detail.correlated.workspace,
@@ -530,8 +610,8 @@ export default function AdminObservabilityPage() {
                     </div>
                   )}
 
-                  {activeTab === "frontend" && (
-                    <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
+                  {traceWideTab === "frontend" && (
+                    <pre className={PRE_STYLE}>
                       {JSON.stringify(
                         {
                           finalResponsePreview: detail.trace.finalResponsePreview,
@@ -543,8 +623,8 @@ export default function AdminObservabilityPage() {
                     </pre>
                   )}
 
-                  {activeTab === "workers" && (
-                    <pre className="p-3 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto">
+                  {traceWideTab === "workers" && (
+                    <pre className={PRE_STYLE}>
                       {JSON.stringify(detail.correlated.linkedWorkerTraces || [], null, 2)}
                     </pre>
                   )}

@@ -28,6 +28,9 @@ export interface CognitiveStateEstimate {
   energy: CognitiveDimension;
   cognitiveLoad: CognitiveDimension;
   focusReadiness: CognitiveDimension;
+  mentalClarity?: CognitiveDimension;
+  capacityReference?: number | null;
+  evidenceEvaluationStatus?: "SUFFICIENT_EVIDENCE" | "INSUFFICIENT_EVIDENCE";
   provenance: CognitiveProvenanceType;
   temporalValidity: ITemporalValidity;
   requiresMicroCheckin: boolean; // True if key confidence < 0.70 and within budget

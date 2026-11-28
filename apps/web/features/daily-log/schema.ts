@@ -3,15 +3,22 @@ import { z } from "zod";
 export const DailyLogSchema = z.object({
   mental: z
     .object({
-      mood: z.number().optional(),
-      energy: z.number().optional(),
-      stress: z.number().optional(),
+      mood: z.number().min(1).max(10).optional(),
+      energy: z.number().min(1).max(10).optional(),
+      stress: z.number().min(1).max(10).optional(),
+      anxiety: z.number().min(1).max(10).optional(),
+      focus: z.number().min(1).max(10).optional(),
+      scaleVersion: z.union([z.literal(5), z.literal(10)]).optional(),
+      eodMood: z.number().min(1).max(5).optional(),
+      eodStrain: z.number().min(1).max(5).optional(),
     })
     .optional(),
 
   sleep: z
     .object({
-      hours: z.number().optional(),
+      hours: z.number().min(0).max(24).optional(),
+      quality: z.number().min(1).max(10).optional(),
+      morningQualityScale: z.union([z.literal(5), z.literal(10)]).optional(),
       sleepTime: z.string().optional(),
       wakeTime: z.string().optional(),
     })

@@ -6,6 +6,7 @@ import {
     resolveFallbackChain,
     resolveGeminiModel,
     markModelUnsupported,
+    markModelRateLimited,
     recordProviderTelemetry,
 } from "./modelRegistry";
 import { StreamingThinkSanitizer } from "../orchestration/contracts/StreamLifecycleUtils";
@@ -262,6 +263,7 @@ export async function groqChat({
                     markModelUnsupported(targetModel);
                 } else if (isRateLimitError(err)) {
                     quotaDegraded = true;
+                    markModelRateLimited(targetModel, 60_000);
                     if (process.env.NODE_ENV !== "test" && i + 1 < modelsToTry.length) {
                         await sleepMs(300);
                     }
@@ -337,6 +339,15 @@ export async function groqChat({
         timestamp: Date.now(),
     });
     throw new Error(`All LLM models failed across Groq and Gemini tiers for prompt`);
+    const outErr: any = new Error(
+        quotaDegraded
+            ? "All LLM models failed due to provider rate limits across Groq and Gemini tiers"
+            : "All LLM models failed across Groq and Gemini tiers for prompt"
+    );
+    if (quotaDegraded) {
+        outErr.code = "ALL_PROVIDERS_RATE_LIMITED";
+    }
+    throw outErr;
 }
 
 /**
@@ -541,6 +552,7 @@ export async function groqChatTextStream({
                     markModelUnsupported(targetModel);
                 } else if (isRateLimitError(err)) {
                     quotaDegraded = true;
+                    markModelRateLimited(targetModel, 60_000);
                     if (process.env.NODE_ENV !== "test" && i + 1 < modelsToTry.length) {
                         await sleepMs(300);
                     }

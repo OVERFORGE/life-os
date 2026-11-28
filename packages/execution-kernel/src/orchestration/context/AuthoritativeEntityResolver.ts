@@ -269,6 +269,58 @@ export class AuthoritativeEntityResolver {
         dueDate: c.dueDate,
         dueTime: c.dueTime,
       }));
+
+      // Fallback: token-overlap + inflection-aware matching when strict substring regex finds 0 results
+      if (candidates.length === 0 && !isAnaphoric) {
+        const stopWords = new Set(["the", "a", "an", "my", "to", "for", "of", "on", "in", "that", "this", "task", "is", "was"]);
+        const normalizeStem = (w: string) =>
+          w.replace(/(?:ing|ed|es|s)$/i, "").toLowerCase();
+        const rawTokens = (searchTerm || trimmed)
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length > 1 && !stopWords.has(w));
+        const hintStems = Array.from(new Set(rawTokens.map(normalizeStem).filter((s) => s.length >= 2)));
+
+        if (hintStems.length > 0) {
+          const poolQuery: any = { userId: { $in: [userId, userObjId] } };
+          if (statusFilter) poolQuery.status = statusFilter;
+          const pool = await Task.find(poolQuery)
+            .sort({ updatedAt: -1, createdAt: -1 })
+            .limit(50)
+            .select("_id title status dueDate dueTime")
+            .lean();
+
+          const scored = (pool as any[])
+            .map((t) => {
+              const titleTokens = String(t.title || "")
+                .toLowerCase()
+                .split(/[^a-z0-9]+/)
+                .filter((w) => w.length > 1 && !stopWords.has(w));
+              const titleStems = titleTokens.map(normalizeStem);
+              let hits = 0;
+              for (const hs of hintStems) {
+                if (titleStems.some((ts) => ts === hs || ts.includes(hs) || hs.includes(ts))) {
+                  hits++;
+                }
+              }
+              const ratio = hits / hintStems.length;
+              return { task: t, hits, ratio };
+            })
+            .filter((s) => s.hits > 0 && s.ratio >= 0.5)
+            .sort((a, b) => b.hits - a.hits || b.ratio - a.ratio);
+
+          if (scored.length > 0) {
+            const topHits = scored[0].hits;
+            const topGroup = scored.filter((s) => s.hits === topHits);
+            candidates = topGroup.map((s) => ({
+              _id: s.task._id.toString(),
+              title: s.task.title,
+              dueDate: s.task.dueDate,
+              dueTime: s.task.dueTime,
+            }));
+          }
+        }
+      }
     } else {
       return {
         status: "NOT_FOUND",

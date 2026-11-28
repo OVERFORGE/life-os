@@ -42,6 +42,7 @@ export interface IConversationMessage extends Document {
     riskClass?: string;
     previewData?: any;
   };
+  taskCard?: any;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -95,6 +96,10 @@ const ConversationMessageSchema = new Schema<IConversationMessage>(
       default: undefined,
     },
     confirmation: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+    },
+    taskCard: {
       type: Schema.Types.Mixed,
       default: undefined,
     },

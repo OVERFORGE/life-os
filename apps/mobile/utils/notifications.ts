@@ -18,6 +18,26 @@ try {
 } catch (_) {}
 
 export const REMINDER_CHANNEL_ID = 'lifeos_reminder_channel';
+export const CHECKIN_CHANNEL_ID = 'energyCheckinSchedule';
+
+export async function ensureCheckinChannel() {
+  if (!notifee || Platform.OS !== 'android') return;
+  try {
+    await notifee.createChannel({
+      id: CHECKIN_CHANNEL_ID,
+      name: 'LifeOS Energy Check-Ins',
+      importance: AndroidImportance ? AndroidImportance.HIGH : 4,
+      visibility: AndroidVisibility ? AndroidVisibility.PUBLIC : 1,
+      vibration: true,
+      vibrationPattern: [0, 200, 150, 200],
+      sound: 'default',
+      lights: true,
+      lightColor: '#00F0FF',
+    });
+  } catch (e) {
+    console.warn('[notifications] Failed to create checkin channel:', e);
+  }
+}
 
 export async function ensureReminderChannel() {
   if (!notifee || Platform.OS !== 'android') return;
@@ -57,6 +77,7 @@ export async function registerForPushNotificationsAsync() {
       lightColor: '#E8414A',
     });
     await ensureReminderChannel();
+    await ensureCheckinChannel();
   }
 
   if (Device.isDevice) {
@@ -321,5 +342,107 @@ export async function scheduleAllTaskReminders() {
     console.error('Failed to schedule task reminders', e);
   }
 }
+
+export interface CheckinSlotNotification {
+  slotIndex: number;
+  kind: 'MORNING_SLEEP_AND_ENERGY' | 'ENERGY_PULSE' | 'EOD_REFLECTION';
+  scheduledAtUtc: number;
+  status: string;
+}
+
+/**
+ * Schedules exact Notifee alarms (with Expo fallback) for active PENDING/SNOOZED check-in slots,
+ * and cancels notifications for any suppressed, completed, skipped, missed, or cancelled slots.
+ */
+export async function scheduleCheckinSlots(
+  date: string,
+  slots: CheckinSlotNotification[]
+) {
+  const nowMs = Date.now();
+  await ensureCheckinChannel();
+
+  for (const slot of slots) {
+    const notifId = `checkin-${date}-${slot.slotIndex}`;
+    const isActive = slot.status === 'PENDING' || slot.status === 'SNOOZED';
+
+    if (!isActive || slot.scheduledAtUtc <= nowMs) {
+      if (notifee && Platform.OS === 'android') {
+        try {
+          await notifee.cancelNotification(notifId);
+        } catch (_) {}
+      }
+      try {
+        await Notifications.cancelScheduledNotificationAsync(notifId);
+      } catch (_) {}
+      continue;
+    }
+
+    const title =
+      slot.kind === 'MORNING_SLEEP_AND_ENERGY'
+        ? 'Morning Check-In'
+        : slot.kind === 'EOD_REFLECTION'
+          ? 'Evening Reflection'
+          : 'Energy Check-In';
+    const body =
+      slot.kind === 'MORNING_SLEEP_AND_ENERGY'
+        ? 'How did you sleep, and what is your morning energy (1–5)?'
+        : slot.kind === 'EOD_REFLECTION'
+          ? 'Wrap up your day: overall mood & strain (1–5).'
+          : 'Quick pulse: what is your energy level right now (1–5)?';
+
+    if (notifee && Platform.OS === 'android') {
+      try {
+        await notifee.createTriggerNotification(
+          {
+            id: notifId,
+            title,
+            body,
+            android: {
+              channelId: CHECKIN_CHANNEL_ID,
+              importance: AndroidImportance ? AndroidImportance.HIGH : 4,
+              priority: 'high',
+              smallIcon: 'notification_icon',
+              color: '#00F0FF',
+              pressAction: { id: 'default', launchActivity: 'default' },
+              sound: 'default',
+            },
+            data: {
+              route: '/checkin',
+              date,
+              slotIndex: String(slot.slotIndex),
+              kind: slot.kind,
+            },
+          },
+          {
+            type: TriggerType ? TriggerType.TIMESTAMP : 0,
+            timestamp: slot.scheduledAtUtc,
+            alarmManager: {
+              type: AlarmType ? AlarmType.SET_EXACT_AND_ALLOW_WHILE_IDLE : 3,
+            },
+          }
+        );
+      } catch (err) {
+        console.warn('[notifications] Failed to schedule Notifee checkin trigger:', err);
+      }
+    }
+
+    try {
+      await Notifications.scheduleNotificationAsync({
+        identifier: notifId,
+        content: {
+          title,
+          body,
+          data: { route: '/checkin', date, slotIndex: slot.slotIndex, kind: slot.kind },
+          sound: true,
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: new Date(slot.scheduledAtUtc),
+        },
+      });
+    } catch (_) {}
+  }
+}
+
 
 

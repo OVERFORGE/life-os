@@ -136,8 +136,11 @@ export async function createTask(
       userId: String(userId),
       title: input.title,
       dueDate,
+      dueTime: input.dueTime || null,
       goalId: input.goalId ? String(input.goalId) : undefined,
       priority: input.priority || "medium",
+      metadata: input.metadata || {},
+      subtasksCount: Array.isArray((input as any).subtasks) ? (input as any).subtasks.length : 0,
     },
     occurredAt: createdAt,
   };

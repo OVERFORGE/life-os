@@ -6,6 +6,19 @@ import { ProjectStateEngine } from "./ProjectStateEngine";
 import { RelationshipContextEngine } from "./RelationshipContextEngine";
 import { WorldTrendEngine, WorldTrend } from "./WorldTrendEngine";
 import { WorldPredictionEngineV2, WorldPrediction } from "./WorldPredictionEngineV2";
+import { capacityEstimator } from "./CapacityEstimator";
+import { demandAggregator } from "./DemandAggregator";
+import { CognitiveStateEngine } from "./CognitiveStateEngine";
+import { unifiedGlobalGoalPressureEngine } from "./UnifiedGlobalGoalPressureEngine";
+import { getLatestObservation } from "../telemetry/ObservationMapper";
+import {
+  CapacitySnapshot,
+  DemandSnapshot,
+  GlobalGoalPressureResult,
+  PersonalBaselineSnapshot,
+  SleepRecoverySnapshot,
+  SignalValue,
+} from "../pipeline/CanonicalPipelineContracts";
 import { ExecutionGraphSnapshot } from "../kernel/ExecutionGraph";
 import { RepairDiagnostics } from "../kernel/AdaptiveRepairEngine";
 import { UserBehavioralProfile } from "../learning/BehaviorProfile";
@@ -23,6 +36,10 @@ export interface ComputeWorldModelInput {
   generationTimestamp?: number;
   quality?: TelemetryQuality;
   observations?: Observation[];
+  personalBaseline?: PersonalBaselineSnapshot | null;
+  sleepRecovery?: SleepRecoverySnapshot | null;
+  capacity?: CapacitySnapshot | null;
+  demand?: DemandSnapshot | null;
   graphSnapshot?: ExecutionGraphSnapshot | null;
   repairDiagnostics?: RepairDiagnostics | null;
   stabilityScore?: number | null;
@@ -75,7 +92,105 @@ export class WorldModelV2 {
       contextMode,
     } = input;
 
-    // Wave 1: LifeStateEngine & Learning
+    // Wave 0 & 1: Canonical Capacity & Demand (from Telemetry + Baseline + SleepRecovery)
+    const obsToSig = (obs: Observation | undefined): SignalValue | null =>
+      obs
+        ? {
+          value: obs.normalizedValue,
+          status: "OBSERVED",
+          provenance: "DIRECT_USER",
+          confidence: obs.confidence,
+          observedAtMs: obs.timestamp,
+        }
+        : null;
+
+    const latestEnergyObs =
+      getLatestObservation(observations, "CheckinEnergy") ||
+      getLatestObservation(observations, "MorningEnergy");
+    const energySignal: SignalValue | null =
+      obsToSig(latestEnergyObs) ??
+      (() => {
+        const deficit = getLatestObservation(observations, "EnergyDeficit");
+        return deficit
+          ? {
+            value: Math.max(0, Math.min(1, 1 - deficit.normalizedValue)),
+            status: "OBSERVED",
+            provenance: "DIRECT_USER",
+            confidence: deficit.confidence,
+            observedAtMs: deficit.timestamp,
+          }
+          : null;
+      })();
+
+    const strainSignal = obsToSig(getLatestObservation(observations, "HighPhysiologicalStress"));
+
+    const capacity: CapacitySnapshot =
+      input.capacity ??
+      capacityEstimator.compute({
+        referenceTimestampMs: generationTimestamp,
+        latestEnergySignal: energySignal,
+        latestStrainSignal: strainSignal,
+        sleepRecovery: input.sleepRecovery ?? null,
+        personalBaseline: input.personalBaseline ?? null,
+      });
+
+    const demand: DemandSnapshot =
+      input.demand ??
+      demandAggregator.compute([], capacity, new Date(generationTimestamp).toISOString().slice(0, 10));
+
+    // Wave 2: Goal Intelligence (consumes Capacity directly — zero circularity!) & CognitiveState
+    const goalIntelligence = GoalIntelligenceEngine.getInstance().evaluateGoals({
+      graphSnapshot,
+      capacity,
+      activeIncidents: input.activeIncidents,
+      historicalMemories: input.historicalMemories,
+      contextMode,
+    });
+    const goalPressure = goalIntelligence.length > 0
+      ? goalIntelligence
+      : GoalPressureEngineV2.getInstance().calculatePressure(graphSnapshot);
+
+    const globalGoalPressure: GlobalGoalPressureResult =
+      unifiedGlobalGoalPressureEngine.compute(
+        goalPressure.map((g: any) => ({
+          goalId: g.goalId,
+          goalTitle: g.goalTitle,
+          nature: "finite_deliverable" as const,
+          priority: "medium" as const,
+          eligibility: "ACTIVE" as const,
+          pressureScore: g.pressureScore,
+          normalizedPressure: g.pressureScore / 100,
+          status: g.status || "aligned",
+          trend: g.trend,
+          remainingEffortPoints: 0,
+          progressPercent: 0,
+          confidence: 0.75,
+          axes: {
+            urgencyOrCadence: g.axes?.urgency ?? 0,
+            frictionOrSignalStrain: g.axes?.friction ?? 0,
+            capacityMismatch: 1 - (g.axes?.capacityMatch ?? 0.5),
+            demandLoad: demand.demandScore,
+            strategicConflict: 0,
+            momentum: g.axes?.momentum ?? 0.5,
+          },
+          factors: g.factors || [],
+          adaptations: g.adaptations || [],
+          explanation: g.explanation || "",
+        })),
+        demand
+      );
+
+    const cognitiveState = CognitiveStateEngine.getInstance().evaluate({
+      userId,
+      observations,
+      currentTime: generationTimestamp,
+      capacity,
+      demand,
+      globalPressure: globalGoalPressure,
+      sleepRecovery: input.sleepRecovery ?? null,
+    });
+
+    // Wave 3: Canonical LifeStateEngine (receives Capacity, Demand, SleepRecovery, GlobalGoalPressure, CognitiveState)
     const lifeStateEngine = LifeStateEngine.getInstance();
     const lifeState = lifeStateEngine.evaluate({
       graphSnapshot,
@@ -86,24 +201,17 @@ export class WorldModelV2 {
       telemetryQuality: quality,
       stabilityScore,
       contextMode,
+      capacity,
+      demand,
+      sleepRecovery: input.sleepRecovery ?? null,
+      globalGoalPressure,
+      cognitiveState,
     });
 
-    // Wave 2: Goal Intelligence (5-Axis Multi-Dimensional Tension) & WorldTrendEngine
-    const goalIntelligence = GoalIntelligenceEngine.getInstance().evaluateGoals({
-      graphSnapshot,
-      lifeState,
-      activeIncidents: input.activeIncidents,
-      historicalMemories: input.historicalMemories,
-      contextMode,
-    });
-    const goalPressure = goalIntelligence.length > 0
-      ? goalIntelligence
-      : GoalPressureEngineV2.getInstance().calculatePressure(graphSnapshot);
-
+    // Wave 4: WorldTrendEngine & WorldPredictionEngineV2
     const trendEngine = WorldTrendEngine.getInstance();
     const trends = trendEngine.detectTrends({ profile, graphSnapshot });
 
-    // Wave 3: WorldPredictionEngineV2
     const predictionEngine = WorldPredictionEngineV2.getInstance();
     const predictions = predictionEngine.generatePredictions({
       lifeState,

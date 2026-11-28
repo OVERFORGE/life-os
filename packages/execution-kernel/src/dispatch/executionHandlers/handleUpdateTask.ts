@@ -3,6 +3,7 @@ import { findTaskByTitle, updateTask } from "@/features/tasks/engine/taskEngine"
 import { Task } from "@/server/db/models/Task";
 import { User } from "@/server/db/models/User";
 import { getActiveDate, parseLocalToUTC } from "../../automation/timeUtils";
+import { validateAndNormalizeTaskUpdate } from "../../validation/TaskSchemaValidator";
 
 // Helper to locally resolve dates for reminders
 function resolveDateForReminders(raw: string, timezone?: string): string | null {
@@ -37,9 +38,20 @@ export async function handleUpdateTask(payload: any, userId: string) {
   }
 
   const user = await User.findById(userId).select("settings").lean();
-  const timezone = (user as any)?.settings?.timezone;
+  const timezone = payload?.timezone || (user as any)?.settings?.timezone || "UTC";
 
-  const { taskId: _id, title: _t, reminderOffsetMinutes, reminderTimes, ...updates } = payload;
+  const { taskId: _id, title: _t, targetEntityTitle: _tet, reminderOffsetMinutes, reminderTimes, ...rawUpdates } = payload;
+
+  // Resolve renamed title without letting the old matched title clobber it
+  const renamedTitle = rawUpdates.newTitle ?? rawUpdates.new_title ?? (payload.targetEntityTitle && payload.title && payload.title !== payload.targetEntityTitle ? payload.title : undefined);
+  const validation = validateAndNormalizeTaskUpdate(
+    { ...rawUpdates, ...(renamedTitle !== undefined ? { newTitle: renamedTitle } : {}) },
+    { timezone }
+  );
+  if (!validation.valid) {
+    return { type: "update_task", success: false, error: validation.errors.join(" ") };
+  }
+  const updates: any = { ...validation.data };
 
   // Resolve new reminder times if provided
   const resolvedReminders: string[] = [];
@@ -95,6 +107,9 @@ export async function handleUpdateTask(payload: any, userId: string) {
   return {
     type: "update_task",
     success: result.success,
+    taskId: (result as any).task?._id ? String((result as any).task._id) : taskId,
+    task: (result as any).task,
+    title: (result as any).task?.title,
     taskTitle: (result as any).task?.title,
     error: (result as any).error,
   };

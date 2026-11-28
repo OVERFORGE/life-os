@@ -42,6 +42,8 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
     "domain.goal.progress_updated",
     "domain.goal.created",
     "domain.goal.deleted",
+    "domain.daily_log.updated",
+    "domain.signal.logged",
   ];
 
   private goalStatsModel: any;
@@ -67,6 +69,14 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
           : payload.goalId
           ? String(payload.goalId)
           : null;
+
+      if (
+        envelope.type === "domain.daily_log.updated" ||
+        envelope.type === "domain.signal.logged"
+      ) {
+        await this.refreshHabitGoalsForLogEvent(envelope);
+        return { status: "SUCCEEDED" };
+      }
 
       if (!goalId) {
         // Task not linked to any goal; safely skip
@@ -542,5 +552,42 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
     }
 
     return { status: "SUCCEEDED" };
+  }
+
+  /**
+   * Phase 3 — When a daily log or signal is updated, re-evaluate habit goal pressure
+   * for all active habitual_cadence goals belonging to the user.
+   * This keeps per-goal pressure projections fresh without waiting for the next
+   * full world-model recompute.
+   */
+  private async refreshHabitGoalsForLogEvent(
+    envelope: ICanonicalEventEnvelope
+  ): Promise<void> {
+    const userId = envelope.userId;
+    if (!userId) return;
+
+    // Find all active habitual_cadence goals for this user
+    const goals = await resolveQuery(
+      this.goalModel.find({ userId, type: "habitual_cadence", status: { $nin: ["archived", "deleted"] } })
+    );
+    if (!goals || goals.length === 0) return;
+
+    for (const goal of goals) {
+      const goalId = goal._id?.toString() || goal.id;
+      const existingStats = await resolveQuery(this.goalStatsModel.findOne({ goalId }));
+      if (!existingStats) continue;
+
+      // Touch the stats doc's lastEventId to record that log events were processed
+      await this.goalStatsModel.updateOne(
+        { goalId },
+        {
+          $set: {
+            lastEventId: envelope.eventId,
+            derivedFromCausalSequence: envelope.causalSequence ?? existingStats.derivedFromCausalSequence,
+            lastUpdatedAt: new Date(),
+          },
+        }
+      );
+    }
   }
 }

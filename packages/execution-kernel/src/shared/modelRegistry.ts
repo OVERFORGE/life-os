@@ -48,6 +48,7 @@ export interface ProviderExecutionTelemetry {
 
 const circuitBrokenModels = new Set<string>();
 const deprecationWarnedModels = new Set<string>();
+const rateLimitedModels = new Map<string, number>();
 let lastProviderTelemetry: ProviderExecutionTelemetry | null = null;
 
 export function isModelDeprecated(modelId: string | undefined | null): boolean {
@@ -69,9 +70,28 @@ export function markModelUnsupported(modelId: string): void {
   }
 }
 
+export function markModelRateLimited(modelId: string, cooldownMs: number = 60_000): void {
+  const trimmed = (modelId || "").trim();
+  if (!trimmed) return;
+  rateLimitedModels.set(trimmed, Date.now() + Math.max(5_000, cooldownMs));
+}
+
+export function isModelRateLimited(modelId: string | undefined | null): boolean {
+  if (!modelId) return false;
+  const trimmed = modelId.trim();
+  const until = rateLimitedModels.get(trimmed);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    rateLimitedModels.delete(trimmed);
+    return false;
+  }
+  return true;
+}
+
 export function resetModelCircuitBreakerForTests(): void {
   circuitBrokenModels.clear();
   deprecationWarnedModels.clear();
+  rateLimitedModels.clear();
   lastProviderTelemetry = null;
 }
 
@@ -152,7 +172,7 @@ export function resolveFallbackChain(requestedModel?: string | null): string[] {
 
   const deduped: string[] = [];
   for (const candidate of rawChain) {
-    if (isModelDeprecated(candidate) || isModelCircuitBroken(candidate)) {
+    if (isModelDeprecated(candidate) || isModelCircuitBroken(candidate) || isModelRateLimited(candidate)) {
       continue;
     }
     if (!deduped.includes(candidate)) {
@@ -161,8 +181,9 @@ export function resolveFallbackChain(requestedModel?: string | null): string[] {
   }
 
   if (deduped.length === 0) {
-    // All configured candidates were circuit-broken; return non-deprecated defaults as last resort
-    return [...DEFAULT_GROQ_FALLBACK_MODELS];
+    // All configured candidates were circuit-broken or rate-limited; try non-deprecated/non-broken defaults
+    const nonBroken = rawChain.filter((m) => !isModelDeprecated(m) && !isModelCircuitBroken(m));
+    return nonBroken.length > 0 ? Array.from(new Set(nonBroken)) : [...DEFAULT_GROQ_FALLBACK_MODELS];
   }
   return deduped;
 }

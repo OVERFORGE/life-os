@@ -45,7 +45,7 @@ export default function NewTaskPage() {
   const [recurringInterval, setRecurringInterval] = useState("1");
   const [goalId, setGoalId] = useState<string | null>(null);
 
-  const [energyCost, setEnergyCost] = useState(5);
+  const [energyCost, setEnergyCost] = useState(3);
   const [estimatedDuration, setEstimatedDuration] = useState("30");
 
   const [subtasks, setSubtasks] = useState<string[]>([]);
@@ -339,15 +339,15 @@ export default function NewTaskPage() {
           </div>
         </div>
 
-        {/* SECTION: ENERGY COST — X/10 */}
+        {/* SECTION: ENERGY COST — X/5 */}
         <div className="flex flex-col gap-2">
           <label className="text-[10px] font-mono uppercase tracking-wider text-[#C5C2BA]/70 flex items-center justify-between">
-            <span>Energy Cost — {energyCost}/10</span>
+            <span>Energy Cost — {energyCost}/5</span>
             <Zap size={13} className="text-[#ffb86c]" />
           </label>
           <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-4">
             <div className="flex items-center justify-between gap-1 sm:gap-2">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => (
+              {[1, 2, 3, 4, 5].map((v) => (
                 <button
                   key={v}
                   type="button"

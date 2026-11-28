@@ -9,6 +9,7 @@ import {
   type ParsedToolActivityItem,
   type ParsedConfirmationItem,
   type ParsedMissingConnectionItem,
+  type TaskDraftCardItem,
 } from "./sseStreamParser";
 
 export interface ToolActivityItem extends Omit<ParsedToolActivityItem, "details"> {
@@ -30,6 +31,7 @@ export interface ChatMessageItem {
   toolActivities?: ToolActivityItem[];
   confirmation?: ConfirmationItem;
   missingConnection?: MissingConnectionItem;
+  taskCard?: TaskDraftCardItem;
 }
 
 interface UseChatOptions {
@@ -91,6 +93,7 @@ export function useChat(options?: UseChatOptions) {
         toolActivities: m.toolActivities && m.toolActivities.length > 0 ? m.toolActivities : undefined,
         missingConnection: m.missingConnection,
         confirmation: m.confirmation,
+        taskCard: m.taskCard,
       }));
       setMessages(history);
     } catch (err: any) {
@@ -130,6 +133,12 @@ export function useChat(options?: UseChatOptions) {
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || inFlightRef.current) return;
+
+      let hadPendingTaskCard = false;
+      setMessages((prev) => {
+        hadPendingTaskCard = prev.some((m) => m.taskCard?.status === "pending_review");
+        return prev;
+      });
 
       inFlightRef.current = true;
       setIsStreaming(true);
@@ -175,6 +184,7 @@ export function useChat(options?: UseChatOptions) {
                     streamState.toolActivities.length > 0 ? [...streamState.toolActivities] : undefined,
                   confirmation: streamState.confirmation,
                   missingConnection: streamState.missingConnection,
+                  taskCard: streamState.taskCard,
                 }
               : m
           )
@@ -244,6 +254,9 @@ export function useChat(options?: UseChatOptions) {
           streamState = { ...streamState, turnStatus: "completed", statusPhase: "completed" };
         }
         updateBubble();
+        if (hadPendingTaskCard && conversationId) {
+          await loadHistory(activeId);
+        }
         onMessageSent?.();
       } catch (err: any) {
         if (err?.name === "AbortError") {
@@ -271,7 +284,60 @@ export function useChat(options?: UseChatOptions) {
         }
       }
     },
-    [conversationId, selectedModel, onMessageSent]
+    [conversationId, selectedModel, onMessageSent, loadHistory]
+  );
+
+  const submitTaskDraft = useCallback(
+    async (
+      actionId: string,
+      decision: "confirm" | "cancel",
+      updatedDraft?: TaskDraftCardItem
+    ) => {
+      const activeId = conversationId || "default";
+      const tz =
+        typeof Intl !== "undefined"
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : "UTC";
+      const res = await fetch("/api/tasks/chat-confirm", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(tz ? { "x-timezone": tz } : {}),
+        },
+        body: JSON.stringify({
+          conversationId: activeId,
+          actionId,
+          decision,
+          taskDraft: updatedDraft,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "Failed to update task draft");
+      }
+
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.taskCard?.actionId !== actionId) return m;
+          if (decision === "cancel") {
+            return {
+              ...m,
+              taskCard: { ...m.taskCard, status: "cancelled" },
+            };
+          }
+          return {
+            ...m,
+            taskCard: data.taskCard || {
+              ...m.taskCard,
+              status: "created",
+              taskId: data.taskId,
+            },
+          };
+        })
+      );
+      onMessageSent?.();
+    },
+    [conversationId, onMessageSent]
   );
 
   return {
@@ -283,6 +349,7 @@ export function useChat(options?: UseChatOptions) {
     setSelectedModel,
     sendMessage,
     stopGeneration,
+    submitTaskDraft,
     reload: () => {
       if (conversationId) loadHistory(conversationId);
     },

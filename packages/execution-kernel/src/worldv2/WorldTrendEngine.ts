@@ -47,36 +47,44 @@ export class WorldTrendEngine {
     const trends: WorldTrend[] = [];
 
     if (profile) {
-      const rate = profile.taskCompletionRate;
-      const consistency = profile.executionConsistency;
+      const rawRate = profile.taskCompletionRate as number | null | undefined;
+      const rawConsistency = profile.executionConsistency as number | null | undefined;
+      const rate = typeof rawRate === "number" && Number.isFinite(rawRate) ? rawRate : null;
+      const consistency = typeof rawConsistency === "number" && Number.isFinite(rawConsistency) ? rawConsistency : null;
 
-      // D-9: Wider stable band [0.45, 0.80) for task completion throughput
-      const completionTrend: MetricTrend =
-        rate >= 0.80 ? "Improving" : rate < 0.45 ? "Declining" : "Stable";
+      if (rate !== null) {
+        // D-9: Wider stable band [0.45, 0.80) for task completion throughput
+        const completionTrend: MetricTrend =
+          rate >= 0.80 ? "Improving" : rate < 0.45 ? "Declining" : "Stable";
 
-      // D-8: Evidence-derived confidence from executionConsistency
-      const completionConfidence = Number(Math.min(0.95, 0.50 + 0.40 * consistency).toFixed(2));
+        // D-8: Evidence-derived confidence from executionConsistency (null-safe)
+        const consistencyForConf = consistency ?? 0.5;
+        const completionConfidence = Number(Math.min(0.95, 0.50 + 0.40 * consistencyForConf).toFixed(2));
 
-      trends.push({
-        metricName: "Task Completion Throughput",
-        trend: completionTrend,
-        changeDescription: `Task completion rate is currently at ${Math.round(rate * 100)}%.`,
-        confidence: completionConfidence,
-      });
+        trends.push({
+          metricName: "Task Completion Throughput",
+          trend: completionTrend,
+          changeDescription: `Task completion rate is currently at ${Math.round(rate * 100)}%.`,
+          confidence: completionConfidence,
+        });
+      }
 
-      // D-9: Threshold unchanged at 0.80, but now explicitly has Stable below it
-      const consistencyTrend: MetricTrend =
-        consistency >= 0.80 ? "Improving" : consistency < 0.50 ? "Declining" : "Stable";
+      if (consistency !== null) {
+        // D-9: Threshold unchanged at 0.80, but now explicitly has Stable below it
+        const consistencyTrend: MetricTrend =
+          consistency >= 0.80 ? "Improving" : consistency < 0.50 ? "Declining" : "Stable";
 
-      // D-8: Evidence-derived confidence from taskCompletionRate
-      const consistencyConfidence = Number(Math.min(0.90, 0.45 + 0.40 * rate).toFixed(2));
+        // D-8: Evidence-derived confidence from taskCompletionRate (null-safe)
+        const rateForConf = rate ?? 0.5;
+        const consistencyConfidence = Number(Math.min(0.90, 0.45 + 0.40 * rateForConf).toFixed(2));
 
-      trends.push({
-        metricName: "Execution Consistency",
-        trend: consistencyTrend,
-        changeDescription: `Schedule consistency score is ${Math.round(consistency * 100)}%.`,
-        confidence: consistencyConfidence,
-      });
+        trends.push({
+          metricName: "Execution Consistency",
+          trend: consistencyTrend,
+          changeDescription: `Schedule consistency score is ${Math.round(consistency * 100)}%.`,
+          confidence: consistencyConfidence,
+        });
+      }
     }
 
     if (graphSnapshot) {

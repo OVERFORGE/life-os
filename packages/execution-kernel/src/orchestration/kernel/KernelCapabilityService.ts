@@ -23,7 +23,7 @@ import { IncidentService } from "../../incidents/IncidentService";
 import { MemoryRepository } from "../../memory/MemoryRepository";
 import mongoose from "mongoose";
 import { ActionAuditRecordModel } from "../../../../../apps/web/server/db/models/ActionAuditRecordModel";
-import { linkTraceAction, recordTraceStep } from "../observability/TraceContext";
+import { getActiveTraceContext, linkTraceAction, recordTraceStep } from "../observability/TraceContext";
 import { MutationReceiptModel } from "../../../../../apps/web/server/db/models/MutationReceiptModel";
 
 export type { ActionProposal } from "../contracts/ActionProposalContracts";
@@ -552,6 +552,7 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         try {
           await this.auditModel.create({
             userId,
+            executionId: getActiveTraceContext()?.executionId,
             idempotencyKey,
             actionId: proposal.id,
             actionType: proposal.actionType,
@@ -651,9 +652,48 @@ export class KernelCapabilityService implements IKernelCapabilityService {
 
     this.inFlightExecutions.set(cacheKey, executionPromise);
 
+    const startedAtMs = Date.now();
     try {
       const result = await executionPromise;
+      linkTraceAction(proposal.id);
+      linkTraceAction(result?.actionId);
+      recordTraceStep({
+        layer: "kernel",
+        component: "KernelCapabilityService.executeAction",
+        operation: String(payload?.capabilityURN || proposal.actionType),
+        status: result?.success ? "COMPLETED" : "FAILED",
+        startedAtMs,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        inputs: {
+          actionId: proposal.id,
+          actionType: proposal.actionType,
+          capabilityURN: payload?.capabilityURN,
+          providerId: payload?.providerId,
+          parameters: payload?.parameters || payload,
+        },
+        outputs: {
+          actionId: result?.actionId,
+          status: result?.status,
+          success: result?.success,
+          idempotent: result?.idempotent,
+          data: result?.data,
+        },
+        error: result?.error,
+      });
       return result;
+    } catch (err: any) {
+      linkTraceAction(proposal.id);
+      recordTraceStep({
+        layer: "kernel",
+        component: "KernelCapabilityService.executeAction",
+        operation: String(payload?.capabilityURN || proposal.actionType),
+        status: "FAILED",
+        startedAtMs,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        inputs: { actionId: proposal.id, actionType: proposal.actionType },
+        error: err?.message || String(err),
+      });
+      throw err;
     } finally {
       this.inFlightExecutions.delete(cacheKey);
     }

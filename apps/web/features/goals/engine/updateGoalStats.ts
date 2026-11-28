@@ -1,6 +1,6 @@
 import { GoalStats } from "../models/GoalStats";
 import { Goal } from "../models/Goal";
-import { explainGoal } from "./explainGoal";
+import { DailyLog } from "@/server/db/models/DailyLog";
 import { goalEngine } from "./goalEngine";
 
 export async function rebuildGoalStats(goalId: string) {
@@ -85,24 +85,44 @@ export async function rebuildGoalStats(goalId: string) {
         );
     }
 
-    // Habitual Cadence Goal Engine
-    const explanation = await explainGoal(goal, userId);
-    
+    // Habitual Cadence Goal Engine (14-day DailyLog window)
+    const recentLogs: any[] = await DailyLog.find({ userId }).sort({ date: -1 }).limit(14).lean();
+    const orderedLogs = [...recentLogs].reverse();
+    const goalSignals: Array<{ key: string; weight?: number }> = Array.isArray(goal.signals) ? goal.signals : [];
+
     let totalWeight = 0;
     let earnedScore = 0;
+    const activeDayFlags = orderedLogs.map((log: any) => {
+        let dayActive = false;
+        for (const sig of goalSignals) {
+            const baseKey = sig.key.split(".").slice(1).join(".") || sig.key;
+            const val = log.signals?.[sig.key] ?? log.signals?.[baseKey];
+            if ((typeof val === "boolean" && val) || (typeof val === "number" && val > 0)) {
+                dayActive = true;
+            }
+        }
+        return dayActive;
+    });
 
-    for (const signal of explanation.signals) {
-        const w = signal.weight || 1;
-        totalWeight += w * 14;
-        earnedScore += signal.activeDays * w;
+    for (const sig of goalSignals) {
+        const w = sig.weight || 1;
+        totalWeight += w * Math.max(1, orderedLogs.length);
+        let activeDays = 0;
+        for (const log of orderedLogs) {
+            const baseKey = sig.key.split(".").slice(1).join(".") || sig.key;
+            const val = log.signals?.[sig.key] ?? log.signals?.[baseKey];
+            if ((typeof val === "boolean" && val) || (typeof val === "number" && val > 0)) {
+                activeDays++;
+            }
+        }
+        earnedScore += activeDays * w;
     }
 
     const currentScore = totalWeight > 0 ? Math.round((earnedScore / totalWeight) * 100) : 0;
 
     let currentStreak = 0;
-    for (let i = 13; i >= 0; i--) {
-        const isActiveDay = explanation.signals.some((s: any) => s.values[i] > 0);
-        if (isActiveDay) {
+    for (let i = activeDayFlags.length - 1; i >= 0; i--) {
+        if (activeDayFlags[i]) {
             currentStreak++;
         } else {
             break;

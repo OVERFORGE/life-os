@@ -1,111 +1,59 @@
 import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
-
 import { Goal } from "@/features/goals/models/Goal";
-import { GoalStats } from "@/features/goals/models/GoalStats";
-import { PhaseHistory } from "@/features/insights/models/PhaseHistory";
-import { LifeSettings } from "@/features/insights/models/LifeSettings";
-
-import { analyzeGoalPressure } from "@/features/goals/engine/analyzeGoalPressure";
-import { analyzeGlobalGoalLoad } from "@/features/goals/engine/analyzeGlobalGoalLoad";
-import { explainLifePhase } from "@/features/insights/engine/explainLifePhase";
-import { goalAdaptationEngine } from "@/features/goals/engine/goalAdaptationEngine";
+import { GoalStatsModel } from "@/server/db/models/GoalStatsModel";
+import { LifeOSApplication } from "@life-os/execution-kernel";
 
 export const runtime = "nodejs";
 
-function getSafePhase(phaseDoc: any) {
-  if (!phaseDoc) {
-    return {
-      phase: "balanced",
-      summary: "",
-      signals: [],
-      causes: [],
-      risks: [],
-      leverage: [],
-      predictedNext: null,
-      scores: {
-        stress: 0,
-        energy: 0,
-        mood: 0,
-        sleep: 0,
-        stability: 0,
-        load: 0,
-      },
-    };
-  }
-
-  const explained = explainLifePhase(phaseDoc);
-
-  return {
-    ...explained,
-    phase: phaseDoc.phase,
-  };
-}
-
 export async function GET() {
   const session = await getAuthSession();
-
   if (!session?.user?.id) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const userId = session.user.id;
-
+  const userId = String(session.user.id);
   await connectDB();
 
-  const goals = await Goal.find({ userId }).lean();
+  const [goals, world] = await Promise.all([
+    Goal.find({ userId, status: { $ne: "archived" } }).lean(),
+    LifeOSApplication.world.getWorld(userId),
+  ]);
 
   if (!goals.length) {
     return Response.json({ ok: true, suggestions: [] });
   }
 
-  const goalIds = goals.map((g) => g._id);
+  const goalIds = goals.map((g: any) => String(g._id));
+  const stats = await GoalStatsModel.find({ goalId: { $in: goalIds } }).lean();
+  const statMap = new Map(stats.map((s: any) => [String(s.goalId), s]));
 
-  const stats = await GoalStats.find({
-    goalId: { $in: goalIds },
-  }).lean();
+  const currentLifeState = (world as any)?.lifeState?.current ?? (world as any)?.lifeState ?? "Stable";
+  const capacityRaw = (world as any)?.capacity?.raw ?? 0.5;
 
-  const statMap = new Map(
-    stats.map((s) => [String(s.goalId), s])
-  );
+  const suggestions = goals
+    .map((g: any) => {
+      const st: any = statMap.get(String(g._id));
+      const pressure = typeof st?.pressureScore === "number" ? st.pressureScore : 0;
+      if (pressure < 0.65 && currentLifeState !== "Burnout") return null;
 
-  const phaseDoc = await PhaseHistory.findOne({
-    userId,
-    endDate: null,
-  }).lean();
-
-  const phaseExplanation = getSafePhase(phaseDoc);
-
-  const settings = await LifeSettings.findOne({ userId }).lean();
-
-  const weights =
-    settings?.goalPressureWeights ?? {
-      cadence: 0.25,
-      energy: 0.25,
-      stress: 0.25,
-      phaseMismatch: 0.25,
-    };
-
-  const pressures = goals.map((goal) =>
-    analyzeGoalPressure({
-      goal,
-      stats: statMap.get(String(goal._id)) || null,
-      phase: phaseExplanation, // ✅ ALWAYS VALID NOW
-      weights,
+      return {
+        goalId: String(g._id),
+        title: g.title,
+        recommendedAction:
+          currentLifeState === "Burnout" || capacityRaw < 0.35
+            ? "pause_or_reduce_cadence"
+            : "defer_non_critical_tasks",
+        pressureScore: pressure,
+        reason: `Goal pressure ${(pressure * 100).toFixed(0)}% while LifeState is ${currentLifeState}`,
+      };
     })
-  );
-
-  const globalLoad = analyzeGlobalGoalLoad(pressures);
-
-  const suggestions = goalAdaptationEngine({
-    goals,
-    pressures,
-    phase: phaseExplanation.phase,
-    globalLoad: globalLoad.global,
-  });
+    .filter(Boolean);
 
   return Response.json({
     ok: true,
+    lifeState: currentLifeState,
+    globalGoalPressure: (world as any)?.goalPressure ?? null,
     suggestions,
   });
 }

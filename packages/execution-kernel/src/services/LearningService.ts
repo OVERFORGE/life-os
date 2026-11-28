@@ -1,5 +1,6 @@
 import { LearningEngine } from "../learning/LearningEngine";
 import { BehaviorPatternLibrary } from "../learning/BehaviorPatternLibrary";
+import { TelemetryIngestionService } from "../telemetry/TelemetryIngestionService";
 import { LearningDTO } from "./dto/LearningDTO";
 import { LearningDTOMapper } from "./mappers/LearningDTOMapper";
 
@@ -11,6 +12,20 @@ export class LearningService {
       LearningService.instance = new LearningService();
     }
     return LearningService.instance;
+  }
+
+  async getLearningForUser(userId?: string): Promise<LearningDTO> {
+    const observations = userId
+      ? (await TelemetryIngestionService.getInstance().ingestTelemetry(userId)).observations || []
+      : [];
+    const learningOutput = LearningEngine.getInstance().processObservations(observations);
+    const patterns = BehaviorPatternLibrary.getInstance().getAllPatterns();
+
+    return LearningDTOMapper.toLearningDTO(
+      learningOutput.activeProfile,
+      patterns,
+      learningOutput.emittedSignals
+    );
   }
 
   getLearning(): LearningDTO {

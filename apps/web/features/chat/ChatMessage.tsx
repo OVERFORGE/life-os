@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -8,6 +8,9 @@ import {
   Check,
   Volume2,
   Square,
+  Play,
+  SkipBack,
+  SkipForward,
   Calendar,
   Music,
   FolderGit2,
@@ -29,10 +32,13 @@ import {
   Cloud,
   MailOpen,
   Sparkles,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { ToolActivityItem, ConfirmationItem, MissingConnectionItem, TurnStatus } from "./useChat";
-import { formatStatusPhaseLabel } from "./sseStreamParser";
+import { formatStatusPhaseLabel, type TaskDraftCardItem } from "./sseStreamParser";
 import CarouselView from "./CarouselView";
+import TaskDraftCard from "./TaskDraftCard";
 
 type Props = {
   role: "user" | "assistant";
@@ -43,8 +49,14 @@ type Props = {
   toolActivities?: ToolActivityItem[];
   confirmation?: ConfirmationItem;
   missingConnection?: MissingConnectionItem;
+  taskCard?: TaskDraftCardItem;
   onConfirm?: (actionId: string, confirmed: boolean) => void;
   onConnect?: (providerId: string) => void;
+  onTaskDraftAction?: (
+    actionId: string,
+    decision: "confirm" | "cancel",
+    updatedDraft?: TaskDraftCardItem
+  ) => Promise<void> | void;
 };
 
 export default function ChatMessage({
@@ -56,66 +68,44 @@ export default function ChatMessage({
   toolActivities,
   confirmation,
   missingConnection,
+  taskCard,
   onConfirm,
   onConnect,
+  onTaskDraftAction,
 }: Props) {
   const isUser = role === "user";
   const [copied, setCopied] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
   const [decision, setDecision] = useState<"allowed" | "denied" | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [spotifyPlaying, setSpotifyPlaying] = useState<boolean | null>(null);
+  const [spotifyBusy, setSpotifyBusy] = useState(false);
+  const [spotifyError, setSpotifyError] = useState<string | null>(null);
+  const [expandedCards, setExpandedCards] = useState<Record<number, boolean>>({});
 
   // Clean up <think> tags from model reasoning
   const displayContent = content.replace(/<think>[\s\S]*?<\/think>\n?/g, "").trim();
 
-  useEffect(() => {
-    return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute("src");
-        audioRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleToggleAudio = () => {
-    if (isPlaying) {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute("src");
-        audioRef.current = null;
-      }
-      setIsPlaying(false);
-      return;
-    }
-
-    if (!displayContent) return;
-
+  const handleSpotifyCommand = async (command: "play" | "pause" | "resume" | "next" | "previous") => {
+    if (spotifyBusy) return;
+    setSpotifyBusy(true);
+    setSpotifyError(null);
     try {
-      const audio = new Audio(
-        `/api/voice/tts?text=${encodeURIComponent(displayContent)}&voice=en-GB-RyanNeural`
-      );
-      audioRef.current = audio;
-      setIsPlaying(true);
-
-      audio.onended = () => {
-        setIsPlaying(false);
-        audioRef.current = null;
-      };
-
-      audio.onerror = () => {
-        setIsPlaying(false);
-        audioRef.current = null;
-      };
-
-      audio.play().catch((err) => {
-        console.warn("[CHAT_MESSAGE] Playback error:", err);
-        setIsPlaying(false);
-        audioRef.current = null;
+      const res = await fetch("/api/media/spotify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command }),
       });
-    } catch (err) {
-      console.warn("[CHAT_MESSAGE] Audio error:", err);
-      setIsPlaying(false);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSpotifyError(json?.error || "Could not reach Spotify");
+      } else if (typeof json?.result?.isPlaying === "boolean") {
+        setSpotifyPlaying(json.result.isPlaying);
+      } else {
+        setSpotifyPlaying(command !== "pause");
+      }
+    } catch {
+      setSpotifyError("Could not reach Spotify");
+    } finally {
+      setSpotifyBusy(false);
     }
   };
 
@@ -328,68 +318,183 @@ export default function ChatMessage({
                           className="w-full block"
                         />
                       </div>
-                    ) : nowPlaying ? (
-                      <div className="w-full rounded-xl bg-[#111113] border border-[#23242A] p-2.5 flex items-center justify-between">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-7 h-7 rounded-lg bg-[#17171A] border border-[#23242A] flex items-center justify-center shrink-0">
-                            <Music className="w-3 h-3 text-[#ffb86c]" />
-                          </div>
+                    ) : (
+                      /* Real Spotify Connect Media Controller Card */
+                      <div className="w-full rounded-xl bg-[#111113] border border-[#23242A] p-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {act.details?.imageUrl ? (
+                            <img
+                              src={act.details.imageUrl}
+                              alt={act.details?.trackName || nowPlaying || "Spotify"}
+                              className="w-11 h-11 rounded-lg object-cover border border-[#23242A] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded-lg bg-[#17171A] border border-[#23242A] flex items-center justify-center shrink-0">
+                              <Music className="w-4 h-4 text-[#ffb86c]" />
+                            </div>
+                          )}
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[#F7F5F0] truncate max-w-[280px]">
-                              {nowPlaying}
+                            <p className="text-xs font-semibold text-[#F7F5F0] truncate max-w-[240px] sm:max-w-xs">
+                              {act.details?.trackName || nowPlaying || act.humanMessage}
                             </p>
-                            {act.details?.artistName && (
-                              <p className="text-[11px] text-[#85827A] truncate font-mono">
-                                {act.details.artistName}
-                              </p>
+                            <p className="text-[11px] text-[#85827A] truncate font-mono">
+                              {act.details?.artistName || (device ? `Active on ${device}` : "Spotify Connect")}
+                            </p>
+                            {spotifyError && (
+                              <p className="text-[10px] text-rose-400 mt-0.5">{spotifyError}</p>
                             )}
                           </div>
                         </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={spotifyBusy}
+                            onClick={() => handleSpotifyCommand("previous")}
+                            className="p-2 rounded-lg text-[#C5C2BA] hover:text-[#F7F5F0] hover:bg-[#1E1F24] disabled:opacity-40 transition cursor-pointer"
+                            title="Previous track"
+                          >
+                            <SkipBack className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={spotifyBusy}
+                            onClick={() => {
+                              const currentlyPaused = spotifyPlaying === null ? isPaused : !spotifyPlaying;
+                              handleSpotifyCommand(currentlyPaused ? "resume" : "pause");
+                            }}
+                            className="p-2 rounded-lg bg-[#ffb86c]/15 hover:bg-[#ffb86c]/25 border border-[#ffb86c]/30 text-[#ffb86c] disabled:opacity-40 transition cursor-pointer"
+                            title={(spotifyPlaying === null ? isPaused : !spotifyPlaying) ? "Resume on Spotify" : "Pause Spotify"}
+                          >
+                            {(spotifyPlaying === null ? isPaused : !spotifyPlaying) ? (
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Pause className="w-3.5 h-3.5 fill-current" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={spotifyBusy}
+                            onClick={() => handleSpotifyCommand("next")}
+                            className="p-2 rounded-lg text-[#C5C2BA] hover:text-[#F7F5F0] hover:bg-[#1E1F24] disabled:opacity-40 transition cursor-pointer"
+                            title="Next track"
+                          >
+                            <SkipForward className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 );
               }
 
+              const filesList: any[] = Array.isArray(act.details?.files) ? act.details.files : [];
+              const messagesList: any[] = Array.isArray(act.details?.messages) ? act.details.messages : [];
+              const eventsList: any[] = Array.isArray(act.details?.events) ? act.details.events : [];
+              const isExpanded = Boolean(expandedCards[idx]);
+              const visibleFiles = isExpanded ? filesList : filesList.slice(0, 4);
+
               return (
                 <div
                   key={`${act.id || act.providerId}_${idx}`}
-                  className="w-full bg-[#1b1b1d] border border-[#26262a] rounded-2xl p-3.5 shadow-sm flex items-center justify-between"
+                  className="w-full bg-[#1b1b1d] border border-[#26262a] rounded-2xl p-3.5 shadow-sm space-y-2.5"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="p-2 rounded-xl border flex items-center justify-center shrink-0 bg-[#111113] text-[#ffb86c] border-[#23242A]">
-                      {renderToolIcon(act.iconName, "w-4 h-4")}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="p-2 rounded-xl border flex items-center justify-center shrink-0 bg-[#111113] text-[#ffb86c] border-[#23242A]">
+                        {renderToolIcon(act.iconName, "w-4 h-4")}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h4 className="text-xs font-semibold text-[#F7F5F0] tracking-wide">
+                            {act.providerDisplayName}
+                          </h4>
+                          {typeof act.details?.totalCount === "number" && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#111113] border border-[#23242A] text-[#85827A]">
+                              {act.details.totalCount} items
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#C5C2BA] mt-0.5 truncate max-w-[280px] sm:max-w-md">
+                          {act.humanMessage}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <h4 className="text-xs font-semibold text-[#F7F5F0] tracking-wide">
-                        {act.providerDisplayName}
-                      </h4>
-                      <p className="text-xs text-[#C5C2BA] mt-0.5 truncate max-w-[280px] sm:max-w-md">
-                        {act.humanMessage}
-                      </p>
-                    </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {act.state === "started" && !displayContent && (
-                      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ffb86c]/10 border border-[#ffb86c]/20 text-xs text-[#ffb86c]">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#ffb86c]" />
-                        <span className="text-[10px] font-mono">Active</span>
-                      </div>
-                    )}
-                    {((act.state === "completed") || (act.state === "started" && displayContent)) && (
-                      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-[#ffb86c] bg-[#ffb86c]/15 border border-[#ffb86c]/30">
-                        <Check className="w-3.5 h-3.5 text-[#ffb86c]" />
-                        <span className="text-[10px] font-mono">Executed</span>
-                      </div>
-                    )}
-                    {act.state === "failed" && (
-                      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-xs text-rose-400 font-medium">
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        <span className="text-[10px] font-mono">Failed</span>
-                      </div>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {act.state === "started" && !displayContent && (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ffb86c]/10 border border-[#ffb86c]/20 text-xs text-[#ffb86c]">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#ffb86c]" />
+                          <span className="text-[10px] font-mono">Active</span>
+                        </div>
+                      )}
+                      {((act.state === "completed") || (act.state === "started" && displayContent)) && (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-[#ffb86c] bg-[#ffb86c]/15 border border-[#ffb86c]/30">
+                          <Check className="w-3.5 h-3.5 text-[#ffb86c]" />
+                          <span className="text-[10px] font-mono">Done</span>
+                        </div>
+                      )}
+                      {act.state === "failed" && (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-xs text-rose-400 font-medium">
+                          <AlertCircle className="w-3.5 h-3.5" />
+                          <span className="text-[10px] font-mono">Failed</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
+                  {visibleFiles.length > 0 && (
+                    <div className="rounded-xl bg-[#111113] border border-[#23242A] divide-y divide-[#23242A]/70 overflow-hidden">
+                      {visibleFiles.map((file: any, fIdx: number) => (
+                        <div key={file.id || `${file.name}_${fIdx}`} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileText className="w-3.5 h-3.5 text-[#85827A] shrink-0" />
+                            <span className="text-[#F7F5F0] truncate">{file.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {file.modifiedTime && (
+                              <span className="text-[10px] font-mono text-[#85827A] hidden sm:inline">
+                                {new Date(file.modifiedTime).toLocaleDateString()}
+                              </span>
+                            )}
+                            {file.webViewLink && (
+                              <a
+                                href={file.webViewLink}
+                                onClick={(e) => handleExternalLinkClick(e, file.webViewLink)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[10px] font-mono text-[#ffb86c] hover:underline flex items-center gap-1"
+                              >
+                                <span>Open</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      {filesList.length > 4 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedCards((prev) => ({ ...prev, [idx]: !isExpanded }))}
+                          className="w-full px-3 py-1.5 text-[11px] font-mono text-[#85827A] hover:text-[#F7F5F0] flex items-center justify-center gap-1 hover:bg-white/[0.02] cursor-pointer"
+                        >
+                          {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          <span>{isExpanded ? "Show less" : `Show all ${filesList.length} files`}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {messagesList.length > 0 && (
+                    <div className="rounded-xl bg-[#111113] border border-[#23242A] px-3 py-2 text-[11px] font-mono text-[#85827A]">
+                      {messagesList.length} email{messagesList.length === 1 ? "" : "s"} retrieved
+                    </div>
+                  )}
+
+                  {eventsList.length > 0 && (
+                    <div className="rounded-xl bg-[#111113] border border-[#23242A] px-3 py-2 text-[11px] font-mono text-[#85827A]">
+                      {eventsList.length} calendar event{eventsList.length === 1 ? "" : "s"} loaded
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -490,6 +595,10 @@ export default function ChatMessage({
               )}
             </div>
           </div>
+        )}
+
+        {taskCard && (
+          <TaskDraftCard card={taskCard} onSubmit={onTaskDraftAction} />
         )}
 
         {/* Main Response Content */}
@@ -651,37 +760,11 @@ export default function ChatMessage({
         )}
 
         {/* Actions Row (Listen / Copy) */}
+        {/* Actions Row (Copy Only) */}
         {displayContent && (
           <div
-            className={`mt-1.5 ${isUser ? "mr-1" : "ml-0.5"} flex items-center gap-2 ${
-              isPlaying ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-            } transition-opacity duration-200`}
+            className={`mt-1.5 ${isUser ? "mr-1" : "ml-0.5"} flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200`}
           >
-            {!isUser && (
-              <button
-                type="button"
-                onClick={handleToggleAudio}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-                  isPlaying
-                    ? "text-[#ffb86c] bg-[#ffb86c]/15 border border-[#ffb86c]/30 shadow-sm"
-                    : "text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#1E1F24]"
-                }`}
-                title={isPlaying ? "Stop listening" : "Listen to response"}
-              >
-                {isPlaying ? (
-                  <>
-                    <Square size={11} className="fill-current text-[#ffb86c] animate-pulse" />
-                    <span className="text-[#ffb86c] font-semibold text-[11px]">Stop</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 size={13} />
-                    <span className="text-[11px]">Listen</span>
-                  </>
-                )}
-              </button>
-            )}
-
             <button
               type="button"
               onClick={handleCopy}

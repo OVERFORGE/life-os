@@ -24,6 +24,20 @@ export interface IGoalStatsDoc extends Document {
   bestStreakEver: number;
   currentStreak: number;
   daysSinceProgress: number;
+  pressureScore?: number;
+  pressureStatus?: string;
+  habitMetrics?: {
+    eligibleDays: number;
+    completedOpportunities: number;
+    consistency: number;
+    cadencePressure: number;
+  };
+  deliverableMetrics?: {
+    remainingEffortPoints: number;
+    blockedEffortPoints: number;
+    overdueCount: number;
+    deadlineUrgency: number;
+  };
   derivedFromVersions: {
     goalVersion: number;
     taskVersions: Record<string, number>;
@@ -112,6 +126,28 @@ const GoalStatsSchema = new Schema<IGoalStatsDoc>(
     daysSinceProgress: {
       type: Number,
       default: 0,
+    },
+    pressureScore: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 1,
+    },
+    pressureStatus: {
+      type: String,
+      default: "BALANCED",
+    },
+    habitMetrics: {
+      eligibleDays: { type: Number, default: 0 },
+      completedOpportunities: { type: Number, default: 0 },
+      consistency: { type: Number, default: 0 },
+      cadencePressure: { type: Number, default: 0 },
+    },
+    deliverableMetrics: {
+      remainingEffortPoints: { type: Number, default: 0 },
+      blockedEffortPoints: { type: Number, default: 0 },
+      overdueCount: { type: Number, default: 0 },
+      deadlineUrgency: { type: Number, default: 0 },
     },
     derivedFromVersions: {
       goalVersion: { type: Number, default: 0 },

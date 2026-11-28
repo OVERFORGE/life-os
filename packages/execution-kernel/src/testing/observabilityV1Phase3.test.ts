@@ -86,4 +86,87 @@ describe("Observability V1 Phase 3: Admin Auth, Observability API & Frontend UX"
     assert.ok(trace.finalFrontendPayload);
     setMockGroqChat(undefined);
   });
+
+  it("Fails closed without CASUAL_DIALOGUE hallucination when LLM providers fail", async () => {
+    const user = await User.create({ name: "Outage User", email: "obs_phase3_outage@test.local" });
+    const userId = String(user._id);
+
+    setMockGroqChat(async () => {
+      const err: any = new Error("All LLM models failed due to provider rate limits across Groq and Gemini tiers");
+      err.code = "ALL_PROVIDERS_RATE_LIMITED";
+      throw err;
+    });
+
+    const res = await ConversationService.getInstance().executeUserRequest({
+      userId,
+      conversationId: "conv_obs_phase3_outage",
+      message: "Fetch my last 10 documents from Google Drive",
+      streamFormat: "events",
+    });
+    const sseText = await res.text();
+    assert.match(sseText, /rate-limited|Nothing was executed/i);
+    assert.doesNotMatch(sseText, /Live Verified|wariCrew/i);
+    setMockGroqChat(undefined);
+  });
+
+  it("Asks for missing recipient email before HITL confirmation and preserves capability on reply", async () => {
+    const user = await User.create({ name: "Email Clarify User", email: "obs_phase3_email@test.local" });
+    const userId = String(user._id);
+
+    setMockGroqChat(async (req: any) => {
+      const lastUser = [...(req?.messages || [])].reverse().find((m: any) => m.role === "user")?.content || "";
+      if (lastUser.includes("Mail Ankur")) {
+        return JSON.stringify({
+          primaryClassification: "ACTION_REQUEST",
+          ambiguityStatus: "UNAMBIGUOUS",
+          conversationalSummary: "Send email to Ankur",
+          operations: [
+            {
+              operationId: "op_email_1",
+              actionType: "external_capability_action",
+              requiresConfirmation: true,
+              payload: {
+                capabilityURN: "productivity.email.send_message",
+                providerId: "gmail",
+                parameters: {
+                  to: ["Ankur"],
+                  subject: "Great work",
+                  bodyText: "You are a good co-founder.",
+                },
+              },
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        primaryClassification: "CLARIFICATION_RESPONSE",
+        ambiguityStatus: "UNAMBIGUOUS",
+        conversationalSummary: "Provided email address",
+        operations: [],
+      });
+    });
+
+    // Turn 1: Missing email -> must ask for recipient email, NOT show HITL confirmation yet
+    const res1 = await ConversationService.getInstance().executeUserRequest({
+      userId,
+      conversationId: "conv_obs_phase3_email",
+      message: "Mail Ankur that he is a good co-founder",
+      streamFormat: "events",
+    });
+    const sse1 = await res1.text();
+    assert.match(sse1, /What email address/i);
+    assert.doesNotMatch(sse1, /"type":"confirmation_required"/);
+
+    // Turn 2: User supplies valid email -> must preserve capability and present HITL confirmation with To: ankur@example.com
+    const res2 = await ConversationService.getInstance().executeUserRequest({
+      userId,
+      conversationId: "conv_obs_phase3_email",
+      message: "ankur@example.com",
+      streamFormat: "events",
+    });
+    const sse2 = await res2.text();
+    assert.match(sse2, /"type":"confirmation_required"/);
+    assert.match(sse2, /ankur@example\.com/);
+    setMockGroqChat(undefined);
+  });
 });

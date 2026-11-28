@@ -30,7 +30,7 @@ export default function NewTaskScreen() {
   const [recurringType, setRecurringType] = useState<'none' | 'daily' | 'weekly' | 'custom'>('none');
   const [recurringInterval, setRecurringInterval] = useState('1');
   const [goalId, setGoalId] = useState<string | null>(null);
-  const [energyCost, setEnergyCost] = useState(5);
+  const [energyCost, setEnergyCost] = useState(3);
   const [estimatedDuration, setEstimatedDuration] = useState('');
   const [subtasks, setSubtasks] = useState<string[]>([]);
   const [newSubtask, setNewSubtask] = useState('');
@@ -259,22 +259,22 @@ export default function NewTaskScreen() {
 
         {/* Energy cost */}
         <View style={{ marginBottom: 28 }}>
-          {sectionLabel(`Energy Cost — ${energyCost}/10`)}
+          {sectionLabel(`Energy Cost — ${energyCost}/5`)}
           <View style={{ backgroundColor: '#1F2023', borderRadius: 14, borderWidth: 1, borderColor: '#2A2B2F', padding: 16 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+              {[1, 2, 3, 4, 5].map(v => (
                 <TouchableOpacity
                   key={v}
                   onPress={() => setEnergyCost(v)}
-                  style={{ width: 26, height: 26, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: energyCost >= v ? 'rgba(232,65,74,0.15)' : '#2A2B2F' }}
+                  style={{ flex: 1, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: energyCost >= v ? 'rgba(232,65,74,0.18)' : '#2A2B2F', borderWidth: 1, borderColor: energyCost >= v ? 'rgba(232,65,74,0.45)' : 'transparent' }}
                 >
-                  <View style={{ width: 7, height: 7, borderRadius: 99, backgroundColor: energyCost >= v ? '#E8414A' : '#2A2B2F' }} />
+                  <Text style={{ color: energyCost >= v ? '#E8414A' : 'rgba(236,231,227,0.45)', fontWeight: '700', fontSize: 13 }}>{v}</Text>
                 </TouchableOpacity>
               ))}
             </View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
-              <Text style={{ color: 'rgba(236,231,227,0.3)', fontSize: 10 }}>Low</Text>
-              <Text style={{ color: 'rgba(236,231,227,0.3)', fontSize: 10 }}>High</Text>
+              <Text style={{ color: 'rgba(236,231,227,0.3)', fontSize: 10 }}>Trivial (1-2)</Text>
+              <Text style={{ color: 'rgba(236,231,227,0.3)', fontSize: 10 }}>Deep Work (4-5)</Text>
             </View>
           </View>
         </View>

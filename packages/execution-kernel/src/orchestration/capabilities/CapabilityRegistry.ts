@@ -540,6 +540,7 @@ export class CapabilityRegistry {
       options: {
         operationKind?: CapabilityDescriptor["operationKind"];
         contextDomain?: CapabilityDescriptor["contextDomain"];
+        targetEntityType?: string;
         reversibility?: CapabilityDescriptor["reversibility"];
         isIdempotent?: boolean;
         isReversible?: boolean;
@@ -561,6 +562,7 @@ export class CapabilityRegistry {
         description,
         operationKind: options.operationKind,
         contextDomain: options.contextDomain,
+        targetEntityType: options.targetEntityType,
         reversibility: options.reversibility || (options.isReversible ? "reversible_with_compensation" : "atomic_single_doc"),
         parametersSchema: paramsSchema,
         outputSchema: options.outputSchema,
@@ -637,45 +639,45 @@ export class CapabilityRegistry {
       type: "object",
       properties: { query: { type: "string" }, maxResults: { type: "number" } },
       required: ["query"],
-    }, { operationKind: "READ", isIdempotent: true, verificationMethod: "NONE", tags: ["email", "search", "gmail"] });
+    }, { operationKind: "READ", targetEntityType: "email", isIdempotent: true, verificationMethod: "NONE", tags: ["email", "search", "gmail"] });
 
     seed("productivity.email.read_message", "MODULAR_PROVIDER", "productivity", "Read Email", "Reads an email message", {
       type: "object",
-      properties: { messageId: { type: "string" } },
-      required: ["messageId"],
-    }, { operationKind: "READ", isIdempotent: true, tags: ["email", "read", "gmail"] });
+      properties: { messageId: { type: "string" }, query: { type: "string" }, sender: { type: "string" }, index: { type: "number" }, intent: { type: "string" }, summarize: { type: "boolean" } },
+    }, { operationKind: "READ", targetEntityType: "email", isIdempotent: true, tags: ["email", "read", "gmail"] });
 
     seed("productivity.email.read_thread", "MODULAR_PROVIDER", "productivity", "Read Email Thread", "Reads an email thread", {
       type: "object",
       properties: { threadId: { type: "string" } },
       required: ["threadId"],
-    }, { operationKind: "READ", isIdempotent: true, tags: ["email", "thread", "gmail"] });
+    }, { operationKind: "READ", targetEntityType: "email", isIdempotent: true, tags: ["email", "thread", "gmail"] });
 
     seed("productivity.email.create_draft", "MODULAR_PROVIDER", "productivity", "Create Draft Email", "Creates an email draft", {
       type: "object",
-      properties: { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } },
-      required: ["to", "subject", "body"],
-    }, { isIdempotent: false, isReversible: true, verificationMethod: "OBSERVATION_PROBE", observationProbeCapabilityURN: "productivity.email.search_messages", tags: ["email", "draft", "gmail"] });
+      properties: { to: { type: "array" }, subject: { type: "string" }, bodyText: { type: "string" }, body: { type: "string" } },
+      required: ["subject"],
+    }, { operationKind: "CREATE", targetEntityType: "email", isIdempotent: false, isReversible: true, verificationMethod: "OBSERVATION_PROBE", observationProbeCapabilityURN: "productivity.email.search_messages", tags: ["email", "draft", "gmail"] });
 
     seed("productivity.email.update_draft", "MODULAR_PROVIDER", "productivity", "Update Draft Email", "Updates an email draft", {
       type: "object",
-      properties: { draftId: { type: "string" }, subject: { type: "string" }, body: { type: "string" } },
+      properties: { draftId: { type: "string" }, subject: { type: "string" }, bodyText: { type: "string" }, body: { type: "string" } },
       required: ["draftId"],
-    }, { isIdempotent: true, isReversible: true, verificationMethod: "OBSERVATION_PROBE", tags: ["email", "draft", "gmail"] });
+    }, { operationKind: "UPDATE", targetEntityType: "email", isIdempotent: true, isReversible: true, verificationMethod: "OBSERVATION_PROBE", tags: ["email", "draft", "gmail"] });
 
     seed("productivity.email.send_message", "MODULAR_PROVIDER", "productivity", "Send Email", "Sends an email message", {
       type: "object",
-      properties: { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } },
-      required: ["to", "subject", "body"],
-    }, { isIdempotent: false, isReversible: false, requiresApproval: true, verificationMethod: "POLL", tags: ["email", "send", "gmail"] });
+      properties: { to: { type: "array" }, subject: { type: "string" }, bodyText: { type: "string" }, body: { type: "string" } },
+      required: ["to", "subject"],
+    }, { operationKind: "CREATE", targetEntityType: "email", isIdempotent: false, isReversible: false, requiresApproval: true, verificationMethod: "POLL", tags: ["email", "send", "gmail"] });
 
     seed("productivity.storage.read_file", "MODULAR_PROVIDER", "productivity", "Read File", "Reads file content from local or remote storage", {
       type: "object",
-      properties: { path: { type: "string" } },
+      properties: { path: { type: "string" }, intent: { type: "string" }, summarize: { type: "boolean" } },
       required: ["path"],
     }, {
       operationKind: "READ",
       contextDomain: "TASKS",
+      targetEntityType: "file",
       isIdempotent: true,
       requiredResources: [{ type: "FILESYSTEM", uriTemplate: "{path}", accessMode: "SHARED_READ" }],
       verificationMethod: "READ_BACK",
@@ -687,8 +689,11 @@ export class CapabilityRegistry {
       properties: { path: { type: "string" }, content: { type: "string" } },
       required: ["path", "content"],
     }, {
+      operationKind: "CREATE",
+      targetEntityType: "file",
       isIdempotent: true,
       isReversible: true,
+      requiresApproval: true,
       requiredResources: [{ type: "FILESYSTEM", uriTemplate: "{path}", accessMode: "EXCLUSIVE_LOCK" }],
       verificationMethod: "READ_BACK",
       tags: ["storage", "filesystem", "write"],
@@ -696,16 +701,19 @@ export class CapabilityRegistry {
 
     seed("productivity.storage.list_files", "MODULAR_PROVIDER", "productivity", "List Files", "Lists files in directory", {
       type: "object",
-      properties: { path: { type: "string" } },
-    }, { operationKind: "READ", isIdempotent: true, tags: ["storage", "filesystem", "list"] });
+      properties: { path: { type: "string" }, pattern: { type: "string" }, extension: { type: "string" }, type: { type: "string" } },
+    }, { operationKind: "READ", targetEntityType: "file", isIdempotent: true, tags: ["storage", "filesystem", "list"] });
 
     seed("productivity.calendar.create_event", "MODULAR_PROVIDER", "productivity", "Create Calendar Event", "Creates a new calendar event", {
       type: "object",
       properties: { title: { type: "string" }, startTime: { type: "string" }, endTime: { type: "string" } },
       required: ["title", "startTime"],
     }, {
+      operationKind: "CREATE",
+      targetEntityType: "calendar_event",
       isIdempotent: false,
       isReversible: true,
+      requiresApproval: true,
       compensationCapabilityURN: "productivity.calendar.delete_event",
       verificationMethod: "OBSERVATION_PROBE",
       observationProbeCapabilityURN: "productivity.calendar.read_events",

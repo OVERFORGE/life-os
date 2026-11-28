@@ -422,5 +422,22 @@ export * from "./autonomy/AutonomousActionReverser";
 export * from "./autonomy/contracts/AutonomyContracts";
 export * from "./autonomous/HITLGovernanceEngine";
 export * from "./shared/modelRegistry";
+export * from "./validation/TaskSchemaValidator";
+export * from "./pipeline/PipelineConstants";
+export * from "./pipeline/CanonicalPipelineContracts";
+export * from "./worldv2/PersonalBaselineEngine";
+export * from "./worldv2/SleepRecoveryEngine";
+export * from "./worldv2/TaskEnergyEstimator";
+export * from "./worldv2/CapacityEstimator";
+export * from "./worldv2/DemandAggregator";
+export * from "./worldv2/HabitGoalPressureEngine";
+export * from "./worldv2/UnifiedGlobalGoalPressureEngine";
+export * from "./worldv2/StateHistoryEngine";
+export * from "./worldv2/LifeEraEngine";
+export * from "./worldv2/TrajectoryForecaster";
+export * from "./worldv2/DailyCheckinScheduler";
+export * from "./worldv2/CheckinSuppressionEngine";
+export * from "./events/consumers/StateHistoryConsumer";
+export * from "./telemetry/TelemetryQuality";
 
 

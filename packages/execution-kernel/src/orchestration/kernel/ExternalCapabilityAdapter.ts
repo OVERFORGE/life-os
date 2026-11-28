@@ -240,6 +240,19 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       };
     }
 
+    // Validate required parameters for high-impact capabilities before dispatch
+    if (payload.capabilityURN === "productivity.email.send_message") {
+      const rawTo = (payload.parameters as any)?.to;
+      const toList = Array.isArray(rawTo) ? rawTo.filter(Boolean) : rawTo ? [rawTo] : [];
+      const hasValidEmail = toList.some((entry) => typeof entry === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry.trim()));
+      if (!hasValidEmail) {
+        return {
+          valid: false,
+          reason: "MISSING_RECIPIENT_EMAIL: A valid recipient email address is required before sending an email.",
+        };
+      }
+    }
+
     return { valid: true };
   }
 

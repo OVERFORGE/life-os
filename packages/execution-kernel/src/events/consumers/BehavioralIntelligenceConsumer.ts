@@ -25,6 +25,8 @@ import {
   BehavioralProfileRepository,
   BehavioralObservationDraft,
 } from "../../learning/BehavioralProfileRepository";
+import { taskEnergyEstimator } from "../../worldv2/TaskEnergyEstimator";
+import { LearnedArchetypeStats } from "../../pipeline/CanonicalPipelineContracts";
 
 export interface BehavioralIntelligenceConsumerDependencies {
   profileRepository?: BehavioralProfileRepository;
@@ -37,6 +39,7 @@ export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
     "domain.task.completed",
     "domain.task.created",
     "domain.task.deferred",
+    "domain.task.energy_feedback",
     "domain.signal.logged",
     "domain.health.workout_logged",
     "domain.physical.workout_logged",
@@ -102,6 +105,18 @@ export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
 
       const result = await this.repository.ingestObservation(draft);
 
+      if (
+        (result.status === "SUCCEEDED" || result.status === "SKIPPED_ALREADY_APPLIED") &&
+        (envelope.type === "domain.task.energy_feedback" ||
+          (envelope.type === "domain.task.completed" && payload.actualEnergyCost !== undefined))
+      ) {
+        await this.updateLearnedTaskArchetype(
+          envelope.userId,
+          payload,
+          envelope.occurredAt ? new Date(envelope.occurredAt).getTime() : Date.now()
+        );
+      }
+
       if (result.status === "SUCCEEDED" || result.status === "SKIPPED_ALREADY_APPLIED") {
         return { status: "SUCCEEDED" };
       }
@@ -119,6 +134,55 @@ export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
         status: "FAILED_RETRYABLE",
         error: err?.message || "BehavioralIntelligenceConsumer failed",
       };
+    }
+  }
+
+  private async updateLearnedTaskArchetype(
+    userId: string,
+    payload: Record<string, any>,
+    observedAtMs: number
+  ): Promise<void> {
+    const actualCost = payload.actualEnergyCost ?? payload.energyCost;
+    if (actualCost === undefined || actualCost === null) return;
+
+    try {
+      const { BehavioralProfile } = await import(
+        "../../../../apps/web/server/db/models/BehavioralProfile"
+      );
+      const profile = (await BehavioralProfile.findOne({ userId })
+        .select("learnedTaskArchetypes")
+        .lean()) as { learnedTaskArchetypes?: LearnedArchetypeStats[] } | null;
+
+      const duration = Number(payload.estimatedDuration ?? payload.actualDuration ?? 30) || 30;
+      const categoryKey = String(payload.categoryKey || payload.goalCategory || "general");
+      const list = Array.isArray(profile?.learnedTaskArchetypes)
+        ? [...profile!.learnedTaskArchetypes]
+        : [];
+
+      const est = taskEnergyEstimator.estimate({
+        estimatedDuration: duration,
+        categoryKey,
+      });
+      const idx = list.findIndex((a) => a.archetypeKey === est.archetypeKey);
+      const updated = taskEnergyEstimator.updateArchetypeFromFeedback(
+        idx >= 0 ? list[idx] : null,
+        actualCost,
+        categoryKey,
+        duration,
+        observedAtMs
+      );
+      if (!updated) return;
+
+      if (idx >= 0) list[idx] = updated;
+      else list.push(updated);
+
+      await BehavioralProfile.findOneAndUpdate(
+        { userId },
+        { $set: { learnedTaskArchetypes: list, lastRecalculatedAt: new Date(observedAtMs) } },
+        { upsert: true }
+      );
+    } catch {
+      // Non-blocking when running in isolated mock repository tests
     }
   }
 }

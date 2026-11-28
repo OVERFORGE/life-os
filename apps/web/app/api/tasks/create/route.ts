@@ -3,6 +3,7 @@ import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
 import { createTask } from "@/features/tasks/engine/taskEngine";
 import { User } from "@/server/db/models/User";
+import { validateAndNormalizeTaskCreate } from "@life-os/execution-kernel";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -13,8 +14,34 @@ export async function POST(req: Request) {
   const body = await req.json();
 
   const user = await User.findById(userId).select("settings").lean();
-  const timezone = (user as any)?.settings?.timezone;
+  const timezone =
+    req.headers.get("x-timezone") ||
+    body?.timezone ||
+    (user as any)?.settings?.timezone ||
+    "UTC";
 
-  const result = await createTask(userId, body, timezone);
+  const validation = validateAndNormalizeTaskCreate(body, {
+    timezone,
+    explicitPriorityProvided: Boolean(body?.priority),
+  });
+  if (!validation.valid) {
+    return NextResponse.json(
+      { success: false, error: validation.errors.join(" ") },
+      { status: 400 }
+    );
+  }
+
+  const normalized = validation.data;
+  const result = await createTask(
+    userId,
+    {
+      ...normalized,
+      dueTime: normalized.dueTime ?? undefined,
+      goalId: normalized.goalId ?? undefined,
+      parentTaskId: normalized.parentTaskId ?? undefined,
+      recurring: normalized.recurring ?? undefined,
+    },
+    timezone
+  );
   return NextResponse.json(result);
 }

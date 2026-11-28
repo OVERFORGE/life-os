@@ -47,6 +47,8 @@ export class TracePersistenceService {
     const durationMs = Math.max(0, endedAtMs - ctx.startedAtMs);
     const retentionDays = this.getRetentionDays();
     const retentionExpiresAt = new Date(endedAtMs + retentionDays * 86400_000);
+    const orderedSteps = [...ctx.steps].sort((a, b) => a.startedAtMs - b.startedAtMs);
+    const orderedLlmCalls = [...ctx.llmCalls].sort((a, b) => a.startedAtMs - b.startedAtMs);
 
     const docPayload = {
       traceId: ctx.traceId,
@@ -72,8 +74,8 @@ export class TracePersistenceService {
         input.finalFrontendPayload !== undefined
           ? sanitizeTracePayload(input.finalFrontendPayload)
           : undefined,
-      steps: ctx.steps,
-      llmCalls: ctx.llmCalls,
+      steps: orderedSteps,
+      llmCalls: orderedLlmCalls,
       kernelActionIds: ctx.kernelActionIds,
       outboxEventIds: ctx.outboxEventIds,
       langsmithRunId: ctx.langsmithRunId,

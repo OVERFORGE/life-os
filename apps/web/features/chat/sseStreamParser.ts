@@ -35,6 +35,25 @@ export interface ParsedConfirmationItem {
   cancelLabel: string;
 }
 
+export interface TaskDraftCardItem {
+  actionId: string;
+  status: "pending_review" | "created" | "cancelled";
+  taskId?: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  dueTime: string | null;
+  timezone: string;
+  priority: "low" | "medium" | "high";
+  recurring: { type: "daily" | "weekly" | "custom"; interval?: number } | null;
+  goalId: string | null;
+  goalTitle?: string | null;
+  energyCost: number;
+  estimatedDuration: number;
+  subtasks: Array<{ title: string; done: boolean }>;
+  availableGoals?: Array<{ id: string; title: string }>;
+}
+
 export interface ParsedMissingConnectionItem {
   providerId: string;
   providerDisplayName: string;
@@ -51,6 +70,7 @@ export interface ChatStreamState {
   errorMessage?: string;
   toolActivities: ParsedToolActivityItem[];
   confirmation?: ParsedConfirmationItem;
+  taskCard?: TaskDraftCardItem;
   missingConnection?: ParsedMissingConnectionItem;
   lastSeq: number;
 }
@@ -263,6 +283,15 @@ export function reduceChatStreamEvent(state: ChatStreamState, rawEvent: ParsedSs
         ...state,
         lastSeq: nextSeq,
         toolActivities: activities,
+      };
+    }
+    case "task_draft_card": {
+      const card = eventData.card as TaskDraftCardItem | undefined;
+      if (!card) return { ...state, lastSeq: nextSeq };
+      return {
+        ...state,
+        lastSeq: nextSeq,
+        taskCard: card,
       };
     }
     case "confirmation_required": {

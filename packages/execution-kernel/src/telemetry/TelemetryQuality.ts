@@ -1,107 +1,156 @@
 /**
- * Telemetry Quality Model & Assessor
+ * TelemetryQuality.ts
+ * Canonical orthogonal non-double-counting telemetry quality model.
  *
- * Assesses the quality, coverage, completeness, and freshness of ingested telemetry.
- * Attached to TelemetryPayload for downstream engine confidence attenuation.
- * 100% Deterministic — uses supplied reference timestamps instead of system clock Date.now().
- *
- * Phase D Calibration (D-12 & D-13):
- *
- * D-12: Skipped-day penalty is now capped.
- *   OLD: penalty += missingLogsCount × 0.05  (unbounded — can reach 0.70 at 14 missing days)
- *   NEW: penalty += min(0.30, missingLogsCount × 0.04)  (capped at 0.30, preserves gradient)
- *
- * D-13: Stale and sparse confidence attenuation replaced with multiplicative factor model.
- *   OLD: additive penalties (isStale → +0.20, isSparse → +0.25) applied independently.
- *        Combined effect when both: 0.45 penalty — double-punishes correlated conditions.
- *   NEW: independent multiplicative retention factors applied to baseQuality.
- *        stalenessFactor = isStale  ? 0.80 : 1.0
- *        sparsityFactor  = isSparse ? 0.75 : 1.0
- *        Combined effect when both: baseQuality × 0.80 × 0.75 = 60% of base (not 55%)
- *        Monotonic, no double-punishment, no step-function discontinuity.
+ * Orthogonal factors:
+ *   baseQuality = 0.55 * dayCoverage + 0.45 * fieldCompleteness
+ *   freshnessRetention = freshnessDays <= 1 ? 1.0 : max(0.35, 1.0 - (freshnessDays - 1) * 0.15)
+ *   provenanceReliability = clamp(mean(provenanceWeights), 0.25, 1.0)
+ *   overallConfidence = clamp(baseQuality * freshnessRetention * provenanceReliability, 0.05, 1.0)
  */
+
+import { TELEMETRY_QUALITY_CONSTANTS } from "../pipeline/PipelineConstants";
+import {
+  TelemetryQualityReport,
+  clamp01,
+  clampRange,
+} from "../pipeline/CanonicalPipelineContracts";
 
 export interface TelemetryQualityDefects {
   missingLogsCount: number;
-  hasSkippedDays:   boolean;
-  isStale:          boolean; // True if freshnessDays > 2
-  isSparse:         boolean; // True if coverage < 0.50
+  hasSkippedDays: boolean;
+  isStale: boolean;
+  isSparse: boolean;
 }
 
 export interface TelemetryQuality {
-  coverage:          number; // 0.0 - 1.0 (Logged days vs. required window length)
-  completeness:      number; // 0.0 - 1.0 (Logged fields vs. total fields)
-  freshnessDays:     number; // Days since latest DailyLog entry relative to reference timestamp
-  consistencyScore:  number; // Variance stability across evaluation window
-  overallConfidence: number; // Attenuated quality score after defect penalties
-  defects:           TelemetryQualityDefects;
+  coverage: number;
+  completeness: number;
+  freshnessDays: number;
+  consistencyScore: number;
+  overallConfidence: number;
+  defects: TelemetryQualityDefects;
 }
 
-// D-13: Multiplicative retention constants — independently calibrated
-const STALENESS_RETENTION = 0.80; // Stale telemetry retains 80% of quality confidence
-const SPARSITY_RETENTION  = 0.75; // Sparse telemetry retains 75% of quality confidence
-const MIN_CONFIDENCE      = 0.10; // Absolute floor
+const MS_PER_DAY = 86_400_000;
+
+export function calculateCanonicalTelemetryQuality(input: {
+  logDates: Date[];
+  fieldCompletenessRatio: number;
+  referenceTimestamp: number;
+  requiredWindowDays?: number;
+  provenanceWeights?: number[];
+  invalidReadingsCount?: number;
+}): TelemetryQualityReport {
+  const windowDays = Math.max(1, input.requiredWindowDays ?? TELEMETRY_QUALITY_CONSTANTS.WINDOW_DAYS);
+  const uniqueDays = new Set<string>();
+  let latestDateMs: number | null = null;
+
+  for (const d of input.logDates) {
+    const ms = d.getTime();
+    if (!Number.isFinite(ms)) continue;
+    uniqueDays.add(d.toISOString().slice(0, 10));
+    if (latestDateMs === null || ms > latestDateMs) {
+      latestDateMs = ms;
+    }
+  }
+
+  const observedDaysCount = Math.min(windowDays, uniqueDays.size);
+  const missingDaysCount = Math.max(0, windowDays - observedDaysCount);
+  const dayCoverage = clamp01(observedDaysCount / windowDays);
+  const fieldCompleteness = clamp01(input.fieldCompletenessRatio);
+
+  const freshnessDays =
+    latestDateMs !== null
+      ? Math.max(0, Math.floor((input.referenceTimestamp - latestDateMs) / MS_PER_DAY))
+      : windowDays;
+
+  const grace = TELEMETRY_QUALITY_CONSTANTS.FRESHNESS_GRACE_DAYS;
+  const freshnessRetention =
+    freshnessDays <= grace
+      ? 1.0
+      : Math.max(
+          0.35,
+          1.0 - (freshnessDays - grace) * TELEMETRY_QUALITY_CONSTANTS.FRESHNESS_DECAY_PER_DAY
+        );
+
+  const weights = input.provenanceWeights ?? [];
+  const provenanceReliability =
+    weights.length > 0
+      ? clampRange(
+          weights.reduce((acc, w) => acc + w, 0) / weights.length,
+          0.25,
+          1.0
+        )
+      : 1.0;
+
+  const baseQuality =
+    TELEMETRY_QUALITY_CONSTANTS.DAY_COVERAGE_BASE_WEIGHT * dayCoverage +
+    TELEMETRY_QUALITY_CONSTANTS.FIELD_COMPLETENESS_WEIGHT * fieldCompleteness;
+
+  const overallConfidence =
+    observedDaysCount === 0
+      ? TELEMETRY_QUALITY_CONSTANTS.MIN_CONFIDENCE_FLOOR
+      : clampRange(
+          baseQuality * freshnessRetention * provenanceReliability,
+          TELEMETRY_QUALITY_CONSTANTS.MIN_CONFIDENCE_FLOOR,
+          1.0
+        );
+
+  return Object.freeze({
+    dayCoverage: Number(dayCoverage.toFixed(4)),
+    fieldCompleteness: Number(fieldCompleteness.toFixed(4)),
+    freshnessRetention: Number(freshnessRetention.toFixed(4)),
+    freshnessDays,
+    provenanceReliability: Number(provenanceReliability.toFixed(4)),
+    overallConfidence: Number(overallConfidence.toFixed(4)),
+    defects: Object.freeze({
+      observedDaysCount,
+      missingDaysCount,
+      invalidReadingsCount: input.invalidReadingsCount ?? 0,
+      isSparse: dayCoverage < TELEMETRY_QUALITY_CONSTANTS.SPARSITY_DIAGNOSTIC_THRESHOLD,
+      isStale: freshnessDays > TELEMETRY_QUALITY_CONSTANTS.STALENESS_DIAGNOSTIC_DAYS,
+    }),
+  });
+}
 
 /**
- * Calculates TelemetryQuality deterministically using a reference timestamp.
+ * Backward-compatible TelemetryQuality wrapper backed by the canonical orthogonal formula.
  */
 export function calculateTelemetryQuality(
   logDates: Date[],
   requiredWindowDays: number = 14,
-  fieldCompletenessRatio: number = 0.90,
+  fieldCompletenessRatio: number = 0.9,
   referenceTimestamp?: number
 ): TelemetryQuality {
-  const loggedCount = logDates.length;
-  const coverage    = Math.min(1.0, Math.max(0.0, loggedCount / requiredWindowDays));
-
-  // Determine reference time deterministically
   const refTime = referenceTimestamp
     ? referenceTimestamp
     : logDates.length > 0
     ? Math.max(...logDates.map((d) => d.getTime()))
-    : 1785096398950; // Replay fallback timestamp
+    : 1785096398950;
 
-  // Freshness calculation
-  let freshnessDays = 0;
-  if (logDates.length > 0) {
-    const latestDateMs = Math.max(...logDates.map((d) => d.getTime()));
-    const diffTime     = Math.abs(refTime - latestDateMs);
-    freshnessDays      = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-  }
+  const report = calculateCanonicalTelemetryQuality({
+    logDates,
+    fieldCompletenessRatio,
+    referenceTimestamp: refTime,
+    requiredWindowDays,
+  });
 
-  const missingLogsCount = Math.max(0, requiredWindowDays - loggedCount);
-  const isStale          = freshnessDays > 2;
-  const isSparse         = coverage < 0.50;
-  const hasSkippedDays   = missingLogsCount > 0;
-
-  // D-12: Capped skipped-day penalty (was: missingLogsCount × 0.05, unbounded)
-  // NEW:  min(0.30, missingLogsCount × 0.04) — preserves gradient, caps at 0.30
-  const skippedPenalty = Math.min(0.30, missingLogsCount * 0.04);
-
-  // D-13: Multiplicative stale/sparse confidence attenuation (was: additive penalties)
-  // Each factor is applied independently to base quality — no double-punishment.
-  const stalenessFactor = isStale  ? STALENESS_RETENTION : 1.0;
-  const sparsityFactor  = isSparse ? SPARSITY_RETENTION  : 1.0;
-
-  const baseQuality        = Math.min(coverage, fieldCompletenessRatio);
-  const attenuatedQuality  = baseQuality * stalenessFactor * sparsityFactor;
-  const overallConfidence  = Math.min(1.0, Math.max(MIN_CONFIDENCE, attenuatedQuality - skippedPenalty));
-
-  // ConsistencyScore: inverse of total attenuation for diagnostic purposes
-  const totalAttenuation = (1.0 - stalenessFactor) + (1.0 - sparsityFactor) + skippedPenalty / 2;
-  const consistencyScore = Number((1.0 - Math.min(1.0, totalAttenuation / 2)).toFixed(2));
+  const consistencyScore = Number(
+    clamp01(report.freshnessRetention * report.provenanceReliability).toFixed(2)
+  );
 
   return Object.freeze({
-    coverage:          Number(coverage.toFixed(2)),
-    completeness:      Number(fieldCompletenessRatio.toFixed(2)),
-    freshnessDays,
+    coverage: Number(report.dayCoverage.toFixed(2)),
+    completeness: Number(report.fieldCompleteness.toFixed(2)),
+    freshnessDays: report.freshnessDays,
     consistencyScore,
-    overallConfidence: Number(overallConfidence.toFixed(2)),
+    overallConfidence: Number(report.overallConfidence.toFixed(2)),
     defects: {
-      missingLogsCount,
-      hasSkippedDays,
-      isStale,
-      isSparse,
+      missingLogsCount: report.defects.missingDaysCount,
+      hasSkippedDays: report.defects.missingDaysCount > 0,
+      isStale: report.defects.isStale,
+      isSparse: report.defects.isSparse,
     },
   });
 }

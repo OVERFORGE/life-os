@@ -43,7 +43,11 @@ import {
 import { LifeOSTraceCallbackHandler } from "../observability/LifeOSTraceCallbackHandler";
 import {
   buildLangSmithRunUrl,
+  createLangChainTracer,
+  flushLangSmithTraces,
+  generateLangSmithUuid,
   isLangSmithEnabled,
+  resolveLangSmithProjectBaseUrl,
   syncLangSmithEnv,
 } from "../observability/LangSmithBridge";
 import { TracePersistenceService } from "../observability/TracePersistenceService";
@@ -52,6 +56,7 @@ import type { SupervisorRequest, SupervisorResponse, IProviderConnectionChecker 
 export type OrchestrationRouteTarget =
   | "fast_atomic"
   | "unregistered_capability"
+  | "provider_unavailable"
   | "dynamic_workflow"
   | "cancel_or_dismiss"
   | "clarification"
@@ -74,6 +79,8 @@ export const ConversationGraphState = Annotation.Root({
   loadedState: Annotation<any>(),
   stm: Annotation<any>(),
   pendingOp: Annotation<IPendingOperationContext | null>(),
+  knownTasks: Annotation<Array<{ id: string; title: string; dueDate?: string; dueTime?: string; priority?: string }>>(),
+  knownGoals: Annotation<Array<{ id: string; title: string; cadence?: string }>>(),
   lifeContext: Annotation<any>(),
   tailoredContext: Annotation<any>(),
   semanticTurn: Annotation<SemanticTurn | undefined>(),
@@ -165,25 +172,194 @@ export class LifeOSOrchestrationGraph {
       };
     }
     const results = await kernelService.executeActionBatch(userId, validation.validDecisions);
-    let userResponse = "Completed request successfully.";
-    const act = String(proposal.actionType).toLowerCase();
-    if (act === "create_task") {
-      userResponse = `Created task: ${proposal.payload?.title || "new task"}.`;
-    } else if (act === "complete_task") {
-      userResponse = "Marked task as completed.";
-    } else if (act === "delete_task") {
-      userResponse = "Deleted task.";
-    } else if (act === "log_signal") {
-      userResponse = `Logged ${proposal.payload?.signalKey || "signal"}.`;
-    } else {
-      userResponse = `Action ${proposal.actionType} completed successfully.`;
-    }
+    const { GroundedResponseGenerator } = await import("../grounding/GroundedResponseGenerator");
+    const userResponse = GroundedResponseGenerator.getInstance().generateResponse(
+      {
+        turnId: proposal.id,
+        schemaVersion: 2,
+        userId,
+        conversationId: "fast",
+        timestamp: Date.now(),
+        rawInput: proposal.rationale || proposal.actionType,
+        normalizedTimezone: "UTC",
+        provenance: {
+          interpreterProvider: "groq",
+          modelIdentifier: "fast_atomic",
+          promptVersionHash: "fast",
+          contextSnapshotId: "fast",
+          contextSnapshotHash: "fast",
+          inferenceDurationMs: 0,
+        },
+        primaryClassification: "ACTION_REQUEST",
+        ambiguityStatus: "UNAMBIGUOUS",
+        operations: [],
+        conversationalSummary: proposal.rationale || "",
+      },
+      results
+    );
     return {
       handled: true,
       proposal,
       kernelResults: results,
       userResponse,
     };
+  }
+
+  private async persistPostExecutionStm(params: {
+    userId: string;
+    conversationId: string;
+    turnId: string;
+    durableStm: any;
+    successfulExecutions: any[];
+    operations: SemanticOperation[];
+    authorizedScopes?: string[];
+    nextPendingOperation?: IPendingOperationContext | null;
+    previousPendingOp?: IPendingOperationContext | null;
+  }): Promise<Record<string, any>> {
+    const {
+      userId,
+      conversationId,
+      turnId,
+      durableStm,
+      successfulExecutions,
+      operations,
+      authorizedScopes,
+      nextPendingOperation = null,
+      previousPendingOp,
+    } = params;
+
+    let activeFocus: IContextEntityRef | null = durableStm?.activeFocus || null;
+    let recentEntities: IContextEntityRef[] = [...(durableStm?.recentEntities || [])];
+    let recentlyExecutedOperations: IExecutedOperationSnapshot[] = [
+      ...(durableStm?.recentlyExecutedOperations || []),
+    ];
+
+    for (let i = 0; i < successfulExecutions.length; i++) {
+      const res = successfulExecutions[i];
+      const op = operations[i] || operations[0];
+      const capURN = op?.capabilityURN || (op?.payload?.capabilityURN as string) || "";
+      const cap =
+        CapabilityRegistry.getCapability(capURN) ||
+        DOMAIN_CAPABILITIES[res.actionType as DomainActionType];
+      const entityId =
+        res.targetEntity?.entityId ||
+        res.targetEntityId ||
+        res.data?.taskId ||
+        res.data?.goalId ||
+        res.data?._id ||
+        res.data?.id;
+      const displayName =
+        res.targetEntity?.displayName ||
+        res.data?.title ||
+        res.data?.taskTitle ||
+        res.data?.mealName ||
+        res.data?.name ||
+        cap?.verbalization?.entityNoun ||
+        "item";
+      const entityType: any = res.targetEntity?.entityType || cap?.targetEntityType || "task";
+      const domain = res.targetEntity?.domain || op?.domain || "productivity";
+
+      if (entityId) {
+        activeFocus = {
+          entityType,
+          entityId: entityId.toString(),
+          displayName,
+          domain,
+          updatedAt: new Date(),
+          lastReferencedTurnId: turnId,
+          metadata:
+            entityType === "email_draft" && res.data
+              ? {
+                draftId: res.data.draftId,
+                subject: res.data.subject,
+                to: res.data.to,
+                bodyText: res.data.bodyText,
+              }
+              : undefined,
+        };
+        recentEntities = [
+          activeFocus,
+          ...recentEntities.filter((e) => e.entityId !== activeFocus!.entityId),
+        ].slice(0, 8);
+      }
+
+      recentlyExecutedOperations.unshift({
+        operationId: op?.operationId || res.operationId || generateId("op"),
+        turnId,
+        actionType: res.actionType,
+        domain: op?.domain || "productivity",
+        targetEntity: activeFocus
+          ? {
+            entityType: activeFocus.entityType,
+            entityId: activeFocus.entityId,
+            displayName: activeFocus.displayName,
+          }
+          : undefined,
+        payloadSnapshot: op?.payload || {},
+        success: true,
+        executedAt: new Date(),
+        reversibility:
+          op?.riskClass === "HIGH_IRREVERSIBLE" ? "irreversible_external" : "atomic_single_doc",
+      });
+    }
+    recentlyExecutedOperations = recentlyExecutedOperations.slice(0, 5);
+
+    const stmUpdates: Record<string, any> = {
+      activeFocus,
+      recentEntities,
+      pendingOperation: nextPendingOperation,
+      recentlyExecutedOperations,
+    };
+    if (authorizedScopes) {
+      stmUpdates.authorizedScopes = authorizedScopes;
+    }
+
+    if (mongoose.connection && mongoose.connection.readyState === 1) {
+      try {
+        const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+        await ConversationShortTermMemory.updateOne(
+          { conversationId, userId },
+          { $set: stmUpdates },
+          { upsert: true }
+        );
+
+        // If this resolved a pending TASK_SCHEMA_REVIEW draft card, mark the message card as created
+        const createdTaskRes = successfulExecutions.find((r) => r.actionType === "create_task");
+        if (
+          createdTaskRes &&
+          previousPendingOp?.missingRequirement?.kind === "TASK_SCHEMA_REVIEW" &&
+          previousPendingOp.operationId
+        ) {
+          const { ConversationMessage } = await import("@/server/db/models/ConversationMessage");
+          const createdData = createdTaskRes.data || {};
+          await ConversationMessage.updateMany(
+            {
+              conversationId,
+              userId,
+              "taskCard.actionId": previousPendingOp.operationId,
+            },
+            {
+              $set: {
+                status: "completed",
+                "taskCard.status": "created",
+                "taskCard.taskId": createdData.taskId || createdTaskRes.targetEntityId,
+                "taskCard.title": createdData.title || createdData.taskTitle,
+                "taskCard.dueDate": createdData.dueDate,
+                "taskCard.dueTime": createdData.dueTime ?? null,
+                "taskCard.priority": createdData.priority,
+                "taskCard.energyCost": createdData.metadata?.energyCost,
+                "taskCard.estimatedDuration": createdData.metadata?.estimatedDuration,
+                "taskCard.goalId": createdData.goalId ?? null,
+                "taskCard.goalTitle": createdData.goalTitle ?? null,
+                "taskCard.subtasks": createdData.subtasks || [],
+              },
+            }
+          );
+        }
+      } catch (_) { }
+    }
+
+    return stmUpdates;
   }
 
   private async findMissingProviderInfo(
@@ -308,7 +484,7 @@ export class LifeOSOrchestrationGraph {
           { upsert: true }
         );
       }
-    } catch (_) {}
+    } catch (_) { }
 
     rt.mainExecutionFinished = true;
     req.onChunk?.(connectMsg);
@@ -429,7 +605,7 @@ export class LifeOSOrchestrationGraph {
         let loadedState: any = null;
         try {
           loadedState = await ConversationManager.getInstance().load(state.conversationId, req.userId);
-        } catch (_) {}
+        } catch (_) { }
 
         const stm = loadedState?.stm || null;
         let pendingOp: IPendingOperationContext | null = stm?.pendingOperation || null;
@@ -452,11 +628,55 @@ export class LifeOSOrchestrationGraph {
                 { upsert: true }
               );
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         const bridge = WorldModelBridge.getInstance();
         const lifeContext = await bridge.getProjection(req.userId, { timezone: req.timezone });
+
+        // Hydrate knownTasks and knownGoals from MongoDB so interpreter & resolver have live ground truth
+        let knownTasks: Array<{ id: string; title: string; dueDate?: string; dueTime?: string; priority?: string }> = req.knownTasks || [];
+        let knownGoals: Array<{ id: string; title: string; cadence?: string }> = [];
+        if (mongoose.connection && mongoose.connection.readyState === 1) {
+          try {
+            const [{ Task }, { Goal }] = await Promise.all([
+              import("@/server/db/models/Task"),
+              import("@/features/goals/models/Goal"),
+            ]);
+            const userObjId = mongoose.isValidObjectId(req.userId) ? new mongoose.Types.ObjectId(req.userId) : req.userId;
+            const [taskDocs, goalDocs] = await Promise.all([
+              knownTasks.length === 0
+                ? Task.find({ userId: { $in: [req.userId, userObjId] }, status: "pending" })
+                  .sort({ updatedAt: -1, createdAt: -1 })
+                  .limit(15)
+                  .select("_id title dueDate dueTime priority")
+                  .lean()
+                : Promise.resolve(null),
+              Goal.find({ userId: { $in: [req.userId, userObjId] }, status: "active" })
+                .sort({ updatedAt: -1 })
+                .limit(15)
+                .select("_id title cadence")
+                .lean(),
+            ]);
+            if (Array.isArray(taskDocs)) {
+              knownTasks = taskDocs.map((t: any) => ({
+                id: String(t._id),
+                title: t.title,
+                dueDate: t.dueDate,
+                dueTime: t.dueTime,
+                priority: t.priority,
+              }));
+            }
+            if (Array.isArray(goalDocs)) {
+              knownGoals = goalDocs.map((g: any) => ({
+                id: String(g._id),
+                title: g.title,
+                cadence: g.cadence,
+              }));
+            }
+          } catch (_) { }
+        }
+
         recordTraceStep({
           layer: "context",
           component: "WorldModelBridge",
@@ -468,6 +688,8 @@ export class LifeOSOrchestrationGraph {
           outputs: {
             hasSummary: Boolean(lifeContext?.systemPromptContextSummary),
             pendingOpExpired,
+            knownTasksCount: knownTasks.length,
+            knownGoalsCount: knownGoals.length,
           },
         });
 
@@ -475,11 +697,13 @@ export class LifeOSOrchestrationGraph {
           loadedState,
           stm,
           pendingOp,
+          knownTasks,
+          knownGoals,
           lifeContext,
         };
       })
 
-      .addNode("interpret_intent", async (state: ConversationGraphStateType) => {
+      .addNode("interpret_intent", async (state: ConversationGraphStateType, config?: RunnableConfig) => {
         const rt = this.getRuntime(state.executionId);
         const { req } = rt;
         if (req.abortSignal?.aborted) {
@@ -494,7 +718,8 @@ export class LifeOSOrchestrationGraph {
           conversationId: state.conversationId,
           timezone: req.timezone,
           referenceTimeMs: req.referenceTimeMs,
-          knownTasks: req.knownTasks,
+          knownTasks: state.knownTasks?.length ? state.knownTasks : req.knownTasks,
+          knownGoals: state.knownGoals,
           recentHistory: (state.loadedState?.recentMessages || []).slice(-16),
           activeFocus: effectiveActiveFocus,
           recentEntities: state.stm?.recentEntities || [],
@@ -503,6 +728,7 @@ export class LifeOSOrchestrationGraph {
           activeIncidents: state.stm?.activeIncidents || [],
           serializedLifeContext: state.lifeContext?.systemPromptContextSummary,
           lifeContextProjection: state.lifeContext,
+          runnableConfig: config,
         });
 
         const hasAnaphoricReferent =
@@ -546,7 +772,9 @@ export class LifeOSOrchestrationGraph {
 
         let routeTarget: OrchestrationRouteTarget = "react_specialists";
 
-        if (
+        if (semanticTurn.providerUnavailable) {
+          routeTarget = "provider_unavailable";
+        } else if (
           routingEval.eligibleForImmediateExecution &&
           routingEval.category === "SINGLE_ATOMIC_OPERATION" &&
           routingEval.proposals?.[0] &&
@@ -569,8 +797,8 @@ export class LifeOSOrchestrationGraph {
           } else if (semanticTurn.primaryClassification === "CANCEL_OR_DISMISS") {
             routeTarget = "cancel_or_dismiss";
           } else if (
-            semanticTurn.clarification?.required &&
-            semanticTurn.clarification.questionToUser
+            (semanticTurn.clarification?.required && semanticTurn.clarification.questionToUser) ||
+            (routingEval.category === "CLARIFICATION_REQUIRED" && routingEval.clarificationQuestion)
           ) {
             routeTarget = "clarification";
           } else if (semanticTurn.operations.length > 0) {
@@ -642,16 +870,194 @@ export class LifeOSOrchestrationGraph {
           }
         }
 
+        // Two-tier Task Schema Validation & Triage for create_task
+        if (proposal.actionType === "create_task") {
+          const { validateAndNormalizeTaskCreate, evaluateTaskTriage } = await import(
+            "../../validation/TaskSchemaValidator"
+          );
+          const tz = req.timezone || proposal.payload?.timezone || "UTC";
+          const validation = validateAndNormalizeTaskCreate(proposal.payload || {}, {
+            timezone: tz,
+            referenceTimeMs: req.referenceTimeMs || Date.now(),
+            explicitPriorityProvided: Boolean(
+              proposal.payload?.explicitPriorityProvided || proposal.payload?.priority
+            ),
+          });
+          if (!validation.valid) {
+            const errText = `I couldn't create that task: ${validation.errors.join(" ")}`;
+            rt.mainExecutionFinished = true;
+            rt.fillerSettled = true;
+            this.emitText(req, errText);
+            return {
+              responsePayload: {
+                executionId: state.executionId,
+                requestId: state.requestId,
+                routingDecision: {
+                  strategy: "FAST_PATH",
+                  confidence: 1.0,
+                  rationale: "Task schema validation rejected invalid input",
+                },
+                response: errText,
+                durationMs: Date.now() - state.startTime,
+                actionsExecuted: 0,
+                workspaceStatus: "COMPLETED",
+                terminationReason: "VALIDATION_FAILED",
+                lifeContext: state.lifeContext,
+              },
+            };
+          }
+
+          const normalized = validation.data;
+          // Resolve goalId from knownGoals if LLM supplied goalTitle without goalId
+          let resolvedGoalId = normalized.goalId;
+          let resolvedGoalTitle = normalized.goalTitle || null;
+          if (!resolvedGoalId && resolvedGoalTitle && state.knownGoals?.length) {
+            const lower = resolvedGoalTitle.toLowerCase();
+            const gMatch = state.knownGoals.find(
+              (g) =>
+                g.title.toLowerCase() === lower ||
+                g.title.toLowerCase().includes(lower) ||
+                lower.includes(g.title.toLowerCase())
+            );
+            if (gMatch) {
+              resolvedGoalId = gMatch.id;
+              resolvedGoalTitle = gMatch.title;
+            }
+          } else if (resolvedGoalId && !resolvedGoalTitle && state.knownGoals?.length) {
+            resolvedGoalTitle = state.knownGoals.find((g) => g.id === resolvedGoalId)?.title || null;
+          }
+
+          const origPayload = proposal.payload || {};
+          const hasTriageSignals =
+            origPayload.energyCost !== undefined ||
+            origPayload.metadata?.energyCost !== undefined ||
+            origPayload.estimatedDuration !== undefined ||
+            origPayload.metadata?.estimatedDuration !== undefined ||
+            origPayload.priority !== undefined;
+
+          proposal.payload = {
+            ...origPayload,
+            ...normalized,
+            goalId: resolvedGoalId,
+            goalTitle: resolvedGoalTitle,
+            energyCost: normalized.metadata.energyCost,
+            estimatedDuration: normalized.metadata.estimatedDuration,
+            timezone: tz,
+            referenceTimeMs: req.referenceTimeMs || Date.now(),
+          };
+
+          const triage = evaluateTaskTriage(normalized, {
+            userExplicitlyConfirmedSchema: Boolean(
+              !hasTriageSignals ||
+              origPayload.userExplicitlyConfirmedSchema ||
+              state.pendingOp?.missingRequirement?.kind === "TASK_SCHEMA_REVIEW"
+            ),
+          });
+
+          if (triage.requiresReviewCard) {
+            const actionId = proposal.id || generateId("task_draft");
+            const newPendingOp: IPendingOperationContext = {
+              operationId: actionId,
+              turnId: state.semanticTurn?.turnId || generateId("turn"),
+              actionType: "create_task",
+              domain: "productivity",
+              partialPayload: { ...proposal.payload, actionId },
+              missingRequirement: { kind: "TASK_SCHEMA_REVIEW", targetEntityType: "task" },
+              clarificationQuestion: `Review details for "${normalized.title}" below.`,
+              state: "AWAITING_CONFIRMATION",
+              createdAt: new Date(),
+              expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+            };
+
+            const stmUpdates = { pendingOperation: newPendingOp };
+            if (mongoose.connection && mongoose.connection.readyState === 1) {
+              try {
+                const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+                await ConversationShortTermMemory.updateOne(
+                  { conversationId: state.conversationId, userId: req.userId },
+                  { $set: stmUpdates },
+                  { upsert: true }
+                );
+              } catch (_) { }
+            }
+
+            req.onEvent?.({
+              type: "status",
+              status: "waiting_for_confirmation",
+              message: "Review task details...",
+            });
+            req.onEvent?.({
+              type: "task_draft_card",
+              card: {
+                actionId,
+                status: "pending_review",
+                title: normalized.title,
+                description: normalized.description,
+                dueDate: normalized.dueDate,
+                dueTime: normalized.dueTime,
+                timezone: tz,
+                priority: normalized.priority,
+                recurring: normalized.recurring,
+                goalId: resolvedGoalId,
+                goalTitle: resolvedGoalTitle,
+                energyCost: normalized.metadata.energyCost,
+                estimatedDuration: normalized.metadata.estimatedDuration,
+                subtasks: normalized.subtasks,
+                availableGoals: (state.knownGoals || []).map((g) => ({ id: g.id, title: g.title })),
+              },
+            });
+
+            const promptText = `I've drafted **"${normalized.title}"** below. You can adjust any details or click **Create Task** (or just reply to confirm).`;
+            rt.mainExecutionFinished = true;
+            rt.fillerSettled = true;
+            this.emitText(req, promptText);
+
+            return {
+              responsePayload: {
+                executionId: state.executionId,
+                requestId: state.requestId,
+                routingDecision: {
+                  strategy: "FAST_PATH",
+                  confidence: 1.0,
+                  rationale: "Substantial task presented for schema review",
+                },
+                response: promptText,
+                durationMs: Date.now() - state.startTime,
+                actionsExecuted: 0,
+                workspaceStatus: "PAUSED_AWAITING_CONFIRMATION",
+                terminationReason: "AWAITING_CONFIRMATION",
+                stmUpdates,
+                pendingOperation: newPendingOp,
+                lifeContext: state.lifeContext,
+              },
+            };
+          }
+        }
+
         const fastResult = await this.executeFastAtomicProposal(rt, proposal, req.userId);
         if (fastResult.handled) {
           const durationMs = Date.now() - state.startTime;
-          const actionsExecuted = fastResult.kernelResults?.filter((r) => r.success).length || 0;
+          const successfulExecutions = fastResult.kernelResults?.filter((r) => r.success) || [];
+          const actionsExecuted = successfulExecutions.length;
           const actionIds = fastResult.kernelResults?.map((r) => r.actionId) || [];
           const fastDecision: RoutingDecision = {
             strategy: "FAST_PATH",
             confidence: 1.0,
             rationale: "Deterministic atomic mutation meeting fast execution criteria",
           };
+
+          let stmUpdates: Record<string, any> = {};
+          if (actionsExecuted > 0) {
+            stmUpdates = await this.persistPostExecutionStm({
+              userId: req.userId,
+              conversationId: state.conversationId,
+              turnId: state.semanticTurn?.turnId || generateId("turn"),
+              durableStm: state.stm,
+              successfulExecutions,
+              operations: state.semanticTurn?.operations || [],
+              previousPendingOp: state.pendingOp,
+            });
+          }
 
           const traceContext = ProductionTracer.getInstance().recordTrace({
             requestId: state.requestId,
@@ -685,12 +1091,55 @@ export class LifeOSOrchestrationGraph {
               workspaceStatus: "COMPLETED",
               terminationReason: "GOAL_SATISFIED",
               traceContext,
+              stmUpdates,
               lifeContext: fastLifeContext,
             },
           };
         }
 
         return {};
+      })
+
+      .addNode("execute_provider_unavailable", async (state: ConversationGraphStateType) => {
+        const rt = this.getRuntime(state.executionId);
+        const { req } = rt;
+        const isRateLimit = Boolean(state.semanticTurn?.providerUnavailable?.isRateLimit);
+        const response = isRateLimit
+          ? "I couldn't process that right now because my AI providers are temporarily rate-limited. Nothing was executed — please try again in a moment."
+          : "I couldn't process that right now because my AI providers are temporarily unreachable. Nothing was executed.";
+        rt.mainExecutionFinished = true;
+        rt.fillerSettled = true;
+        this.emitText(req, response);
+        const routingDecision: RoutingDecision = {
+          strategy: "CONVERSATIONAL_LLM",
+          confidence: 1.0,
+          rationale: "LLM provider unavailable; failed closed without hallucinating",
+        };
+        const traceContext = ProductionTracer.getInstance().recordTrace({
+          requestId: state.requestId,
+          executionId: state.executionId,
+          userId: req.userId,
+          actionIds: [],
+          eventIds: [],
+          durationMs: Date.now() - state.startTime,
+          routingStrategy: routingDecision.strategy,
+          terminationReason: "PROVIDER_UNAVAILABLE",
+          timestamp: Date.now(),
+        });
+        return {
+          responsePayload: {
+            executionId: state.executionId,
+            requestId: state.requestId,
+            routingDecision,
+            response,
+            durationMs: Date.now() - state.startTime,
+            actionsExecuted: 0,
+            workspaceStatus: "FAILED",
+            terminationReason: "PROVIDER_UNAVAILABLE",
+            traceContext,
+            lifeContext: state.lifeContext,
+          },
+        };
       })
 
       .addNode("execute_unregistered", async (state: ConversationGraphStateType) => {
@@ -734,7 +1183,7 @@ export class LifeOSOrchestrationGraph {
         };
       })
 
-      .addNode("execute_dynamic_workflow", async (state: ConversationGraphStateType) => {
+      .addNode("execute_dynamic_workflow", async (state: ConversationGraphStateType, config?: RunnableConfig) => {
         const rt = this.getRuntime(state.executionId);
         const { req } = rt;
         const semanticTurn = state.semanticTurn!;
@@ -753,7 +1202,7 @@ export class LifeOSOrchestrationGraph {
             day: "2-digit",
           }).format(refDate);
           dayOfWeek = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long" }).format(refDate);
-        } catch (_) {}
+        } catch (_) { }
         const temporalContext = { localDate, dayOfWeek, timezone: tz };
 
         let plan: any = null;
@@ -768,6 +1217,7 @@ export class LifeOSOrchestrationGraph {
                   temperature: 0.1,
                   maxTokens: 1500,
                   signal: signal || req.abortSignal,
+                  config,
                 }),
             },
             allowBenchmarkFallback: process.env.NODE_ENV === "test",
@@ -788,6 +1238,26 @@ export class LifeOSOrchestrationGraph {
           if (isAbortError(planErr) || req.abortSignal?.aborted) {
             throw createAbortError();
           }
+          const planMsg = String(planErr?.message || "");
+          if (planErr?.code === "ALL_PROVIDERS_RATE_LIMITED" || /rate\s*limit|429/i.test(planMsg)) {
+            const rateMsg = "I couldn't plan that multi-step request right now because my AI providers are temporarily rate-limited. Nothing was executed.";
+            rt.mainExecutionFinished = true;
+            rt.fillerSettled = true;
+            this.emitText(req, rateMsg);
+            return {
+              responsePayload: {
+                executionId: state.executionId,
+                requestId: state.requestId,
+                routingDecision,
+                response: rateMsg,
+                durationMs: Date.now() - state.startTime,
+                actionsExecuted: 0,
+                workspaceStatus: "FAILED",
+                terminationReason: "PROVIDER_UNAVAILABLE",
+                lifeContext: state.lifeContext,
+              },
+            };
+          }
         }
 
         if (req.abortSignal?.aborted) {
@@ -797,29 +1267,29 @@ export class LifeOSOrchestrationGraph {
         const wfResult: any =
           plan && plan.steps && plan.steps.length > 0
             ? await dispatcher.executeGraphWorkflow({
-                userId: req.userId,
-                userName: req.userName,
-                userRequest: req.message,
-                goal: req.message,
-                conversationId: state.conversationId,
-                executionId: state.executionId,
-                plan,
-                temporalContext,
-                tailoredContext: state.tailoredContext?.serializedContext,
-                onEvent: req.onEvent,
-                onChunk: req.onChunk,
-                abortSignal: req.abortSignal,
-              })
+              userId: req.userId,
+              userName: req.userName,
+              userRequest: req.message,
+              goal: req.message,
+              conversationId: state.conversationId,
+              executionId: state.executionId,
+              plan,
+              temporalContext,
+              tailoredContext: state.tailoredContext?.serializedContext,
+              onEvent: req.onEvent,
+              onChunk: req.onChunk,
+              abortSignal: req.abortSignal,
+            })
             : await dispatcher.executeWorkflow({
-                userId: req.userId,
-                userName: req.userName,
-                userRequest: req.message,
-                goal: req.message,
-                conversationId: state.conversationId,
-                executionId: state.executionId,
-                onEvent: req.onEvent,
-                onChunk: req.onChunk,
-              });
+              userId: req.userId,
+              userName: req.userName,
+              userRequest: req.message,
+              goal: req.message,
+              conversationId: state.conversationId,
+              executionId: state.executionId,
+              onEvent: req.onEvent,
+              onChunk: req.onChunk,
+            });
 
         rt.mainExecutionFinished = true;
         rt.fillerSettled = true;
@@ -836,7 +1306,7 @@ export class LifeOSOrchestrationGraph {
                 { upsert: true }
               );
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         const durationMs = Date.now() - state.startTime;
@@ -997,7 +1467,10 @@ export class LifeOSOrchestrationGraph {
         const { req } = rt;
         const semanticTurn = state.semanticTurn!;
         const routingDecision = state.routingDecision!;
-        const response = semanticTurn.clarification!.questionToUser!;
+        const response =
+          semanticTurn.clarification?.questionToUser ||
+          state.routingEval?.clarificationQuestion ||
+          "Could you clarify what you'd like me to do?";
 
         rt.mainExecutionFinished = true;
         rt.fillerSettled = true;
@@ -1014,10 +1487,14 @@ export class LifeOSOrchestrationGraph {
           actionType: op?.actionType || "create_task",
           domain: op?.domain || "productivity",
           partialPayload: opPayload,
+          capabilityURN: op?.capabilityURN || opPayload.capabilityURN,
+          providerHint: op?.providerHint || opPayload.providerId,
           missingRequirement: {
             kind: semanticTurn.ambiguityStatus === "ENTITY_AMBIGUOUS" ? "TARGET_ENTITY_RESOLUTION" : "PARAMETER_VALUE",
             targetEntityType: op?.targetReference?.entityType || "task",
-            parameterName: op?.targetReference ? "targetEntity" : undefined,
+            parameterName:
+              state.routingEval?.missingParameterName ||
+              (op?.targetReference ? "targetEntity" : undefined),
           },
           clarificationQuestion: response,
           candidateEntities: op?.targetReference?.candidateIds?.map((id, i) => ({
@@ -1038,7 +1515,7 @@ export class LifeOSOrchestrationGraph {
               { upsert: true }
             );
           }
-        } catch (_) {}
+        } catch (_) { }
 
         const traceContext = ProductionTracer.getInstance().recordTrace({
           requestId: state.requestId,
@@ -1070,7 +1547,7 @@ export class LifeOSOrchestrationGraph {
         };
       })
 
-      .addNode("execute_semantic_operations", async (state: ConversationGraphStateType) => {
+      .addNode("execute_semantic_operations", async (state: ConversationGraphStateType, config?: RunnableConfig) => {
         const rt = this.getRuntime(state.executionId);
         const { req } = rt;
         if (req.abortSignal?.aborted) {
@@ -1097,7 +1574,7 @@ export class LifeOSOrchestrationGraph {
                 req.onChunk?.(filler.replace(/[.!?\s]+$/, "") + ".\n\n");
               }
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         if (semanticTurn.primaryClassification === "EXPLICIT_CORRECTION") {
@@ -1106,7 +1583,7 @@ export class LifeOSOrchestrationGraph {
             const kernel = rt.kernel || KernelCapabilityService.getInstance();
             try {
               await kernel.compensateAction(lastOp, req.userId);
-            } catch (_) {}
+            } catch (_) { }
           }
         }
 
@@ -1146,7 +1623,7 @@ export class LifeOSOrchestrationGraph {
               durableStm = freshStm;
               pendingOp = (freshStm as any).pendingOperation || null;
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         const sessionAuthorizedScopes: string[] = [...((durableStm as any)?.authorizedScopes || [])];
@@ -1158,7 +1635,7 @@ export class LifeOSOrchestrationGraph {
             (semanticTurn.operations.length > 0 &&
               Boolean(
                 (semanticTurn.operations[0] as any).confirmationGranted ||
-                  semanticTurn.operations[0].executionEligibility === "READY"
+                semanticTurn.operations[0].executionEligibility === "READY"
               )));
 
         if (userConfirmedPending && pendingOp) {
@@ -1202,7 +1679,7 @@ export class LifeOSOrchestrationGraph {
                     },
                   };
                 }
-              } catch (_) {}
+              } catch (_) { }
             }
 
             const verifyResult = StepDataResolver.verifyApprovalSignature({
@@ -1224,7 +1701,7 @@ export class LifeOSOrchestrationGraph {
                     { $set: { "pendingOperation.state": "INVALIDATED" } }
                   );
                 }
-              } catch (_) {}
+              } catch (_) { }
               const reply = "Security error: Approved action parameters failed cryptographic integrity verification.";
               req.onChunk?.(reply);
               return {
@@ -1277,7 +1754,7 @@ export class LifeOSOrchestrationGraph {
                     },
                   };
                 }
-              } catch (_) {}
+              } catch (_) { }
             }
 
             let existingSteps: any[] = [];
@@ -1290,7 +1767,7 @@ export class LifeOSOrchestrationGraph {
                 if (restored?.completedSteps) {
                   existingSteps = restored.completedSteps;
                 }
-              } catch (_) {}
+              } catch (_) { }
             }
 
             const dispatcher = IterativeActionDispatcher.getInstance(rt.kernel);
@@ -1309,7 +1786,7 @@ export class LifeOSOrchestrationGraph {
                   { $set: stmUpdates }
                 );
               }
-            } catch (_) {}
+            } catch (_) { }
 
             return {
               responsePayload: {
@@ -1356,10 +1833,10 @@ export class LifeOSOrchestrationGraph {
               (op as any).confirmationGranted = true;
               const p = String(
                 op.payload?.parameters?.path ||
-                  op.payload?.path ||
-                  pendingOp?.partialPayload?.parameters?.path ||
-                  pendingOp?.partialPayload?.path ||
-                  ""
+                op.payload?.path ||
+                pendingOp?.partialPayload?.parameters?.path ||
+                pendingOp?.partialPayload?.path ||
+                ""
               ).trim();
               if (p && !sessionAuthorizedScopes.includes(p)) sessionAuthorizedScopes.push(p);
             }
@@ -1394,14 +1871,14 @@ export class LifeOSOrchestrationGraph {
           const desc = registry.getCapability(capURN || op.actionType);
           const requiresApproval = desc
             ? desc.requiresApproval === true ||
-              (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK")
+            (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK")
             : true;
           const isReadOperation = desc
             ? (desc.operationKind === "READ" ||
-                desc.category === "query" ||
-                desc.category === "discovery" ||
-                (!desc.isReversible && !desc.requiresApproval)) &&
-              desc.requiresApproval !== true
+              desc.category === "query" ||
+              desc.category === "discovery" ||
+              (!desc.isReversible && !desc.requiresApproval)) &&
+            desc.requiresApproval !== true
             : false;
           const isWriteMutation = desc ? requiresApproval || isExplicitConf : true;
           if (isWriteMutation && !isReadOperation) {
@@ -1422,48 +1899,58 @@ export class LifeOSOrchestrationGraph {
           const capDesc = CapabilityRegistry.getCapability(capURN);
           const opKind = capDesc?.operationKind || (capDesc?.requiresApproval ? "CREATE" : "READ");
           const entityType = capDesc?.targetEntityType || "item";
-          let verbalPrompt = "I'll need your permission to perform this action. Would you like me to proceed?";
-          let confirmTitle = "Confirm Action?";
-          let confirmMessage = "Aven requires your approval to proceed.";
-          let actionLabel = "Write Operation";
+          let verbalPrompt = "Please confirm below to proceed.";
+          let confirmTitle = pres.displayName || "Confirm Action";
+          let confirmMessage = pres.actionLabel || "Confirm this action?";
+          let confirmDetails: Record<string, string> = {};
 
           if (entityType === "file" && opKind === "CREATE") {
             const fileName = path.basename(targetPath) || "file";
-            verbalPrompt = `I'll need your permission to create ${fileName}. Would you like me to proceed?`;
-            confirmTitle = `Allow Creating ${fileName}?`;
-            confirmMessage = `Aven requires your approval to write and save ${targetPath || fileName}.`;
-            actionLabel = "Create File";
+            verbalPrompt = `Ready to save ${fileName}. Confirm below to write it.`;
+            confirmTitle = `Save ${fileName}`;
+            confirmMessage = `Write file to ${targetPath || fileName}`;
+            confirmDetails = { Path: targetPath || fileName };
           } else if (opKind === "DELETE") {
             const fileName = targetPath ? path.basename(targetPath) : op.payload?.title || "item";
-            verbalPrompt = `I'll need your permission to delete ${fileName}. Would you like me to proceed?`;
-            confirmTitle = `Allow Deleting ${fileName}?`;
-            confirmMessage = `Aven requires your approval to delete ${fileName}.`;
-            actionLabel = "Delete Item";
+            verbalPrompt = `Confirm deleting ${fileName} below.`;
+            confirmTitle = `Delete ${fileName}`;
+            confirmMessage = `Permanently remove ${fileName}`;
+            confirmDetails = { Target: fileName };
           } else if (entityType === "email" && (opKind === "CREATE" || opKind === "UPDATE")) {
             const rawTo = op.payload?.parameters?.to;
-            const to = (Array.isArray(rawTo) ? rawTo.filter(Boolean).join(", ") : rawTo || "").trim() || "the recipient";
-            verbalPrompt = `I'll need your permission to send an email to ${to}. Would you like me to proceed?`;
-            confirmTitle = "Confirm Sending Email?";
-            confirmMessage = `Aven requires your approval to send email to ${to}.`;
-            actionLabel = "Send Email";
+            const to = (Array.isArray(rawTo) ? rawTo.filter(Boolean).join(", ") : rawTo || "").trim() || "recipient";
+            const subject = String(op.payload?.parameters?.subject || "(No Subject)").trim();
+            const bodyPreview = String(op.payload?.parameters?.bodyText || op.payload?.parameters?.body || "").trim();
+            verbalPrompt = `Ready to send this email to ${to}. Confirm below.`;
+            confirmTitle = "Send Email";
+            confirmMessage = `To ${to} — "${subject}"`;
+            confirmDetails = {
+              To: to,
+              Subject: subject,
+              ...(bodyPreview ? { Preview: bodyPreview.length > 140 ? `${bodyPreview.slice(0, 140)}…` : bodyPreview } : {}),
+            };
           } else if (entityType === "calendar_event" && opKind === "CREATE") {
             const title = op.payload?.parameters?.title || "event";
-            verbalPrompt = `I'll need your permission to schedule "${title}" on your calendar. Would you like me to proceed?`;
-            confirmTitle = "Confirm Calendar Event?";
-            confirmMessage = `Aven requires your approval to schedule "${title}".`;
-            actionLabel = "Schedule Event";
+            const start = op.payload?.parameters?.startTime || "";
+            verbalPrompt = `Ready to add "${title}" to your calendar. Confirm below.`;
+            confirmTitle = "Schedule Event";
+            confirmMessage = title;
+            confirmDetails = { Title: title, ...(start ? { Start: String(start) } : {}) };
           } else if (entityType === "issue" && opKind === "CREATE") {
             const title = op.payload?.parameters?.title || "issue";
-            verbalPrompt = `I'll need your permission to create issue "${title}" on GitHub. Would you like me to proceed?`;
-            confirmTitle = "Create GitHub Issue?";
-            confirmMessage = `Aven requires your approval to open issue "${title}".`;
-            actionLabel = "Create Issue";
+            const repo = op.payload?.parameters?.repo || "";
+            verbalPrompt = `Ready to open GitHub issue "${title}". Confirm below.`;
+            confirmTitle = "Create GitHub Issue";
+            confirmMessage = title;
+            confirmDetails = { Title: title, ...(repo ? { Repo: String(repo) } : {}) };
           } else if (entityType === "workout" && opKind === "CREATE") {
             const wType = op.payload?.parameters?.workoutType || "workout";
-            verbalPrompt = `I'll need your permission to log this ${wType} in Google Fit. Would you like me to proceed?`;
-            confirmTitle = "Log Workout?";
-            confirmMessage = `Aven requires your approval to record this ${wType}.`;
-            actionLabel = "Record Workout";
+            verbalPrompt = `Ready to log ${wType} in Google Fit. Confirm below.`;
+            confirmTitle = "Log Workout";
+            confirmMessage = wType;
+            confirmDetails = { Activity: wType };
+          } else if (targetPath || op.payload?.title) {
+            confirmDetails = { Target: targetPath || op.payload?.title };
           }
 
           const newPendingOp: IPendingOperationContext = {
@@ -1472,6 +1959,8 @@ export class LifeOSOrchestrationGraph {
             actionType: op.actionType,
             domain: op.domain,
             partialPayload: op.payload,
+            capabilityURN: capURN || undefined,
+            providerHint: op.providerHint || op.payload?.providerId || undefined,
             missingRequirement: { kind: "CONFIRMATION" as any, targetEntityType: "storage" as any },
             clarificationQuestion: verbalPrompt,
             state: "AWAITING_CONFIRMATION" as any,
@@ -1487,13 +1976,9 @@ export class LifeOSOrchestrationGraph {
             providerDisplayName: pres.providerDisplayName,
             title: confirmTitle,
             message: confirmMessage,
-            details: {
-              Target: targetPath || op.payload?.title || pres.displayName,
-              Action: actionLabel,
-              Security: "Approval Required",
-            },
+            details: confirmDetails,
             confirmLabel: "Allow",
-            cancelLabel: "Deny",
+            cancelLabel: "Decline",
           });
 
           const stmUpdates = { pendingOperation: newPendingOp };
@@ -1506,7 +1991,7 @@ export class LifeOSOrchestrationGraph {
                 { upsert: true }
               );
             }
-          } catch (_) {}
+          } catch (_) { }
 
           rt.mainExecutionFinished = true;
           this.emitText(req, verbalPrompt);
@@ -1601,7 +2086,7 @@ export class LifeOSOrchestrationGraph {
                 { upsert: true }
               );
             }
-          } catch (_) {}
+          } catch (_) { }
           rt.mainExecutionFinished = true;
           req.onChunk?.(clarificationQuestion);
           return {
@@ -1684,8 +2169,8 @@ export class LifeOSOrchestrationGraph {
         );
         const kernelResults = isReadOnlyBatch
           ? await Promise.all(
-              proposals.filter((p) => validDecisionIds.has(p.id)).map((p) => kernel.executeAction(req.userId, p))
-            )
+            proposals.filter((p) => validDecisionIds.has(p.id)).map((p) => kernel.executeAction(req.userId, p))
+          )
           : await kernel.executeActionBatch(req.userId, validation.validDecisions);
 
         const allExecutionResults = [...kernelResults, ...rejectedResults];
@@ -1725,6 +2210,39 @@ export class LifeOSOrchestrationGraph {
                 imageUrl: resData.imageUrl,
                 artistName: resData.artistName,
                 trackName: resData.trackName,
+                searchDirectory: resData.searchDirectory,
+                totalCount: resData.totalCount,
+                files: Array.isArray(resData.files)
+                  ? resData.files.slice(0, 10).map((f: any) => ({
+                    id: f.id,
+                    name: f.name,
+                    path: f.path,
+                    mimeType: f.mimeType,
+                    modifiedTime: f.modifiedTime,
+                    webViewLink: f.webViewLink || f.url,
+                    isDirectory: f.isDirectory,
+                  }))
+                  : undefined,
+                messages: Array.isArray(resData.messages)
+                  ? resData.messages.slice(0, 8).map((m: any) => ({
+                    id: m.id,
+                    from: m.from,
+                    subject: m.subject,
+                    date: m.date,
+                  }))
+                  : undefined,
+                events: Array.isArray(resData.events)
+                  ? resData.events.slice(0, 8).map((e: any) => ({
+                    id: e.id,
+                    title: e.title,
+                    startTime: e.startTime,
+                    endTime: e.endTime,
+                    location: e.location,
+                  }))
+                  : undefined,
+                draftUrl: resData.url,
+                subject: resData.subject,
+                to: resData.to,
               },
             });
           }
@@ -1745,7 +2263,7 @@ export class LifeOSOrchestrationGraph {
               month: "2-digit",
               day: "2-digit",
             }).format(refDate);
-          } catch (_) {}
+          } catch (_) { }
           const evidencePackage = buildExecutionEvidencePackage({
             objective: req.message,
             temporalContext: { localDate, timezone: tz },
@@ -1765,7 +2283,10 @@ export class LifeOSOrchestrationGraph {
               };
             }),
           });
-          response = await GroundedResponseGenerator.getInstance().synthesizeFromEvidence(evidencePackage);
+          response = await GroundedResponseGenerator.getInstance().synthesizeFromEvidence(evidencePackage, {
+            runnableConfig: config,
+            signal: req.abortSignal,
+          });
         } else {
           response = GroundedResponseGenerator.getInstance().generateResponse(
             semanticTurn,
@@ -1819,11 +2340,11 @@ export class LifeOSOrchestrationGraph {
               metadata:
                 entityType === "email_draft" && res.data
                   ? {
-                      draftId: res.data.draftId,
-                      subject: res.data.subject,
-                      to: res.data.to,
-                      bodyText: res.data.bodyText,
-                    }
+                    draftId: res.data.draftId,
+                    subject: res.data.subject,
+                    to: res.data.to,
+                    bodyText: res.data.bodyText,
+                  }
                   : undefined,
             };
             recentEntities = [
@@ -1839,10 +2360,10 @@ export class LifeOSOrchestrationGraph {
             domain: op?.domain || "productivity",
             targetEntity: activeFocus
               ? {
-                  entityType: activeFocus.entityType,
-                  entityId: activeFocus.entityId,
-                  displayName: activeFocus.displayName,
-                }
+                entityType: activeFocus.entityType,
+                entityId: activeFocus.entityId,
+                displayName: activeFocus.displayName,
+              }
               : undefined,
             payloadSnapshot: op?.payload || {},
             success: true,
@@ -1908,7 +2429,7 @@ export class LifeOSOrchestrationGraph {
               { upsert: true }
             );
           }
-        } catch (_) {}
+        } catch (_) { }
 
         rt.mainExecutionFinished = true;
         this.emitText(req, response);
@@ -1948,7 +2469,7 @@ export class LifeOSOrchestrationGraph {
         };
       })
 
-      .addNode("execute_conversational_llm", async (state: ConversationGraphStateType) => {
+      .addNode("execute_conversational_llm", async (state: ConversationGraphStateType, config?: RunnableConfig) => {
         const rt = this.getRuntime(state.executionId);
         const { req } = rt;
         if (req.abortSignal?.aborted) {
@@ -1983,7 +2504,7 @@ export class LifeOSOrchestrationGraph {
             const { User } = await import("@/server/db/models/User");
             const user = await User.findById(req.userId).select("name").lean();
             if (user && (user as any).name) resolvedUserName = (user as any).name.trim();
-          } catch (_) {}
+          } catch (_) { }
         }
         const activeUserName = extractFirstName(resolvedUserName || AVEN_IDENTITY.defaultUserName || "Daksh");
 
@@ -2042,6 +2563,7 @@ export class LifeOSOrchestrationGraph {
               temperature: 0.6,
               maxTokens: 800,
               signal: req.abortSignal,
+              config,
               onDelta: (delta) => {
                 if (delta) {
                   streamedAny = true;
@@ -2071,6 +2593,15 @@ export class LifeOSOrchestrationGraph {
           lowerResp.includes("paused spotify");
         if (claimsPlayback) {
           responseText = `I couldn't trigger that playback right now, ${activeUserName}. Would you like me to try again?`;
+        }
+
+        // Guard against INVARIANT 9 violations where conversational LLM falsely claims a task/goal mutation succeeded
+        const claimsDomainMutation =
+          /\b(?:i(?:'ve| have)\s+(?:updated|renamed|changed|completed|marked|created|deleted|scheduled)\s+(?:the\s+|that\s+|your\s+)?(?:task|goal)|the task is now titled|marked\s+"?.+?"?\s+as complete)\b/i.test(
+            responseText
+          );
+        if (claimsDomainMutation) {
+          responseText = `I didn't apply any task changes on that turn, ${activeUserName}. Could you tell me clearly which task you'd like to update or create?`;
         }
 
         let stmUpdates: Record<string, any> | undefined;
@@ -2107,7 +2638,7 @@ export class LifeOSOrchestrationGraph {
                 { upsert: true }
               );
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         const durationMs = Date.now() - state.startTime;
@@ -2255,6 +2786,8 @@ export class LifeOSOrchestrationGraph {
       .addEdge("interpret_intent", "route_turn")
       .addConditionalEdges("route_turn", (state: ConversationGraphStateType) => {
         switch (state.routeTarget) {
+          case "provider_unavailable":
+            return "execute_provider_unavailable";
           case "fast_atomic":
             return "execute_fast_atomic";
           case "unregistered_capability":
@@ -2276,6 +2809,7 @@ export class LifeOSOrchestrationGraph {
       .addConditionalEdges("execute_fast_atomic", (state: ConversationGraphStateType) =>
         state.responsePayload ? "finalize_turn" : "execute_react_specialists"
       )
+      .addEdge("execute_provider_unavailable", "finalize_turn")
       .addEdge("execute_unregistered", "finalize_turn")
       .addEdge("execute_dynamic_workflow", "finalize_turn")
       .addEdge("execute_cancel_or_dismiss", "finalize_turn")
@@ -2355,7 +2889,8 @@ export class LifeOSOrchestrationGraph {
     if (langsmithActive) {
       syncLangSmithEnv();
     }
-    const langsmithRunId = existingTrace?.langsmithRunId || (langsmithActive ? generateId("ls") : undefined);
+    const langsmithRunId =
+      existingTrace?.langsmithRunId || (langsmithActive ? generateLangSmithUuid() : undefined);
     const langsmithUrl =
       existingTrace?.langsmithUrl || (langsmithRunId ? buildLangSmithRunUrl(langsmithRunId) : undefined);
 
@@ -2378,6 +2913,19 @@ export class LifeOSOrchestrationGraph {
 
     const executeGraph = async (): Promise<SupervisorResponse> => {
       const traceCallback = new LifeOSTraceCallbackHandler();
+      const langsmithTracer = langsmithActive
+        ? createLangChainTracer(
+          {
+            traceId: traceCtx.traceId,
+            requestId,
+            executionId,
+            conversationId,
+            userId: req.userId,
+            surface: req.surfaceContext?.sourceSurface || "aven_chat",
+          },
+          ["lifeos:conversation_turn"]
+        )
+        : null;
       const baseConfig = buildLangGraphThreadConfig({
         userId: req.userId,
         executionId,
@@ -2396,6 +2944,7 @@ export class LifeOSOrchestrationGraph {
         ...(params.runnableConfig || {}),
         callbacks: [
           traceCallback,
+          ...(langsmithTracer ? [langsmithTracer] : []),
           ...((Array.isArray(params.runnableConfig?.callbacks) ? params.runnableConfig.callbacks : []) as any[]),
         ],
       };
@@ -2435,7 +2984,7 @@ export class LifeOSOrchestrationGraph {
               : finalResp?.terminationReason === "AWAITING_CLARIFICATION"
                 ? "AWAITING_CLARIFICATION"
                 : "COMPLETED";
-          void TracePersistenceService.getInstance().persistTrace({
+          await TracePersistenceService.getInstance().persistTrace({
             ctx: traceCtx,
             status,
             routingStrategy: finalResp?.routingDecision?.strategy,
@@ -2444,13 +2993,20 @@ export class LifeOSOrchestrationGraph {
             finalResponse: finalResp?.response,
             finalFrontendPayload: finalResp
               ? {
-                  response: finalResp.response,
-                  actionsExecuted: finalResp.actionsExecuted,
-                  terminationReason: finalResp.terminationReason,
-                  pendingOperation: finalResp.pendingOperation ? { actionType: finalResp.pendingOperation.actionType } : undefined,
-                }
+                response: finalResp.response,
+                actionsExecuted: finalResp.actionsExecuted,
+                terminationReason: finalResp.terminationReason,
+                pendingOperation: finalResp.pendingOperation ? { actionType: finalResp.pendingOperation.actionType } : undefined,
+              }
               : undefined,
           });
+          if (langsmithRunId) {
+            await flushLangSmithTraces();
+            const baseUrl = await resolveLangSmithProjectBaseUrl();
+            if (baseUrl) {
+              traceCtx.langsmithUrl = buildLangSmithRunUrl(langsmithRunId, baseUrl);
+            }
+          }
         }
       }
     };

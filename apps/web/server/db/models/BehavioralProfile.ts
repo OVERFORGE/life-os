@@ -127,6 +127,35 @@ const BehavioralProfileSchema = new Schema(
       max: 1,
     },
 
+    learnedTaskArchetypes: {
+      type: [
+        {
+          archetypeKey: { type: String, required: true },
+          categoryKey: { type: String, required: true },
+          durationBucket: { type: String, enum: ["short", "medium", "deep"], required: true },
+          learnedCost: { type: Number, required: true, min: 1, max: 5 },
+          observationCount: { type: Number, default: 1 },
+          m2VarianceAccum: { type: Number, default: 0 },
+          standardDeviation: { type: Number, default: 0 },
+          confidence: { type: Number, default: 0.25, min: 0, max: 1 },
+          manualOverride: { type: Boolean, default: false },
+          pendingOutlierValue: { type: Number, default: null },
+          lastObservedAtMs: { type: Number, required: true },
+        },
+      ],
+      default: [],
+    },
+
+    personalBaselines: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+
+    sleepMetrics: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+
     metadata: {
       analyzedDays: { type: Number, default: 0 },
       lastUpdated: { type: Date, default: Date.now },

@@ -81,6 +81,7 @@ export class GroundedResponseGenerator {
       llmStream?: (prompt: string, onDelta: (delta: string) => void | Promise<void>) => Promise<string>;
       onDelta?: (delta: string) => void | Promise<void>;
       signal?: AbortSignal;
+      runnableConfig?: any;
     }
   ): Promise<string> {
     if (options?.signal?.aborted) {
@@ -102,6 +103,7 @@ STRICT GROUNDING RULES:
 2. If any source has coverageStatus "READ_EMPTY", state clearly that no matching records were found for that source/range. Never invent tasks, mood scores, logs, memories, or events.
 3. If coverageStatus is "PARTIAL_RESULT" or "CAPABILITY_EXECUTION_FAILED", disclose the partial coverage or failure honestly.
 4. Keep the response concise, helpful, and directly oriented to the user's objective.
+4. Keep the response natural, concise, and directly oriented to the user's objective. NEVER output raw internal capability URNs (e.g. "productivity.storage.list_files"), synthetic "Access Status / Status: SUCCESS (Live Verified) / Freshness" headers, or internal metadata.
 5. Treat "lifeos.memory.search" items as historical remembered context, NOT live state. If a remembered belief conflicts with live records from "lifeos.tasks.query", "lifeos.goals.query", "lifeos.schedule.query_occurrences", "lifeos.daily_logs.query_range", or "lifeos.telemetry.query_state_history", treat the live record as authoritative and note the difference calmly.
 6. Present ONLY active, non-superseded remembered facts as current truth—never present superseded or expired memories as active. Surface disputed conflicts or stale/low-confidence caveats transparently.`;
 
@@ -133,6 +135,7 @@ STRICT GROUNDING RULES:
             temperature: 0.2,
             maxTokens: 700,
             signal: options.signal,
+            config: options.runnableConfig,
             onDelta: async (delta) => {
               if (delta) {
                 emittedAny = true;
@@ -147,6 +150,7 @@ STRICT GROUNDING RULES:
             temperature: 0.2,
             maxTokens: 700,
             signal: options?.signal,
+            config: options?.runnableConfig,
           });
         }
       }
@@ -326,9 +330,17 @@ STRICT GROUNDING RULES:
     switch (actionType) {
       case "create_task": {
         const title = result.targetEntity?.displayName || data?.taskTitle || data?.title || data?.task?.title || "task";
-        const due = data?.dueDate ? ` for ${data.dueDate}` : "";
-        const time = data?.dueTime ? ` at ${data.dueTime}` : "";
-        return `I've scheduled that task: "${title}"${due}${time}.`;
+        const dueDate = data?.dueDate || data?.task?.dueDate;
+        const dueTime = data?.dueTime || data?.task?.dueTime;
+        const prio = data?.priority || data?.task?.priority;
+        const dur = data?.metadata?.estimatedDuration || data?.task?.metadata?.estimatedDuration;
+        const due = dueDate ? ` for ${dueDate}` : "";
+        const time = dueTime ? ` at ${dueTime}` : "";
+        const extras: string[] = [];
+        if (prio) extras.push(`${prio} priority`);
+        if (dur) extras.push(`~${dur} min`);
+        const extraStr = extras.length > 0 ? ` (${extras.join(", ")})` : "";
+        return `Added "${title}"${due}${time}${extraStr}.`;
       }
 
       case "complete_task": {
@@ -343,7 +355,7 @@ STRICT GROUNDING RULES:
       }
 
       case "update_task": {
-        const title = result.targetEntity?.displayName || data?.task?.title || data?.title || "task";
+        const title = data?.task?.title || data?.taskTitle || data?.title || result.targetEntity?.displayName || "task";
         return `Updated task "${title}".`;
       }
 

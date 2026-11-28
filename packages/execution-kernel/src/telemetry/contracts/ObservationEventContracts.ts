@@ -18,6 +18,16 @@ export type ObservationType =
   | "DeepWorkWindow"
   | "SleepDurationHours"
   | "SleepRecoveryScore"
+  | "SleepQuality"
+  | "SleepRegularity"
+  | "MorningEnergy"
+  | "MoodLevel"
+  | "FocusLevel"
+  | "AnxietyLevel"
+  | "CheckinEnergy"
+  | "TaskEnergyFeedback"
+  | "EodMood"
+  | "EodStrain"
   | "WorkoutCompleted"
   | "AppInterruptionFrequency";
 

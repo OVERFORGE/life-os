@@ -30,10 +30,33 @@ export interface AvenStreamEnvelopeMeta {
   timestamp?: number;
 }
 
+export interface TaskDraftCardPayload {
+  actionId: string;
+  status: "pending_review" | "created" | "cancelled";
+  taskId?: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  dueTime: string | null;
+  timezone: string;
+  priority: "low" | "medium" | "high";
+  recurring: { type: "daily" | "weekly" | "custom"; interval?: number } | null;
+  goalId: string | null;
+  goalTitle?: string | null;
+  energyCost: number;
+  estimatedDuration: number;
+  subtasks: Array<{ title: string; done: boolean }>;
+  availableGoals?: Array<{ id: string; title: string }>;
+}
+
 export type AvenStreamEventPayload =
   | {
       type: "assistant_delta";
       text: string;
+    }
+  | {
+      type: "task_draft_card";
+      card: TaskDraftCardPayload;
     }
   | {
       type: "assistant_final";

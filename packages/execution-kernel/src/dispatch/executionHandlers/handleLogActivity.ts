@@ -1,5 +1,4 @@
 import { DailySession } from "@/features/dailySession/models/DailySession";
-import { computeDayInsights } from "@/features/insights/computeDayInsights";
 import { NotificationLog } from "@/server/db/models/Notification";
 import { User } from "@/server/db/models/User";
 import { getActiveDate } from "../../automation/timeUtils";
@@ -213,7 +212,8 @@ export async function handleLogActivity(payload: any, userId: string) {
     });
     
     if (session.isComplete) {
-       await computeDayInsights({ userId, date: finalDate, session });
+       // Phase 5: Retired legacy computeDayInsights chat keyword heuristic;
+       // canonical state & insights are derived via Kernel Outbox consumers.
     }
 
     // Recalculate goal stats and scores instantly to reflect the new logs in the UI

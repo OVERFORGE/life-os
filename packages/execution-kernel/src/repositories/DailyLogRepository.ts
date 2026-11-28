@@ -47,10 +47,22 @@ export interface DailyLogData {
     stress?: number;
     anxiety?: number;
     focus?: number;
+    scaleVersion?: 5 | 10;
+    energyCheckins?: Array<{
+      timestampUtc: number;
+      energy: number;
+      mood?: number;
+      strain?: number;
+      source?: string;
+    }>;
+    eodMood?: number;
+    eodStrain?: number;
   };
   sleep?: {
     hours?: number;
     quality?: number;
+    morningQualityScale?: 5 | 10;
+    regularityDeltaMin?: number;
     sleepTime?: string;
     wakeTime?: string;
   };
@@ -62,6 +74,7 @@ export interface DailyLogData {
     mainWork?: string;
   };
   habits?: Record<string, boolean>;
+  signals?: Record<string, unknown>;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -78,17 +91,27 @@ export class DailyLogRepository {
 
   /**
    * Fetches daily logs for a given user within a target number of days.
-   * Returns records sorted by date ascending.
+   * Deterministic when referenceTimestampMs is provided. Returns records sorted by date ascending.
    */
-  async findLogsForWindow(userId: string, days: number = 14): Promise<DailyLogData[]> {
+  async findLogsForWindow(
+    userId: string,
+    days: number = 14,
+    referenceTimestampMs?: number
+  ): Promise<DailyLogData[]> {
     try {
-      const startDate = new Date();
-      startDate.setDate(startDate.getDate() - days);
+      const refMs = referenceTimestampMs ?? Date.now();
+      const startDate = new Date(refMs - days * 86_400_000);
       const startDateStr = startDate.toISOString().split("T")[0];
+      const endDateStr = new Date(refMs).toISOString().split("T")[0];
+
+      const dateFilter: Record<string, string> = { $gte: startDateStr };
+      if (referenceTimestampMs !== undefined) {
+        dateFilter.$lte = endDateStr;
+      }
 
       const docs = await DailyLog.find({
-        userId,
-        date: { $gte: startDateStr },
+        ...buildUserIdMatcher(userId),
+        date: dateFilter,
       })
         .sort({ date: 1 })
         .lean();
@@ -98,6 +121,17 @@ export class DailyLogRepository {
       console.warn("[DailyLogRepository] Database query failed or un-connected, returning empty set.", error);
       return [];
     }
+  }
+
+  /**
+   * Fetches up to 120 days of daily logs for personal baseline & sleep regularity estimation.
+   */
+  async findLogsForBaseline(
+    userId: string,
+    days: number = 120,
+    referenceTimestampMs?: number
+  ): Promise<DailyLogData[]> {
+    return this.findLogsForWindow(userId, Math.min(365, Math.max(14, days)), referenceTimestampMs);
   }
 
   /**

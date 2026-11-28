@@ -71,7 +71,7 @@ export default function ExecutePage() {
   const [newTaskRecurringType, setNewTaskRecurringType] = useState<"none" | "daily" | "weekly" | "custom">("none");
   const [newTaskRecurringInterval, setNewTaskRecurringInterval] = useState("1");
   const [newTaskGoalId, setNewTaskGoalId] = useState<string | null>(null);
-  const [newTaskEnergyCost, setNewTaskEnergyCost] = useState(5);
+  const [newTaskEnergyCost, setNewTaskEnergyCost] = useState(3);
   const [newTaskDuration, setNewTaskDuration] = useState("45");
   const [newTaskSubtasks, setNewTaskSubtasks] = useState<string[]>([]);
   const [newSubtaskInput, setNewSubtaskInput] = useState("");
@@ -393,7 +393,7 @@ export default function ExecutePage() {
       setNewTaskDueTime("");
       setNewTaskRecurringType("none");
       setNewTaskGoalId(null);
-      setNewTaskEnergyCost(5);
+      setNewTaskEnergyCost(3);
       setNewTaskDuration("45");
       setNewTaskSubtasks([]);
       setNewSubtaskInput("");
@@ -1202,14 +1202,14 @@ export default function ExecutePage() {
                 </div>
               </div>
 
-              {/* SECTION: ENERGY COST — X/10 */}
+              {/* SECTION: ENERGY COST — X/5 */}
               <div>
                 <label className="text-[10px] font-bold text-[#85827A] uppercase tracking-widest block mb-2">
-                  Energy Cost — {newTaskEnergyCost}/10
+                  Energy Cost — {newTaskEnergyCost}/5
                 </label>
                 <div className="bg-[#18191E] border border-[#262830] rounded-xl p-3.5">
                   <div className="flex items-center justify-between gap-1 sm:gap-2">
-                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => (
+                    {[1, 2, 3, 4, 5].map((v) => (
                       <button
                         key={v}
                         type="button"

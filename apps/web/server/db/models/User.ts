@@ -33,6 +33,10 @@ const UserSchema = new Schema(
       weightReminderDay:     { type: Number, default: 0 },   // 0=Sun, 1=Mon...6=Sat
       weightReminderHour:    { type: Number, default: 9 },   // 9 = 9:00 AM local time
       dayRolloverHour:       { type: Number, default: 4 },   // 4 = 4:00 AM (hours before count as prev day)
+      usualSleepTime:        { type: String, default: "23:30" }, // HH:MM 24h local
+      usualWakeTime:         { type: String, default: "07:30" }, // HH:MM 24h local
+      energyCheckinCount:    { type: Number, default: 4, min: 1, max: 8 },
+      checkinMode:           { type: String, enum: ["auto_waking_window", "manual"], default: "auto_waking_window" },
       ambientFocusEnabled:   { type: Boolean, default: false },
       savedLocations: [
         {

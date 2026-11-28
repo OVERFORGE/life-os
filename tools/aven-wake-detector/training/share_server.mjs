@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import net from "node:net";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -32,6 +33,18 @@ function getOrCreateInviteToken() {
   return fresh;
 }
 
+function isPortInUse(port, host = "127.0.0.1") {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ port, host }, () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on("error", () => {
+      resolve(false);
+    });
+  });
+}
+
 async function ensureCloudflared() {
   if (fs.existsSync(CLOUDFLARED_EXE) && fs.statSync(CLOUDFLARED_EXE).size > 5 * 1024 * 1024) {
     return CLOUDFLARED_EXE;
@@ -60,23 +73,36 @@ async function main() {
 
   const cfBin = await ensureCloudflared();
 
-  // 1. Start local 16kHz WAV server
-  const recorderProc = spawn(process.execPath, [path.join(__dirname, "record_server.mjs")], {
-    env: {
-      ...process.env,
-      WAKE_RECORD_PORT: String(PORT),
-      WAKE_RECORD_HOST: "127.0.0.1",
-      WAKE_INVITE_TOKEN: inviteToken,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
+  // 1. Check if local 16kHz WAV server is already running
+  const alreadyRunning = await isPortInUse(PORT);
+  let recorderProc = null;
+  if (alreadyRunning) {
+    console.log(`[Aven Share] Local recording server is already active on port ${PORT}. Reusing instance.`);
+  } else {
+    recorderProc = spawn(process.execPath, [path.join(__dirname, "record_server.mjs")], {
+      env: {
+        ...process.env,
+        WAKE_RECORD_PORT: String(PORT),
+        WAKE_RECORD_HOST: "127.0.0.1",
+        WAKE_INVITE_TOKEN: inviteToken,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
 
-  recorderProc.stdout.on("data", (d) => process.stdout.write(d));
-  recorderProc.stderr.on("data", (d) => process.stderr.write(d));
+    recorderProc.stdout.on("data", (d) => process.stdout.write(d));
+    recorderProc.stderr.on("data", (d) => process.stderr.write(d));
 
-  // Wait briefly for local HTTP server bind
-  await new Promise((r) => setTimeout(r, 800));
+    recorderProc.on("exit", (code) => {
+      if (!isShuttingDown) {
+        console.error(`[Aven Share] Recording server exited with code ${code}`);
+        shutdown();
+      }
+    });
+
+    // Wait briefly for local HTTP server bind
+    await new Promise((r) => setTimeout(r, 800));
+  }
 
   // 2. Start free Cloudflare Quick Tunnel over HTTPS with automatic reconnect
   let tunnelProc = null;

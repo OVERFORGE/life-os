@@ -6,6 +6,8 @@ import { NotificationLog } from "@/server/db/models/Notification";
 import { User } from "@/server/db/models/User";
 import { TemporalConflictConsumer } from "../events/consumers/TemporalConflictConsumer";
 import { runOutboxDispatchBatch } from "../events/dispatch/OutboxWorkerService";
+import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
+import { dailyCheckinScheduler } from "../worldv2/DailyCheckinScheduler";
 
 /**
  * automationEngine.ts
@@ -53,6 +55,22 @@ export async function runAutomation(userId: string) {
         // Milestone B Step 2: Temporal Schedule Conflict Partition Reconciliation
         const scheduleActions = await reconcileStaleScheduleReports(userId, activeDateStr);
         actions.push(...scheduleActions);
+
+        // Phase 5: Sweep expired check-in slots (PENDING/SNOOZED -> MISSED, keeping null)
+        try {
+            const sched = await DailyCheckinScheduleModel.findOne({ userId, date: activeDateStr });
+            if (sched) {
+                const swept = dailyCheckinScheduler.sweepExpiredSlots(sched.toObject(), Date.now());
+                const changed = swept.slots.some((s, i) => s.status !== sched.slots[i]?.status);
+                if (changed) {
+                    sched.slots = swept.slots as any;
+                    await sched.save();
+                    actions.push(`Swept expired check-in slots for ${activeDateStr}`);
+                }
+            }
+        } catch (err: any) {
+            actions.push(`Check-in sweep error: ${err?.message}`);
+        }
 
         // Milestone B Step 2: Mode 1 In-Band Outbox Dispatch Batch
         try {

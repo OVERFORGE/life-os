@@ -1,6 +1,7 @@
 import * as crypto from "crypto";
 import { cleanLLMResponse } from "../../shared/groq";
 import { invokeLifeOSChat } from "../../shared/langchain/LifeOSChatModel";
+import { recordTraceStep } from "../observability/TraceContext";
 import { resolveGroqModel } from "../../shared/modelRegistry";
 import { generateId } from "../../shared/ids";
 import {
@@ -28,11 +29,13 @@ export interface SemanticInterpreterContext {
   conversationId?: string;
   timezone?: string;
   referenceTimeMs?: number;
-  knownTasks?: Array<{ id: string; title: string }>;
+  knownTasks?: Array<{ id: string; title: string; dueDate?: string; dueTime?: string; priority?: string }>;
+  knownGoals?: Array<{ id: string; title: string; cadence?: string }>;
   activeMode?: string;
   activeIncidents?: string[];
   serializedLifeContext?: string;
   lifeContextProjection?: any;
+  runnableConfig?: any;
   recentHistory?: Array<{ role: "user" | "assistant"; content: string }>;
   activeFocus?: IContextEntityRef | null;
   recentEntities?: IContextEntityRef[];
@@ -50,6 +53,7 @@ export interface SemanticInterpreterContext {
 
 const SYSTEM_PROMPT_V2 = `You are Aven, cognitive chief of staff and semantic intent interpreter for LifeOS.
 Translate human natural language into a canonical, structured SemanticTurn JSON with domain operations.
+Translate natural language into a canonical, compact SemanticTurn JSON with domain operations.
 
 CRITICAL INVARIANTS:
 1. MEDIA & SPOTIFY PLAYBACK:
@@ -61,6 +65,16 @@ CRITICAL INVARIANTS:
    - Pausing ("pause", "pause it", "okay pause it", "can you pause the song now", "stop playback") -> parameters: { "command": "pause" }
    - Resuming ("resume", "unpause", "continue music") -> parameters: { "command": "resume" }
    - Skipping ("skip", "next song", "next track") -> parameters: { "command": "next" }
+CORE INVARIANTS:
+1. INTERNAL ACTIONS:
+   - Tasks & reminders -> create_task { title, description?, dueDate:"YYYY-MM-DD", dueTime?:"HH:MM", priority:"low"|"medium"|"high", energyCost:1..5, estimatedDuration:<minutes>, recurring?:{type:"daily"|"weekly"|"custom", interval?:number}, goalId?, goalTitle?, subtasks?:[{title, done:false}], userExplicitlyConfirmedSchema?:boolean } (compute relative times from Current User Local Time in 24h HH:MM; never require HITL approval).
+     * Semantically estimate energyCost (1-5: 1-2 = very light/easy routine chores, 3 = moderate task, 4-5 = heavy/deep focus work), estimatedDuration (realistic minutes), priority (low for minor chores, medium/high for real work or tight deadlines), goalId/goalTitle (only from Known Active Goals if relevant), and subtasks (only if multi-step work warrants breakdown).
+     * Set userExplicitlyConfirmedSchema:true ONLY if the user explicitly specified all details or confirmed a pending task draft.
+   - Task mutations -> complete_task | update_task { newTitle?, description?, dueDate?, dueTime?, priority?:"low"|"medium"|"high", recurring?, goalId?, energyCost?, estimatedDuration?, subtasks? } | delete_task | reschedule_task | adjust_task_priority { priority:"low"|"medium"|"high" } with targetReference { kind:"DESCRIPTIVE"|"CONTEXTUAL_ANAPHORIC", semanticDescriptor }. Always emit JSON for task renames/updates; put the new task name in payload.newTitle.
+   - Habits/routines -> propose_goal { title, cadence:"daily"|"weekly"|"flexible" }.
+   - RoutineAI time-blocking -> create_temporal_series { title, kind:"HARD_EVENT"|"ROUTINE_BLOCK"|"TRANSITION_BUFFER", baseStartTime:"HH:MM", baseDurationMinutes, locationCategory, recurrence }, schedule_occurrence, log_execution_interval, cancel_occurrence { status:"SKIPPED"|"CANCELLED" }.
+   - Health & wellness -> log_meal { description }, log_workout { workoutType, durationMinutes }, modify_workout, update_weight, record_mental_estimate { energy, stress, mood, focus }, apply_recovery_constraint, set_context_mode, clear_context_mode.
+   - Internal LifeOS READs (source INTERNAL_ADAPTER) -> use exact capabilityURN from REGISTERED READ CAPABILITIES as both actionType and capabilityURN, requiresConfirmation:false, validated filters in payload. Use "lifeos.memory.search" for remembered preferences, constraints, or past statements.
 
 2. PRODUCTIVITY, TASKS & REMINDERS:
    - Reminders / timed tasks ("remind me in 2 mins to test LifeOS systems", "remind me at 5pm to call Mom", "set reminder in 10 minutes") -> actionType: "create_task", payload: { "title": "test LifeOS systems", "dueDate": "YYYY-MM-DD", "dueTime": "HH:MM" }. Personal reminders and tasks NEVER require confirmation.
@@ -68,9 +82,44 @@ CRITICAL INVARIANTS:
    - "Finished deck" / "done with deck" -> actionType: "complete_task", targetReference: { "kind": "DESCRIPTIVE", "semanticDescriptor": "deck" }
    - "Set priority to high" -> adjust_task_priority, payload: { "priority": "high" }
    - CRITICAL TIMEZONE RULE: All relative times ("in 2 mins", "in 1 hour", "at 5pm", "tonight", "tomorrow") MUST be computed relative to the Current User Local Time. The output dueTime must be in local 24h format (HH:MM).
+2. CLARIFICATION, COREFERENCE & MISSING PARAMETERS:
+   - Pending confirmation + affirmative ("yes","sure","confirm","allow","do it") -> primaryClassification:"CONFIRMATION".
+   - Negative/undo ("no","cancel","stop","undo") -> primaryClassification:"CANCEL_OR_DISMISS".
+   - Anaphoric follow-ups ("list them","summarize it","open the first one") -> resolve target/path/index from recentHistory, activeFocus, or recentEntities; NEVER emit CASUAL_DIALOGUE.
+   - MISSING REQUIRED PARAMETERS: Never invent or guess missing emails, URLs, repos, or targets. If the user asks to email a person by name (e.g. "email Ankur") and their email address is NOT in recentHistory/activeFocus, either emit a multi-step plan (step 1: productivity.contacts.search_contacts { query:"Ankur" } on google_contacts, step 2: productivity.email.send_message depending on step 1) OR set ambiguityStatus:"OPERATION_AMBIGUOUS", clarification:{ required:true, questionToUser:"What is Ankur's email address?" }.
+   - Greetings, gratitude, sign-offs, general trivia -> CASUAL_DIALOGUE, operations:[].
 
 3. HABITS VS TASKS:
    - Ongoing habits, daily routines -> actionType: "propose_goal", payload: { "title": "...", "cadence": "daily" }
+3. EXTERNAL CAPABILITIES (use actionType:"external_capability_action" and exact capabilityURN + providerId + parameters):
+   ONLY use registered providerIds: open_meteo, openstreetmap_travel, flight_tracker, hotel_finder, shopping_agent, uber_mobility, ola_mobility, rapido_mobility, zomato_eats, zepto_commerce, swiggy_suite, aven_browser_agent, google_calendar, gmail, google_tasks, google_drive, google_contacts, google_fit, spotify, github, notion, obsidian_vault, filesystem_desktop, brave_search.
+   - Spotify (providerId:"spotify"): wellness.media.playback_control { command:"play"|"pause"|"resume"|"next"|"previous", query?, targetType?:"track"|"artist"|"playlist"|"auto" }; wellness.media.read_current_track {}.
+   - Local OS & Browser (providerId:"filesystem_desktop"):
+     - productivity.storage.list_files { path:"Desktop"|"Downloads"|"Documents"|"D:\\\\", extension?, pattern?, type?:"folder"|"file" }
+     - productivity.storage.read_file { path }
+     - productivity.storage.write_file { path, content } (requiresConfirmation:true)
+     - context.system.open_url { url } (for opening websites/URLs; NEVER for e-commerce shopping)
+   - Google Drive (providerId:"google_drive"):
+     - productivity.storage.list_files { path:"Google Drive", pattern?, extension?, type? } (also use for Google Notes/Docs with pattern:"notes", NEVER "google_notes"/"google_keep")
+     - productivity.storage.read_file { path, intent?:"summarize" }
+   - Gmail (providerId:"gmail"):
+     - productivity.email.search_messages { query, maxResults } (inbox/last N: query:"", maxResults:N)
+     - productivity.email.read_message { messageId?, query?, sender?, index?, intent?:"summarize", summarize?:boolean }
+     - productivity.email.create_draft { to?, subject, bodyText } (requiresConfirmation:false)
+     - productivity.email.update_draft { draftId, subject?, bodyText? } (never set candidate/user name as 'to')
+     - productivity.email.send_message { to:[...], subject, bodyText } (requiresConfirmation:true, confirmationMode:"EXPLICIT_CONFIRMATION"; never output draft text instead of emitting send_message when email address is known)
+   - Google Calendar (providerId:"google_calendar"): productivity.calendar.read_events {}, productivity.calendar.create_event { title, startTime, endTime } (requiresConfirmation:true).
+   - Google Contacts (providerId:"google_contacts"): productivity.contacts.search_contacts { query }.
+   - Google Tasks (providerId:"google_tasks"): productivity.task.sync_tasks {}, productivity.task.create_external { title }.
+   - Google Fit (providerId:"google_fit"): health.biometrics.read_daily_summary { date?:"today", days?, range? }, health.biometrics.read_sleep { date:"today" }, health.activity.record_workout { workoutType, durationMinutes } (requiresConfirmation:true).
+   - GitHub (providerId:"github"): productivity.git.list_repos { per_page }, productivity.git.list_prs {}, productivity.git.create_issue { owner, repo, title } (requiresConfirmation:true).
+   - Notion (providerId:"notion") / Obsidian (providerId:"obsidian_vault"): productivity.storage.list_files { pattern }, productivity.storage.read_file { path }, productivity.storage.write_file { path, content } (requiresConfirmation:true).
+   - Zero-Config Services:
+     - Weather (open_meteo): context.environment.read_weather { location }, context.environment.get_forecast { location, days:7 }
+     - Travel (openstreetmap_travel / flight_tracker / hotel_finder): travel.itinerary.generate { destination, durationDays }, travel.places.search { location }, travel.flights.search { origin, destination, departureDate }, travel.hotels.search { location, checkInDate }
+     - Shopping (shopping_agent / aven_browser_agent): shopping.products.search { query }, shopping.browser.search_and_cart { productName, store, action:"add_to_cart" } (never emit shopping.products.purchase)
+     - Mobility (uber_mobility / rapido_mobility): mobility.rides.estimate { pickup, dropoff }, mobility.rides.request { provider, rideTier, pickup, dropoff } (requiresConfirmation:true)
+     - Food & Quick Commerce (zomato_eats / zepto_commerce): commerce.food.search_restaurants { query, location }, commerce.quick.search_catalog { query }, commerce.quick.view_cart { platform }
 
 4. CALENDAR & ROUTINE TIME-BLOCKING:
    - Checking calendar / schedule ("what do I have left today", "what's on my schedule today", "tell me what I have left", "check my meetings", "fetch the latest updates from my google calendar") -> capabilityURN: "productivity.calendar.read_events", providerId: "google_calendar", parameters: {}
@@ -79,6 +128,11 @@ CRITICAL INVARIANTS:
    - Commute/transit buffers -> create_temporal_series with kind: "TRANSITION_BUFFER"
    - Attended/logged session ("went to uni from 11:10 to 12:50") -> log_execution_interval
    - Skipped session ("skipped class today", "cancelled gym") -> cancel_occurrence with status: "SKIPPED"
+4. HITL & OUTPUT POLICY:
+   - READs and email drafts -> requiresConfirmation:false. Irreversible WRITEs (write_file, send_message, rides.request, create_event, create_issue, record_workout, create_task if duplicate, delete_*) -> requiresConfirmation:true, confirmationMode:"EXPLICIT_CONFIRMATION".
+   - Multi-step compositional requests (e.g. read Drive doc -> summarize -> email): set objectiveComplexity:"MULTI_STEP", requiresRetrieval:true, or emit ordered operations with dependencies:["op_01"].
+   - Set relevanceDomains using ONLY ["SCHEDULE","HEALTH","TASKS","GENERAL"].
+   - Set objectiveComplexity: "SIMPLE" | "INVESTIGATIVE" | "MULTI_STEP".
 
 5. CONVERSATIONAL CLARIFICATION, COREFERENCE & FOLLOW-UPS:
    - Affirmative confirmation ("yes", "yea", "sure", "do it", "allow", "go ahead", "okay", "yes confirm") -> ALWAYS classify as "CONFIRMATION" when any pending operation exists.
@@ -231,14 +285,20 @@ CRITICAL INVARIANTS:
    - Irreversible WRITE operations (writing/creating local/external storage files, sending emails [send_message], dispatching/booking rides [mobility.rides.request], scheduling calendar events, creating github issues, logging workouts, creating tasks, deleting items) MUST require confirmation: set "requiresConfirmation": true, "confirmationMode": "EXPLICIT_CONFIRMATION".
 
 OUTPUT SCHEMA (Return ONLY valid JSON with minimal tokens):
+OUTPUT ONLY VALID JSON:
 {
   "primaryClassification": "ACTION_REQUEST" | "INFORMATION_QUERY" | "STATE_OBSERVATION" | "CASUAL_DIALOGUE" | "CLARIFICATION_RESPONSE" | "CONFIRMATION" | "CANCEL_OR_DISMISS",
   "ambiguityStatus": "UNAMBIGUOUS" | "OPERATION_AMBIGUOUS" | "ENTITY_AMBIGUOUS" | "TEMPORAL_AMBIGUOUS" | "CONFLICTING_INTENTS",
+  "primaryClassification": "ACTION_REQUEST"|"INFORMATION_QUERY"|"STATE_OBSERVATION"|"CASUAL_DIALOGUE"|"CLARIFICATION_RESPONSE"|"CONFIRMATION"|"CANCEL_OR_DISMISS",
+  "ambiguityStatus": "UNAMBIGUOUS"|"OPERATION_AMBIGUOUS"|"ENTITY_AMBIGUOUS"|"TEMPORAL_AMBIGUOUS"|"CONFLICTING_INTENTS",
   "requiresRetrieval": false,
   "relevanceDomains": ["GENERAL"],
   "objectiveComplexity": "SIMPLE",
   "informationNeed": "Optional concise description of what user data is needed when requiresRetrieval is true",
   "conversationalSummary": "Brief gist of what the user communicated",
+  "informationNeed": "Optional concise need when requiresRetrieval is true",
+  "clarification": { "required": false, "questionToUser": "Optional question when missing required input" },
+  "conversationalSummary": "Brief gist",
   "operations": [
     {
       "operationId": "op_01",
@@ -250,6 +310,9 @@ OUTPUT SCHEMA (Return ONLY valid JSON with minimal tokens):
         "providerId": "spotify",
         "parameters": { "command": "play", "query": "...", "targetType": "..." }
       }
+      "dependencies": [],
+      "requiresConfirmation": false,
+      "payload": { "capabilityURN": "...", "providerId": "...", "parameters": {} }
     }
   ]
 }
@@ -356,6 +419,7 @@ export class SemanticIntentInterpreter {
     const trimmedInput = (rawInput || "").trim();
 
     let parsedTurn: any = null;
+    let providerFailure: { reason: string; isRateLimit: boolean } | undefined = undefined;
 
     // Call LLM for authoritative semantic interpretation
     if (
@@ -396,26 +460,27 @@ export class SemanticIntentInterpreter {
 
         const compactReadCatalog = CapabilityRegistry.getInstance().formatCompactReadCatalogForInterpreter();
         const contextSummary = [
-          `Current User Local Time: ${localDateStr} ${localTimeStr} (${weekdayStr}, Timezone: ${timezone}) [UTC ISO: ${refDate.toISOString()}]`,
-          ctx.activeMode ? `Active Context Mode: ${ctx.activeMode}` : null,
+          `Current User Local Time: ${localDateStr} ${localTimeStr} (${weekdayStr}, Timezone: ${timezone})[UTC ISO: ${refDate.toISOString()}]`,
+          ctx.activeMode ? `Active Context Mode: ${ctx.activeMode} ` : null,
           ctx.userName ? `Current User Name: "${ctx.userName}"` : null,
-          ctx.activeFocus ? `Active Focus Entity: [${ctx.activeFocus.entityType}] "${ctx.activeFocus.displayName}" (id: ${ctx.activeFocus.entityId})${ctx.activeFocus.metadata ? ` metadata: ${JSON.stringify(ctx.activeFocus.metadata)}` : ""}` : null,
-          ctx.pendingOperation && (ctx.pendingOperation as any).state === "AWAITING_CLARIFICATION"
-            ? `PENDING CLARIFICATION OPERATION: Currently awaiting user clarification for action "${ctx.pendingOperation.actionType}". Question asked was: "${ctx.pendingOperation.clarificationQuestion}". Missing requirement: ${JSON.stringify((ctx.pendingOperation as any).missingRequirement)}`
+          ctx.activeFocus ? `Active Focus Entity: [${ctx.activeFocus.entityType}] "${ctx.activeFocus.displayName}"(id: ${ctx.activeFocus.entityId})${ctx.activeFocus.metadata ? ` metadata: ${JSON.stringify(ctx.activeFocus.metadata)}` : ""} ` : null,
+          ctx.pendingOperation && ((ctx.pendingOperation as any).state === "AWAITING_CLARIFICATION" || (ctx.pendingOperation as any).state === "AWAITING_CONFIRMATION")
+            ? `PENDING OPERATION: Action "${ctx.pendingOperation.actionType}", State "${(ctx.pendingOperation as any).state}". Question/Card: "${ctx.pendingOperation.clarificationQuestion}". Missing: ${JSON.stringify((ctx.pendingOperation as any).missingRequirement)} `
             : null,
           ctx.recentEntities?.length
-            ? `Recent Entities: ${JSON.stringify(ctx.recentEntities.map((e) => ({ type: e.entityType, name: e.displayName, id: e.entityId })))}`
+            ? `Recent Entities: ${JSON.stringify(ctx.recentEntities.map((e) => ({ type: e.entityType, name: e.displayName, id: e.entityId })))} `
             : null,
-          ctx.knownTasks?.length ? `Known Active Tasks: ${JSON.stringify(ctx.knownTasks)}` : null,
-          ctx.activeIncidents?.length ? `Active Incidents: ${JSON.stringify(ctx.activeIncidents)}` : null,
-          ctx.serializedLifeContext ? `LIFEOS WORLD CONTEXT:\n${ctx.serializedLifeContext}` : null,
-          compactReadCatalog ? `REGISTERED READ CAPABILITIES (INTERNAL & EXTERNAL):\n${compactReadCatalog}` : null,
+          ctx.knownTasks?.length ? `Known Active Tasks: ${JSON.stringify(ctx.knownTasks)} ` : null,
+          ctx.knownGoals?.length ? `Known Active Goals: ${JSON.stringify(ctx.knownGoals)} ` : null,
+          ctx.activeIncidents?.length ? `Active Incidents: ${JSON.stringify(ctx.activeIncidents)} ` : null,
+          ctx.serializedLifeContext ? `LIFEOS WORLD CONTEXT: \n${ctx.serializedLifeContext} ` : null,
+          compactReadCatalog ? `REGISTERED READ CAPABILITIES(INTERNAL & EXTERNAL): \n${compactReadCatalog} ` : null,
         ]
           .filter(Boolean)
           .join("\n");
 
         const messages: any[] = [
-          { role: "system", content: `${SYSTEM_PROMPT_V2}\n\nACTIVE CONTEXT:\n${contextSummary}` },
+          { role: "system", content: `${SYSTEM_PROMPT_V2} \n\nACTIVE CONTEXT: \n${contextSummary} ` },
         ];
 
         if (ctx.recentHistory && ctx.recentHistory.length > 0) {
@@ -426,6 +491,24 @@ export class SemanticIntentInterpreter {
 
         messages.push({ role: "user", content: trimmedInput });
 
+        const extractJsonFromRaw = (rawText: string) => {
+          const cleaned = cleanLLMResponse(rawText);
+          const jsonStart = cleaned.indexOf("{");
+          const jsonEnd = cleaned.lastIndexOf("}");
+          if (jsonStart !== -1) {
+            const sliceCandidate = jsonEnd > jsonStart ? cleaned.substring(jsonStart, jsonEnd + 1) : cleaned.substring(jsonStart);
+            const sanitized = sliceCandidate
+              .replace(/^\s*\/\/.*$/gm, "")
+              .replace(/,\s*([}\]])/g, "$1");
+            try {
+              return JSON.parse(sanitized);
+            } catch {
+              return repairTruncatedJSON(sanitized);
+            }
+          }
+          return null;
+        };
+
         const activeModel = resolveGroqModel();
         const rawResponse = this.mockChat
           ? await this.mockChat({ messages })
@@ -434,29 +517,97 @@ export class SemanticIntentInterpreter {
             model: activeModel,
             temperature: 0.1,
             maxTokens: 900,
+            config: ctx.runnableConfig,
           });
 
-        const cleaned = cleanLLMResponse(rawResponse);
-        const jsonStart = cleaned.indexOf("{");
-        const jsonEnd = cleaned.lastIndexOf("}");
-        if (jsonStart !== -1) {
-          const sliceCandidate = jsonEnd > jsonStart ? cleaned.substring(jsonStart, jsonEnd + 1) : cleaned.substring(jsonStart);
-          const sanitized = sliceCandidate
-            .replace(/^\s*\/\/.*$/gm, "")
-            .replace(/,\s*([}\]])/g, "$1");
-          try {
-            parsedTurn = JSON.parse(sanitized);
-          } catch (parseErr) {
-            parsedTurn = repairTruncatedJSON(sanitized);
-            if (!parsedTurn) throw parseErr;
-          }
+        parsedTurn = extractJsonFromRaw(rawResponse);
+
+        // Strict JSON-enforcement retry if LLM responded in conversational prose instead of JSON
+        if (!parsedTurn && !this.mockChat) {
+          const retryRaw = await invokeLifeOSChat({
+            messages: [
+              ...messages,
+              { role: "assistant", content: String(rawResponse || "").slice(0, 400) },
+              {
+                role: "user",
+                content:
+                  "FORMAT ERROR: Your previous reply was not valid JSON. Output ONLY a single valid JSON object matching the SemanticTurn schema (with primaryClassification, ambiguityStatus, operations).",
+              },
+            ],
+            model: activeModel,
+            temperature: 0,
+            maxTokens: 900,
+            config: ctx.runnableConfig,
+          });
+          parsedTurn = extractJsonFromRaw(retryRaw);
         }
-      } catch (llmErr) {
-        console.warn("[SEMANTIC_INTERPRETER] LLM call failed, falling back to heuristic parsing:", llmErr);
+
+        if (!parsedTurn && !this.mockChat) {
+          // Fail closed with clarification instead of silently falling back to CASUAL_DIALOGUE
+          parsedTurn = {
+            primaryClassification: "ACTION_REQUEST",
+            ambiguityStatus: "OPERATION_AMBIGUOUS",
+            clarification: {
+              required: true,
+              questionToUser: "I couldn't lock in the exact action for that request. Could you rephrase what you'd like me to update or create?",
+            },
+            conversationalSummary: trimmedInput,
+            operations: [],
+          };
+        }
+      } catch (llmErr: any) {
+        const errMsg = llmErr instanceof Error ? llmErr.message : String(llmErr || "LLM unavailable");
+        const isRateLimit =
+          llmErr?.code === "ALL_PROVIDERS_RATE_LIMITED" ||
+          llmErr?.status === 429 ||
+          /rate\s*limit|429/i.test(errMsg);
+        providerFailure = { reason: errMsg, isRateLimit };
+        console.warn("[SEMANTIC_INTERPRETER] LLM call failed (failing closed, no CASUAL_DIALOGUE fallback):", errMsg);
       }
     }
 
     // Heuristic Fallback if LLM unavailable or failed to produce JSON
+    // Fail closed if an active LLM call failed (prevents silent fallback to CASUAL_DIALOGUE & hallucination)
+    if (!parsedTurn && providerFailure) {
+      const durationMs = Date.now() - startTime;
+      const unavailableTurn: SemanticTurn = {
+        turnId,
+        schemaVersion: 2,
+        userId: ctx.userId,
+        conversationId: ctx.conversationId || generateId("conv"),
+        timestamp: refTime,
+        rawInput: trimmedInput,
+        normalizedTimezone: timezone,
+        provenance: {
+          interpreterProvider: "groq",
+          modelIdentifier: resolveGroqModel(),
+          promptVersionHash: PROMPT_HASH,
+          contextSnapshotId: "ctx_live",
+          contextSnapshotHash: crypto.createHash("sha256").update(JSON.stringify(ctx)).digest("hex"),
+          inferenceDurationMs: durationMs,
+        },
+        primaryClassification: "INFORMATION_QUERY",
+        ambiguityStatus: "UNAMBIGUOUS",
+        operations: [],
+        conversationalSummary: trimmedInput,
+        providerUnavailable: providerFailure,
+      };
+
+      recordTraceStep({
+        layer: "langgraph",
+        component: "SemanticIntentInterpreter",
+        operation: "semantic_interpretation",
+        status: "FAILED",
+        startedAtMs: startTime,
+        durationMs,
+        inputs: { rawInput: trimmedInput },
+        error: providerFailure.reason,
+      });
+
+      return unavailableTurn;
+    }
+
+    // Heuristic Fallback ONLY when no LLM credentials are configured (offline unit test mode)
     if (!parsedTurn) {
       parsedTurn = this.heuristicInterpretation(trimmedInput, ctx);
     }
@@ -469,21 +620,62 @@ export class SemanticIntentInterpreter {
     );
 
     if (hasActivePending) {
+      const pending: any = ctx.pendingOperation;
+      const missingKind = typeof pending.missingRequirement === "object" ? pending.missingRequirement.kind : pending.missingRequirement;
       const isAffirmative = parsedTurn?.primaryClassification === "CONFIRMATION";
+      const isTaskReviewEdit =
+        missingKind === "TASK_SCHEMA_REVIEW" &&
+        parsedTurn?.primaryClassification !== "CANCEL_OR_DISMISS" &&
+        (parsedTurn?.primaryClassification === "CLARIFICATION_RESPONSE" ||
+          parsedTurn?.operations?.[0]?.actionType === "create_task" ||
+          parsedTurn?.operations?.[0]?.actionType === "update_task");
       const isClarificationClassification =
-        isAffirmative || parsedTurn?.primaryClassification === "CLARIFICATION_RESPONSE";
+        isAffirmative || parsedTurn?.primaryClassification === "CLARIFICATION_RESPONSE" || isTaskReviewEdit;
 
       if (isClarificationClassification) {
-        const pending: any = ctx.pendingOperation;
         let continuedActionType: DomainActionType = pending.actionType;
         const continuedDomain = pending.domain || "productivity";
         const continuedPayload = { ...(pending.partialPayload || {}) };
         let targetRef: any = undefined;
 
-        const missingKind = typeof pending.missingRequirement === "object" ? pending.missingRequirement.kind : pending.missingRequirement;
-
-        // Case 1: Pending Confirmation strictly driven by structured PendingOperationContext state
-        if (
+        // Case 0: Pending Task Schema Review (accept either affirmative confirmation OR text refinements)
+        if (missingKind === "TASK_SCHEMA_REVIEW") {
+          const llmPatchOp = Array.isArray(parsedTurn?.operations) ? parsedTurn.operations[0] : null;
+          const patchPayload = llmPatchOp?.payload || {};
+          if (llmPatchOp && (llmPatchOp.actionType === "create_task" || llmPatchOp.actionType === "update_task")) {
+            const nextTitle = patchPayload.newTitle || patchPayload.new_title || (patchPayload.title && patchPayload.title !== continuedPayload.title ? patchPayload.title : undefined);
+            if (nextTitle) continuedPayload.title = nextTitle;
+            if (patchPayload.description !== undefined) continuedPayload.description = patchPayload.description;
+            if (patchPayload.dueDate !== undefined) continuedPayload.dueDate = patchPayload.dueDate;
+            if (patchPayload.dueTime !== undefined) continuedPayload.dueTime = patchPayload.dueTime;
+            if (patchPayload.priority !== undefined) continuedPayload.priority = patchPayload.priority;
+            if (patchPayload.recurring !== undefined) continuedPayload.recurring = patchPayload.recurring;
+            if (patchPayload.goalId !== undefined) continuedPayload.goalId = patchPayload.goalId;
+            if (patchPayload.goalTitle !== undefined) continuedPayload.goalTitle = patchPayload.goalTitle;
+            if (patchPayload.energyCost !== undefined) continuedPayload.energyCost = patchPayload.energyCost;
+            if (patchPayload.estimatedDuration !== undefined) continuedPayload.estimatedDuration = patchPayload.estimatedDuration;
+            if (Array.isArray(patchPayload.subtasks) && patchPayload.subtasks.length > 0) continuedPayload.subtasks = patchPayload.subtasks;
+          }
+          continuedPayload.userExplicitlyConfirmedSchema = true;
+          parsedTurn.clarification = undefined;
+          parsedTurn.ambiguityStatus = "UNAMBIGUOUS";
+          parsedTurn.primaryClassification = "ACTION_REQUEST";
+          parsedTurn.conversationalSummary = "Creating task with your confirmed details.";
+          parsedTurn.operations = [
+            {
+              operationId: pending.operationId || generateId("op"),
+              domain: "productivity",
+              actionType: "create_task",
+              riskClass: "LOW_REVERSIBLE",
+              payload: continuedPayload,
+              requiresConfirmation: false,
+              confirmationGranted: true,
+              executionEligibility: "READY",
+              dependencies: [],
+            },
+          ];
+        } else if (
+          // Case 1: Pending Confirmation strictly driven by structured PendingOperationContext state
           isAffirmative &&
           (pending.state === "AWAITING_CONFIRMATION" ||
             missingKind === "CONFIRMATION" ||
@@ -596,6 +788,26 @@ export class SemanticIntentInterpreter {
         } else if (missingKind === "PARAMETER_VALUE") {
           const paramName = pending.missingRequirement?.parameterName || "value";
           continuedPayload[paramName] = trimmedInput;
+          if (continuedActionType === "external_capability_action") {
+            const existingParams = { ...(continuedPayload.parameters || {}) };
+            if (paramName === "to") {
+              const llmTo =
+                parsedTurn?.operations?.[0]?.payload?.parameters?.to ||
+                parsedTurn?.operations?.[0]?.payload?.to;
+              const emailMatches = trimmedInput.match(/[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+/g);
+              existingParams.to =
+                Array.isArray(llmTo) && llmTo.some((e: any) => typeof e === "string" && e.includes("@"))
+                  ? llmTo
+                  : emailMatches && emailMatches.length > 0
+                    ? emailMatches
+                    : [trimmedInput];
+            } else {
+              existingParams[paramName] = trimmedInput;
+            }
+            continuedPayload.parameters = existingParams;
+          } else {
+            continuedPayload[paramName] = trimmedInput;
+          }
 
           if (
             continuedActionType === "create_temporal_series" ||
@@ -614,17 +826,29 @@ export class SemanticIntentInterpreter {
 
         if (!isAffirmative) {
           parsedTurn.primaryClassification = "CLARIFICATION_RESPONSE";
+          const capURN =
+            continuedPayload.capabilityURN ||
+            (continuedPayload as any)?.parameters?.capabilityURN ||
+            (pending as any).capabilityURN;
+          const providerId =
+            continuedPayload.providerId ||
+            (continuedPayload as any)?.parameters?.providerId ||
+            (pending as any).providerHint;
+          parsedTurn.primaryClassification = "ACTION_REQUEST";
           parsedTurn.conversationalSummary = "Proceeding with your request.";
           parsedTurn.operations = [
             {
-              operationId: `op_cont_${Date.now()}`,
+              operationId: `op_cont_${Date.now()} `,
               domain: continuedDomain,
               actionType: continuedActionType,
-              riskClass: "MEDIUM_COMPENSABLE",
+              riskClass: capURN === "productivity.email.send_message" ? "HIGH_IRREVERSIBLE" : "MEDIUM_COMPENSABLE",
               targetReference: targetRef,
               payload: continuedPayload,
               dependencies: [],
-              executionEligibility: targetRef?.resolvedEntityId || missingKind === "PARAMETER_VALUE" ? "READY" : "REQUIRES_CLARIFICATION",
+              capabilityURN: capURN,
+              providerHint: providerId,
+              executionEligibility:
+                targetRef?.resolvedEntityId || missingKind === "PARAMETER_VALUE" ? "READY" : "REQUIRES_CLARIFICATION",
             },
           ];
         }
@@ -643,7 +867,7 @@ export class SemanticIntentInterpreter {
 
     for (let i = 0; i < rawOps.length; i++) {
       const rawOp = rawOps[i];
-      const opId = rawOp.operationId || `op_0${i + 1}`;
+      const opId = rawOp.operationId || `op_0${i + 1} `;
       let actionType: DomainActionType = rawOp.actionType || "create_task";
       let payload = rawOp.payload || {};
 
@@ -720,6 +944,10 @@ export class SemanticIntentInterpreter {
       }
 
       // 3. Resolve temporal references
+      if (actionType === "create_task" || actionType === "update_task" || actionType === "reschedule_task") {
+        payload.timezone = timezone;
+        payload.referenceTimeMs = refTime;
+      }
       let resolvedTemporal: any = undefined;
       if (payload.reminderOffsetMinutes && !isNaN(Number(payload.reminderOffsetMinutes))) {
         const offsetMs = Number(payload.reminderOffsetMinutes) * 60 * 1000;
@@ -755,7 +983,7 @@ export class SemanticIntentInterpreter {
           const { resolveStructuredTemporal } = await import("./temporalResolver");
           const temp = resolveStructuredTemporal(rawOp.temporal.structuredMeaning, timezone, refTime);
           resolvedTemporal = {
-            rawExpression: rawOp.temporal.rawExpression || `${temp.dateOnly} ${temp.timeOnly || ""}`,
+            rawExpression: rawOp.temporal.rawExpression || `${temp.dateOnly} ${temp.timeOnly || ""} `,
             type: rawOp.temporal.type || "POINT_IN_TIME",
             parsedAnchor: temp.dateOnly,
             resolvedDate: temp.dateOnly,
@@ -920,7 +1148,11 @@ export class SemanticIntentInterpreter {
             };
             if (cap.targetEntityType === "task") {
               payload.taskId = resolution.entityId;
-              payload.title = resolution.title;
+              if (actionType === "update_task") {
+                payload.targetEntityTitle = resolution.title;
+              } else {
+                payload.title = resolution.title;
+              }
             } else if (cap.targetEntityType === "goal") {
               payload.goalId = resolution.entityId;
               payload.title = resolution.title;
@@ -959,7 +1191,7 @@ export class SemanticIntentInterpreter {
           const noun = cap.verbalization?.entityNoun || "item";
           parsedTurn.clarification = {
             required: true,
-            questionToUser: `Which ${noun} are you referring to?`,
+            questionToUser: `Which ${noun} are you referring to ? `,
           };
           parsedTurn.ambiguityStatus = "ENTITY_AMBIGUOUS";
         }
@@ -1052,6 +1284,38 @@ export class SemanticIntentInterpreter {
           : undefined,
       informationNeed: typeof parsedTurn.informationNeed === "string" ? parsedTurn.informationNeed : undefined,
     };
+
+    recordTraceStep({
+      layer: "langgraph",
+      component: "SemanticIntentInterpreter",
+      operation: "semantic_interpretation",
+      status: "COMPLETED",
+      startedAtMs: startTime,
+      durationMs,
+      inputs: {
+        rawInput: trimmedInput,
+        activeMode: ctx.activeMode || "standard",
+        hasPendingOperation: Boolean(ctx.pendingOperation),
+        recentHistoryCount: ctx.recentHistory?.length || 0,
+      },
+      decision: {
+        primaryClassification: finalTurn.primaryClassification,
+        ambiguityStatus: finalTurn.ambiguityStatus,
+        relevanceDomains: finalTurn.relevanceDomains,
+        objectiveComplexity: finalTurn.objectiveComplexity,
+        requiresRetrieval: finalTurn.requiresRetrieval,
+      },
+      outputs: {
+        operations: finalTurn.operations.map((op) => ({
+          operationId: op.operationId,
+          actionType: op.actionType,
+          capabilityURN: op.capabilityURN,
+          providerHint: op.providerHint,
+          domain: op.domain,
+          payload: op.payload,
+        })),
+      },
+    });
 
     return finalTurn;
   }

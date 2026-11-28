@@ -22,6 +22,7 @@ export interface PersistOptions {
   toolActivities?: any[];
   missingConnection?: any;
   confirmation?: any;
+  taskCard?: any;
 }
 
 /**
@@ -59,7 +60,7 @@ export class ConversationManager {
       ConversationShortTermMemory.findOne({ conversationId, userId }).lean(),
       ConversationMessage.find({ conversationId, userId })
         .sort({ createdAt: 1, _id: 1 })
-        .select("role content createdAt requestId executionId status toolActivities missingConnection confirmation")
+        .select("role content createdAt requestId executionId status toolActivities missingConnection confirmation taskCard")
         .lean(),
     ]);
 
@@ -73,6 +74,7 @@ export class ConversationManager {
       toolActivities: m.toolActivities,
       missingConnection: m.missingConnection,
       confirmation: m.confirmation,
+      taskCard: m.taskCard,
     }));
 
     return {
@@ -118,6 +120,7 @@ export class ConversationManager {
       toolActivities,
       missingConnection,
       confirmation,
+      taskCard,
     } = options;
 
     if (requestId) {
@@ -161,6 +164,7 @@ export class ConversationManager {
       toolActivities,
       missingConnection,
       confirmation,
+      taskCard,
       createdAt: assistantCreatedAt,
       updatedAt: assistantCreatedAt,
     });

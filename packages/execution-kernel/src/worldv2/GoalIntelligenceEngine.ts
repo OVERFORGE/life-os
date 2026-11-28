@@ -3,6 +3,8 @@ import { LifeStateResult } from "./LifeStateEngine";
 import { IncidentRecord } from "../incidents/IncidentContracts";
 import { PersonalMemoryRecord } from "../memory/PersonalMemoryContracts";
 import { ContextModeRecord } from "../context/ContextModeContracts";
+import { CapacitySnapshot } from "../pipeline/CanonicalPipelineContracts";
+import { ENDSTATE_PRESSURE_WEIGHTS } from "../pipeline/PipelineConstants";
 
 export interface GoalTensionAxes {
   urgency: number;            // 0.0 - 1.0: Deadline proximity & overdue pressure
@@ -28,6 +30,7 @@ export interface GoalIntelligenceResult {
 
 export interface GoalIntelligenceInput {
   graphSnapshot?: ExecutionGraphSnapshot | null;
+  capacity?: CapacitySnapshot | null;
   lifeState?: LifeStateResult | null;
   activeIncidents?: IncidentRecord[];
   historicalFrictionScores?: Map<string, number>; // goalId -> friction
@@ -48,6 +51,7 @@ export class GoalIntelligenceEngine {
   evaluateGoals(input: GoalIntelligenceInput): GoalIntelligenceResult[] {
     const {
       graphSnapshot,
+      capacity,
       lifeState,
       activeIncidents = [],
       historicalFrictionScores = new Map(),
@@ -197,9 +201,14 @@ export class GoalIntelligenceEngine {
         adaptations.push("Adjust goal pacing based on previous post-mortem lessons");
       }
 
-      // 3. Capacity Match Axis (Higher is better match)
+      // 3. Capacity Match Axis (Higher is better match; prefer canonical CapacitySnapshot)
       let capacityMatch = 0.85; // Baseline healthy match
-      if (lifeState) {
+      if (capacity && capacity.rawCapacity !== null) {
+        capacityMatch = capacity.rawCapacity;
+        if (capacity.status === "DEPLETED" || capacity.status === "LOW") {
+          factors.push(`Capacity is ${capacity.status}: reduced bandwidth for goal demand`);
+        }
+      } else if (lifeState) {
         if (lifeState.state === "Burnout") {
           capacityMatch = 0.20;
           factors.push("LifeState is Burnout: execution capacity severely restricted");
@@ -228,21 +237,24 @@ export class GoalIntelligenceEngine {
       // 4. Momentum Axis
       const momentum = totalTasks > 0 ? Math.max(0.1, 1.0 - blockedRatio) : 0.5;
 
-      // 5. Strategic Alignment Axis
+      // 5. Strategic Alignment & Conflict Axes
       let strategicAlignment = data.isCritical ? 0.90 : 0.60;
       if (isTargetGoal) {
         strategicAlignment = 1.0;
       } else if (hasSpecificSprintTargets && !isTargetGoal) {
         strategicAlignment = 0.30;
       }
+      const strategicConflict = Math.max(0, Math.min(1, 1.0 - strategicAlignment));
+      const workDemand = Math.min(1.0, totalTasks / 8);
 
-      // Composite Weighted Pressure Score (0 - 100)
-      // High Urgency, High Friction, Low Capacity Match increase pressure.
+      // Composite Weighted Pressure Score (0 - 100) using canonical ENDSTATE_PRESSURE_WEIGHTS
+      // High Urgency, High Friction, Low Capacity Match, High Work Demand, and High Strategic Conflict increase pressure.
       const rawPressure =
-        0.35 * urgency +
-        0.30 * friction +
-        0.25 * (1.0 - capacityMatch) +
-        0.10 * strategicAlignment;
+        ENDSTATE_PRESSURE_WEIGHTS.URGENCY * urgency +
+        ENDSTATE_PRESSURE_WEIGHTS.FRICTION * friction +
+        ENDSTATE_PRESSURE_WEIGHTS.CAPACITY_MISMATCH * (1.0 - capacityMatch) +
+        ENDSTATE_PRESSURE_WEIGHTS.WORK_DEMAND * workDemand +
+        ENDSTATE_PRESSURE_WEIGHTS.STRATEGIC_CONFLICT * strategicConflict;
 
       const pressureScore = Math.min(100, Math.max(0, Math.round(rawPressure * 100)));
 

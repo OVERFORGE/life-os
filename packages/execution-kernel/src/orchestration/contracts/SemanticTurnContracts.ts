@@ -106,7 +106,7 @@ export interface IPendingOperationContext {
   domain: "productivity" | "health" | "wellness" | "context";
   partialPayload: Record<string, any>;
   missingRequirement: {
-    kind: "TARGET_ENTITY_RESOLUTION" | "TEMPORAL_SPECIFICATION" | "PARAMETER_VALUE" | "DUPLICATE_CONFIRMATION" | "CONFIRMATION" | "HITL_CONFIRMATION";
+    kind: "TARGET_ENTITY_RESOLUTION" | "TEMPORAL_SPECIFICATION" | "PARAMETER_VALUE" | "DUPLICATE_CONFIRMATION" | "CONFIRMATION" | "HITL_CONFIRMATION" | "TASK_SCHEMA_REVIEW";
     targetEntityType?: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "weight" | "context_mode" | "storage";
     parameterName?: string;
   };
@@ -291,6 +291,12 @@ export interface SemanticTurn {
   relevanceDomains?: IntentRelevanceDomain[];
   objectiveComplexity?: "SIMPLE" | "INVESTIGATIVE" | "MULTI_STEP";
   informationNeed?: string;
+
+  // Fail-closed provider outage marker (prevents silent fallback to CASUAL_DIALOGUE)
+  providerUnavailable?: {
+    reason: string;
+    isRateLimit: boolean;
+  };
 }
 
 /**

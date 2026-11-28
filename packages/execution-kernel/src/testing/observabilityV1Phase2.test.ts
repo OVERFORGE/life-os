@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { connectIsolatedTestDB, disconnectIsolatedTestDB } from "./helpers/testDbIsolation";
 import { User } from "../../../../apps/web/server/db/models/User";
 import { Task } from "../../../../apps/web/server/db/models/Task";
+import { ActionAuditRecordModel } from "../../../../apps/web/server/db/models/ActionAuditRecordModel";
 import { OutboxEventModel } from "../../../../apps/web/server/db/models/OutboxEventModel";
 import { ExecutionTraceRecordModel } from "../../../../apps/web/server/db/models/ExecutionTraceRecordModel";
 import { ConversationService } from "../services/ConversationService";
@@ -136,6 +137,98 @@ describe("Observability V1 Phase 2: End-to-End Trace Correlation & Privacy", () 
       surface: "inngest_worker",
     }).lean();
     assert.ok(linkedDoc, "Linked cross-process worker trace must correlate via parentTraceId");
+    setMockGroqChat(undefined);
+  });
+
+  it("READ queries persist chronological trace steps, ActionAudit executionId correlation, and final delivery", async () => {
+    const user = await User.create({ name: "Read Trace User", email: "obs_phase2_read@test.local" });
+    const userId = String(user._id);
+
+    await Task.create({
+      userId,
+      title: "Sample Document Review",
+      status: "pending",
+      dueDate: new Date().toISOString().split("T")[0],
+    });
+
+    let mockCallIndex = 0;
+    setMockGroqChat(async () => {
+      mockCallIndex++;
+      if (mockCallIndex === 1) {
+        return JSON.stringify({
+          primaryClassification: "INFORMATION_REQUEST",
+          ambiguityStatus: "UNAMBIGUOUS",
+          conversationalSummary: "List pending tasks for the user",
+          operations: [
+            {
+              actionType: "lifeos.tasks.query",
+              capabilityURN: "lifeos.tasks.query",
+              domain: "productivity",
+              payload: { status: "pending", limit: 10 },
+              riskClass: "READ_ONLY",
+            },
+          ],
+        });
+      }
+      return "You have 1 pending task: Sample Document Review.";
+    });
+
+    const res = await ConversationService.getInstance().executeUserRequest({
+      userId,
+      conversationId: "conv_obs_phase2_read",
+      message: "Show my pending tasks",
+      streamFormat: "events",
+    });
+
+    assert.equal(res.status, 200);
+    const executionId = res.headers.get("x-lifeos-execution-id");
+    assert.ok(executionId);
+
+    const sseText = await res.text();
+    assert.ok(sseText.includes("assistant_final"));
+    await new Promise((r) => setTimeout(r, 150));
+
+    const traceDoc = (await ExecutionTraceRecordModel.findOne({ executionId }).lean()) as any;
+    assert.ok(traceDoc, "Read trace must be persisted");
+    assert.ok(Array.isArray(traceDoc.steps) && traceDoc.steps.length >= 4);
+
+    // 1. Chronological order & filtered LangGraph plumbing
+    assert.equal(traceDoc.steps[0]?.layer, "ingress");
+    for (let i = 1; i < traceDoc.steps.length; i++) {
+      assert.ok(
+        traceDoc.steps[i - 1].startedAtMs <= traceDoc.steps[i].startedAtMs,
+        `Step ${i - 1} must not start after step ${i}`
+      );
+    }
+    assert.ok(
+      !traceDoc.steps.some((s: any) =>
+        ["RunnableLambda", "RunnableSequence", "__start__", "__end__"].includes(s.component)
+      ),
+      "Internal LangGraph wrapper components must be filtered out"
+    );
+
+    // 2. Semantic interpretation, kernel READ step, and SSE final delivery must be captured
+    assert.ok(
+      traceDoc.steps.some((s: any) => s.operation === "semantic_interpretation"),
+      "semantic_interpretation step must be captured"
+    );
+    assert.ok(
+      traceDoc.steps.some((s: any) => s.layer === "kernel"),
+      "kernel layer step must be captured on READ execution"
+    );
+    assert.ok(
+      traceDoc.steps.some((s: any) => s.operation === "sse_final_delivery"),
+      "sse_final_delivery step must be captured"
+    );
+
+    // 3. ActionAuditRecord must correlate via executionId and traceDoc.kernelActionIds
+    assert.ok(Array.isArray(traceDoc.kernelActionIds) && traceDoc.kernelActionIds.length >= 1);
+    const audits = await ActionAuditRecordModel.find({
+      $or: [{ executionId }, { actionId: { $in: traceDoc.kernelActionIds } }],
+    }).lean();
+    assert.ok(audits.length >= 1, "READ ActionAuditRecord must correlate with trace executionId");
+    assert.equal((audits[0] as any).executionId, executionId);
+
     setMockGroqChat(undefined);
   });
 });

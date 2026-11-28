@@ -18,7 +18,10 @@ import {
 } from "../orchestration/observability/TraceContext";
 import {
   buildLangSmithRunUrl,
+  flushLangSmithTraces,
+  generateLangSmithUuid,
   isLangSmithEnabled,
+  resolveLangSmithProjectBaseUrl,
   syncLangSmithEnv,
 } from "../orchestration/observability/LangSmithBridge";
 import { TracePersistenceService } from "../orchestration/observability/TracePersistenceService";
@@ -246,10 +249,11 @@ export class ConversationService {
       const executedActivities: any[] = [];
       let capturedMissingConnection: any = undefined;
       let capturedConfirmation: any = undefined;
+      let capturedTaskCard: any = undefined;
 
       const langsmithActive = isLangSmithEnabled();
       if (langsmithActive) syncLangSmithEnv();
-      const langsmithRunId = langsmithActive ? generateId("ls") : undefined;
+      const langsmithRunId = langsmithActive ? generateLangSmithUuid() : undefined;
       const rootTraceCtx = createTraceContext({
         requestId,
         executionId: preAllocatedExecutionId,
@@ -273,134 +277,224 @@ export class ConversationService {
         let traceFrontendPayload: any = undefined;
 
         await runWithTraceContext(rootTraceCtx, async () => {
-        recordTraceStep({
-          layer: "ingress",
-          component: "ConversationService",
-          operation: "executeUserRequest",
-          status: "COMPLETED",
-          startedAtMs: rootTraceCtx.startedAtMs,
-          durationMs: 0,
-          inputs: {
-            streamFormat: isEventsFormat ? "events" : "raw",
-            surface: rootTraceCtx.surface,
-            conversationId: input.conversationId,
-          },
-        });
-        try {
-          const result = await this.supervisor.processRequest({
-            requestId,
-            executionId: preAllocatedExecutionId,
-            userId: input.userId,
-            userName: input.userName,
-            conversationId: input.conversationId,
-            message: input.message,
-            timezone: input.timezone,
-            referenceTimeMs: input.referenceTimeMs,
-            abortSignal: requestAbortController.signal,
-            streamMode: isEventsFormat ? "events" : "raw",
-            onChunk: (chunk: string) => {
-              if (!isEventsFormat && streamController && chunk && !terminalGuard.terminated) {
-                streamedText += chunk;
-                try {
-                  streamController.enqueue(encoder.encode(chunk));
-                } catch (_) { }
-              }
-            },
-            onEvent: (event: AvenStreamEvent) => {
-              if (event.executionId) {
-                executionId = event.executionId;
-              }
-              if (event.type === "assistant_delta" && event.text) {
-                streamedText += event.text;
-              } else if (event.type === "step_progress") {
-                hasExecutedToolOrStep = true;
-              } else if (event.type === "tool_activity") {
-                hasExecutedToolOrStep = true;
-                const act = event as any;
-                const idx = executedActivities.findIndex(
-                  (a) => a.capabilityURN === act.capabilityURN && a.providerId === act.providerId
-                );
-                const activityRecord = {
-                  id: `${act.providerId}_${act.capabilityURN}`,
-                  providerId: act.providerId,
-                  providerDisplayName: act.providerDisplayName,
-                  capabilityURN: act.capabilityURN,
-                  iconName: act.iconName,
-                  humanMessage: act.humanMessage,
-                  state: act.state,
-                  error: act.error,
-                  details: act.details,
-                };
-                if (idx !== -1) {
-                  executedActivities[idx] = activityRecord;
-                } else {
-                  executedActivities.push(activityRecord);
-                }
-              } else if (event.type === "missing_connection") {
-                const mc = event as any;
-                capturedMissingConnection = {
-                  providerId: mc.providerId,
-                  providerDisplayName: mc.providerDisplayName,
-                  capabilityURN: mc.capabilityURN,
-                  message: mc.message,
-                  connectUrl: mc.connectUrl,
-                  iconName: mc.iconName,
-                };
-              } else if ((event as any).type === "confirmation" || (event as any).type === "confirmation_required") {
-                const conf = event as any;
-                capturedConfirmation = {
-                  actionId: conf.actionId,
-                  title: conf.title,
-                  description: conf.description || conf.message,
-                  message: conf.message || conf.description,
-                  details: conf.details,
-                  impactSummary: conf.impactSummary,
-                  riskClass: conf.riskClass,
-                  previewData: conf.previewData,
-                  confirmLabel: conf.confirmLabel || "Allow",
-                  cancelLabel: conf.cancelLabel || "Deny",
-                };
-              }
-              sendEvent(event);
+          recordTraceStep({
+            layer: "ingress",
+            component: "ConversationService",
+            operation: "executeUserRequest",
+            status: "COMPLETED",
+            startedAtMs: rootTraceCtx.startedAtMs,
+            durationMs: 0,
+            inputs: {
+              streamFormat: isEventsFormat ? "events" : "raw",
+              surface: rootTraceCtx.surface,
+              conversationId: input.conversationId,
             },
           });
+          try {
+            const result = await this.supervisor.processRequest({
+              requestId,
+              executionId: preAllocatedExecutionId,
+              userId: input.userId,
+              userName: input.userName,
+              conversationId: input.conversationId,
+              message: input.message,
+              timezone: input.timezone,
+              referenceTimeMs: input.referenceTimeMs,
+              abortSignal: requestAbortController.signal,
+              streamMode: isEventsFormat ? "events" : "raw",
+              onChunk: (chunk: string) => {
+                if (!isEventsFormat && streamController && chunk && !terminalGuard.terminated) {
+                  streamedText += chunk;
+                  try {
+                    streamController.enqueue(encoder.encode(chunk));
+                  } catch (_) { }
+                }
+              },
+              onEvent: (event: AvenStreamEvent) => {
+                if (event.executionId) {
+                  executionId = event.executionId;
+                }
+                if (event.type === "assistant_delta" && event.text) {
+                  streamedText += event.text;
+                } else if (event.type === "step_progress") {
+                  hasExecutedToolOrStep = true;
+                } else if (event.type === "tool_activity") {
+                  hasExecutedToolOrStep = true;
+                  const act = event as any;
+                  const idx = executedActivities.findIndex(
+                    (a) => a.capabilityURN === act.capabilityURN && a.providerId === act.providerId
+                  );
+                  const activityRecord = {
+                    id: `${act.providerId}_${act.capabilityURN}`,
+                    providerId: act.providerId,
+                    providerDisplayName: act.providerDisplayName,
+                    capabilityURN: act.capabilityURN,
+                    iconName: act.iconName,
+                    humanMessage: act.humanMessage,
+                    state: act.state,
+                    error: act.error,
+                    details: act.details,
+                  };
+                  if (idx !== -1) {
+                    executedActivities[idx] = activityRecord;
+                  } else {
+                    executedActivities.push(activityRecord);
+                  }
+                } else if (event.type === "missing_connection") {
+                  const mc = event as any;
+                  capturedMissingConnection = {
+                    providerId: mc.providerId,
+                    providerDisplayName: mc.providerDisplayName,
+                    capabilityURN: mc.capabilityURN,
+                    message: mc.message,
+                    connectUrl: mc.connectUrl,
+                    iconName: mc.iconName,
+                  };
+                } else if ((event as any).type === "task_draft_card") {
+                  capturedTaskCard = (event as any).card;
+                } else if ((event as any).type === "confirmation" || (event as any).type === "confirmation_required") {
+                  const conf = event as any;
+                  capturedConfirmation = {
+                    actionId: conf.actionId,
+                    title: conf.title,
+                    description: conf.description || conf.message,
+                    message: conf.message || conf.description,
+                    details: conf.details,
+                    impactSummary: conf.impactSummary,
+                    riskClass: conf.riskClass,
+                    previewData: conf.previewData,
+                    confirmLabel: conf.confirmLabel || "Allow",
+                    cancelLabel: conf.cancelLabel || "Deny",
+                  };
+                }
+                sendEvent(event);
+              },
+            });
 
-          executionId = result.executionId;
-          rootTraceCtx.executionId = executionId;
-          traceRoutingStrategy = result.routingDecision?.strategy;
-          traceTerminationReason = result.terminationReason;
-          const isCancelled =
-            result.workspaceStatus === "CANCELLED_BY_USER" ||
-            result.terminationReason === "USER_CANCELLED" ||
-            requestAbortController.signal.aborted;
+            executionId = result.executionId;
+            rootTraceCtx.executionId = executionId;
+            traceRoutingStrategy = result.routingDecision?.strategy;
+            traceTerminationReason = result.terminationReason;
+            const isCancelled =
+              result.workspaceStatus === "CANCELLED_BY_USER" ||
+              result.terminationReason === "USER_CANCELLED" ||
+              requestAbortController.signal.aborted;
 
-          if (isCancelled) {
-            const partialText = (result.response || streamedText).trim();
-            let persisted = false;
-            if (partialText.length > 0 || hasExecutedToolOrStep || result.actionsExecuted > 0) {
-              persisted = await this.persistCoreTurnSync({
-                input,
-                requestId,
-                executionId,
-                response: partialText,
-                status: "cancelled",
-                stmUpdates: result.stmUpdates,
-                toolActivities: executedActivities,
-                missingConnection: capturedMissingConnection,
-                confirmation: capturedConfirmation,
-              });
+            if (isCancelled) {
+              const partialText = (result.response || streamedText).trim();
+              let persisted = false;
+              if (partialText.length > 0 || hasExecutedToolOrStep || result.actionsExecuted > 0) {
+                persisted = await this.persistCoreTurnSync({
+                  input,
+                  requestId,
+                  executionId,
+                  response: partialText,
+                  status: "cancelled",
+                  stmUpdates: result.stmUpdates,
+                  toolActivities: executedActivities,
+                  missingConnection: capturedMissingConnection,
+                  confirmation: capturedConfirmation,
+                });
+              }
+              if (isEventsFormat && terminalGuard.tryFinalize("cancelled")) {
+                sendEventUnsafe();
+                function sendEventUnsafe() {
+                  if (!streamController) return;
+                  seq += 1;
+                  streamController.enqueue(
+                    encoder.encode(
+                      `id: ${seq}\ndata: ${JSON.stringify({
+                        type: "cancelled",
+                        reason: "user_aborted",
+                        partialText: partialText || undefined,
+                        persisted,
+                        requestId,
+                        executionId,
+                        seq,
+                        timestamp: Date.now(),
+                      })}\n\n`
+                    )
+                  );
+                  seq += 1;
+                  streamController.enqueue(
+                    encoder.encode(
+                      `id: ${seq}\ndata: ${JSON.stringify({
+                        type: "status",
+                        status: "cancelled",
+                        message: "Cancelled",
+                        requestId,
+                        executionId,
+                        seq,
+                        timestamp: Date.now(),
+                      })}\n\n`
+                    )
+                  );
+                }
+              }
+              try {
+                streamController?.close();
+              } catch (_) { }
+              return;
             }
-            if (isEventsFormat && terminalGuard.tryFinalize("cancelled")) {
-              sendEventUnsafe();
-              function sendEventUnsafe() {
-                if (!streamController) return;
+
+            const isWaitingConfirmation =
+              result.terminationReason === "AWAITING_CONFIRMATION" ||
+              result.workspaceStatus === "PAUSED_AWAITING_CONFIRMATION" ||
+              result.workspaceStatus === "WAITING_FOR_APPROVAL" ||
+              Boolean(capturedConfirmation) ||
+              capturedTaskCard?.status === "pending_review";
+            const turnStatus = isWaitingConfirmation ? "waiting_for_confirmation" : "completed";
+            const finalText = (result.response || streamedText).trim();
+            traceStatus = isWaitingConfirmation
+              ? "AWAITING_CONFIRMATION"
+              : result.terminationReason === "AWAITING_CLARIFICATION"
+                ? "AWAITING_CLARIFICATION"
+                : "COMPLETED";
+            traceFinalResponse = finalText;
+            traceFrontendPayload = {
+              status: turnStatus,
+              text: finalText,
+              toolActivities: executedActivities,
+              missingConnection: capturedMissingConnection,
+              confirmation: capturedConfirmation,
+              taskCard: capturedTaskCard,
+            };
+            recordTraceStep({
+              layer: "delivery",
+              component: "ConversationService",
+              operation: "sse_final_delivery",
+              status: "COMPLETED",
+              startedAtMs: Date.now(),
+              durationMs: Math.max(0, Date.now() - startedAtMs),
+              inputs: {
+                executionId,
+                routingStrategy: result.routingDecision?.strategy,
+                actionsExecuted: result.actionsExecuted,
+              },
+              outputs: traceFrontendPayload,
+            });
+
+            const persisted = await this.persistCoreTurnSync({
+              input,
+              requestId,
+              executionId,
+              response: finalText,
+              status: turnStatus,
+              stmUpdates: result.stmUpdates,
+              toolActivities: executedActivities,
+              missingConnection: capturedMissingConnection,
+              confirmation: capturedConfirmation,
+              taskCard: capturedTaskCard,
+            });
+
+            if (isEventsFormat && terminalGuard.tryFinalize(turnStatus)) {
+              if (streamController) {
                 seq += 1;
                 streamController.enqueue(
                   encoder.encode(
                     `id: ${seq}\ndata: ${JSON.stringify({
-                      type: "cancelled",
-                      reason: "user_aborted",
-                      partialText: partialText || undefined,
+                      type: "assistant_final",
+                      text: finalText,
                       persisted,
                       requestId,
                       executionId,
@@ -414,8 +508,8 @@ export class ConversationService {
                   encoder.encode(
                     `id: ${seq}\ndata: ${JSON.stringify({
                       type: "status",
-                      status: "cancelled",
-                      message: "Cancelled",
+                      status: turnStatus,
+                      message: isWaitingConfirmation ? "Awaiting confirmation" : "Completed",
                       requestId,
                       executionId,
                       seq,
@@ -428,112 +522,98 @@ export class ConversationService {
             try {
               streamController?.close();
             } catch (_) { }
-            return;
-          }
 
-          const isWaitingConfirmation =
-            result.terminationReason === "AWAITING_CONFIRMATION" ||
-            result.workspaceStatus === "PAUSED_AWAITING_CONFIRMATION" ||
-            result.workspaceStatus === "WAITING_FOR_APPROVAL" ||
-            Boolean(capturedConfirmation);
-          const turnStatus = isWaitingConfirmation ? "waiting_for_confirmation" : "completed";
-          const finalText = (result.response || streamedText).trim();
-          traceStatus = isWaitingConfirmation
-            ? "AWAITING_CONFIRMATION"
-            : result.terminationReason === "AWAITING_CLARIFICATION"
-              ? "AWAITING_CLARIFICATION"
-              : "COMPLETED";
-          traceFinalResponse = finalText;
-          traceFrontendPayload = {
-            status: turnStatus,
-            text: finalText,
-            toolActivities: executedActivities,
-            missingConnection: capturedMissingConnection,
-            confirmation: capturedConfirmation,
-          };
+            this.triggerBackgroundPostCommitTasks(input, finalText, requestId, result.semanticTurnMeta);
+          } catch (err: any) {
+            traceStatus = "FAILED";
+            traceTerminationReason = isAbortError(err) ? "CANCELLED_BY_USER" : "ERROR";
+            const isAbort = isAbortError(err) || requestAbortController.signal.aborted;
+            const partialText = (err instanceof StreamInterruptedError ? err.partialText : streamedText).trim();
 
-          const persisted = await this.persistCoreTurnSync({
-            input,
-            requestId,
-            executionId,
-            response: finalText,
-            status: turnStatus,
-            stmUpdates: result.stmUpdates,
-            toolActivities: executedActivities,
-            missingConnection: capturedMissingConnection,
-            confirmation: capturedConfirmation,
-          });
-
-          if (isEventsFormat && terminalGuard.tryFinalize(turnStatus)) {
-            if (streamController) {
-              seq += 1;
-              streamController.enqueue(
-                encoder.encode(
-                  `id: ${seq}\ndata: ${JSON.stringify({
-                    type: "assistant_final",
-                    text: finalText,
-                    persisted,
-                    requestId,
-                    executionId,
-                    seq,
-                    timestamp: Date.now(),
-                  })}\n\n`
-                )
-              );
-              seq += 1;
-              streamController.enqueue(
-                encoder.encode(
-                  `id: ${seq}\ndata: ${JSON.stringify({
-                    type: "status",
-                    status: turnStatus,
-                    message: isWaitingConfirmation ? "Awaiting confirmation" : "Completed",
-                    requestId,
-                    executionId,
-                    seq,
-                    timestamp: Date.now(),
-                  })}\n\n`
-                )
-              );
+            if (isAbort) {
+              let persisted = false;
+              if (partialText.length > 0 || hasExecutedToolOrStep) {
+                persisted = await this.persistCoreTurnSync({
+                  input,
+                  requestId,
+                  executionId,
+                  response: partialText,
+                  status: "cancelled",
+                  toolActivities: executedActivities,
+                  missingConnection: capturedMissingConnection,
+                  confirmation: capturedConfirmation,
+                });
+              }
+              if (isEventsFormat && terminalGuard.tryFinalize("cancelled") && streamController) {
+                try {
+                  seq += 1;
+                  streamController.enqueue(
+                    encoder.encode(
+                      `id: ${seq}\ndata: ${JSON.stringify({
+                        type: "cancelled",
+                        reason:
+                          requestAbortController.signal.reason === "client_disconnected"
+                            ? "client_disconnected"
+                            : "user_aborted",
+                        partialText: partialText || undefined,
+                        persisted,
+                        requestId,
+                        executionId,
+                        seq,
+                        timestamp: Date.now(),
+                      })}\n\n`
+                    )
+                  );
+                  seq += 1;
+                  streamController.enqueue(
+                    encoder.encode(
+                      `id: ${seq}\ndata: ${JSON.stringify({
+                        type: "status",
+                        status: "cancelled",
+                        message: "Cancelled",
+                        requestId,
+                        executionId,
+                        seq,
+                        timestamp: Date.now(),
+                      })}\n\n`
+                    )
+                  );
+                } catch (_) { }
+              }
+              try {
+                streamController?.close();
+              } catch (_) { }
+              return;
             }
-          }
-          try {
-            streamController?.close();
-          } catch (_) { }
 
-          this.triggerBackgroundPostCommitTasks(input, finalText, requestId, result.semanticTurnMeta);
-        } catch (err: any) {
-          traceStatus = "FAILED";
-          traceTerminationReason = isAbortError(err) ? "CANCELLED_BY_USER" : "ERROR";
-          const isAbort = isAbortError(err) || requestAbortController.signal.aborted;
-          const partialText = (err instanceof StreamInterruptedError ? err.partialText : streamedText).trim();
-
-          if (isAbort) {
+            console.error("[CONVERSATION_SERVICE] Async execution error:", err);
+            const errMsg = err?.message || "Execution encountered an error";
             let persisted = false;
             if (partialText.length > 0 || hasExecutedToolOrStep) {
               persisted = await this.persistCoreTurnSync({
                 input,
                 requestId,
                 executionId,
-                response: partialText,
-                status: "cancelled",
+                response: partialText || errMsg,
+                status: "failed",
                 toolActivities: executedActivities,
                 missingConnection: capturedMissingConnection,
                 confirmation: capturedConfirmation,
               });
             }
-            if (isEventsFormat && terminalGuard.tryFinalize("cancelled") && streamController) {
+
+            if (isEventsFormat && terminalGuard.tryFinalize("failed") && streamController) {
               try {
                 seq += 1;
                 streamController.enqueue(
                   encoder.encode(
                     `id: ${seq}\ndata: ${JSON.stringify({
-                      type: "cancelled",
-                      reason:
-                        requestAbortController.signal.reason === "client_disconnected"
-                          ? "client_disconnected"
-                          : "user_aborted",
-                      partialText: partialText || undefined,
+                      type: "error",
+                      message: errMsg,
+                      code: err instanceof StreamInterruptedError ? "STREAM_INTERRUPTED" : "EXECUTION_ERROR",
+                      recoverable: false,
                       persisted,
+                      partialText: partialText || undefined,
                       requestId,
                       executionId,
                       seq,
@@ -546,8 +626,8 @@ export class ConversationService {
                   encoder.encode(
                     `id: ${seq}\ndata: ${JSON.stringify({
                       type: "status",
-                      status: "cancelled",
-                      message: "Cancelled",
+                      status: "failed",
+                      message: errMsg,
                       requestId,
                       executionId,
                       seq,
@@ -560,82 +640,48 @@ export class ConversationService {
             try {
               streamController?.close();
             } catch (_) { }
-            return;
-          }
-
-          console.error("[CONVERSATION_SERVICE] Async execution error:", err);
-          const errMsg = err?.message || "Execution encountered an error";
-          let persisted = false;
-          if (partialText.length > 0 || hasExecutedToolOrStep) {
-            persisted = await this.persistCoreTurnSync({
-              input,
-              requestId,
-              executionId,
-              response: partialText || errMsg,
-              status: "failed",
-              toolActivities: executedActivities,
-              missingConnection: capturedMissingConnection,
-              confirmation: capturedConfirmation,
+          } finally {
+            if (keepaliveTimer) clearInterval(keepaliveTimer);
+            input.abortSignal?.removeEventListener("abort", onReqAbort);
+            this.inFlightRequests.delete(dedupeKey);
+            await TracePersistenceService.getInstance().persistTrace({
+              ctx: rootTraceCtx,
+              status: traceStatus,
+              routingStrategy: traceRoutingStrategy,
+              terminationReason: traceTerminationReason,
+              userMessage: input.message,
+              finalResponse: traceFinalResponse || streamedText,
+              finalFrontendPayload: traceFrontendPayload || {
+                text: streamedText,
+                toolActivities: executedActivities,
+                missingConnection: capturedMissingConnection,
+                confirmation: capturedConfirmation,
+              },
             });
+            if (langsmithRunId) {
+              void (async () => {
+                await flushLangSmithTraces();
+                const baseUrl = await resolveLangSmithProjectBaseUrl();
+                if (baseUrl) {
+                  rootTraceCtx.langsmithUrl = buildLangSmithRunUrl(langsmithRunId, baseUrl);
+                  await TracePersistenceService.getInstance().persistTrace({
+                    ctx: rootTraceCtx,
+                    status: traceStatus,
+                    routingStrategy: traceRoutingStrategy,
+                    terminationReason: traceTerminationReason,
+                    userMessage: input.message,
+                    finalResponse: traceFinalResponse || streamedText,
+                    finalFrontendPayload: traceFrontendPayload || {
+                      text: streamedText,
+                      toolActivities: executedActivities,
+                      missingConnection: capturedMissingConnection,
+                      confirmation: capturedConfirmation,
+                    },
+                  });
+                }
+              })();
+            }
           }
-
-          if (isEventsFormat && terminalGuard.tryFinalize("failed") && streamController) {
-            try {
-              seq += 1;
-              streamController.enqueue(
-                encoder.encode(
-                  `id: ${seq}\ndata: ${JSON.stringify({
-                    type: "error",
-                    message: errMsg,
-                    code: err instanceof StreamInterruptedError ? "STREAM_INTERRUPTED" : "EXECUTION_ERROR",
-                    recoverable: false,
-                    persisted,
-                    partialText: partialText || undefined,
-                    requestId,
-                    executionId,
-                    seq,
-                    timestamp: Date.now(),
-                  })}\n\n`
-                )
-              );
-              seq += 1;
-              streamController.enqueue(
-                encoder.encode(
-                  `id: ${seq}\ndata: ${JSON.stringify({
-                    type: "status",
-                    status: "failed",
-                    message: errMsg,
-                    requestId,
-                    executionId,
-                    seq,
-                    timestamp: Date.now(),
-                  })}\n\n`
-                )
-              );
-            } catch (_) { }
-          }
-          try {
-            streamController?.close();
-          } catch (_) { }
-        } finally {
-          if (keepaliveTimer) clearInterval(keepaliveTimer);
-          input.abortSignal?.removeEventListener("abort", onReqAbort);
-          this.inFlightRequests.delete(dedupeKey);
-          await TracePersistenceService.getInstance().persistTrace({
-            ctx: rootTraceCtx,
-            status: traceStatus,
-            routingStrategy: traceRoutingStrategy,
-            terminationReason: traceTerminationReason,
-            userMessage: input.message,
-            finalResponse: traceFinalResponse || streamedText,
-            finalFrontendPayload: traceFrontendPayload || {
-              text: streamedText,
-              toolActivities: executedActivities,
-              missingConnection: capturedMissingConnection,
-              confirmation: capturedConfirmation,
-            },
-          });
-        }
         });
       })();
 
@@ -669,6 +715,7 @@ export class ConversationService {
     toolActivities?: any[];
     missingConnection?: any;
     confirmation?: any;
+    taskCard?: any;
   }): Promise<boolean> {
     if (!mongoose.connection || mongoose.connection.readyState !== 1) {
       return false;
@@ -687,6 +734,7 @@ export class ConversationService {
           params.toolActivities && params.toolActivities.length > 0 ? params.toolActivities : undefined,
         missingConnection: params.missingConnection,
         confirmation: params.confirmation,
+        taskCard: params.taskCard,
       });
       return true;
     } catch (persistErr) {

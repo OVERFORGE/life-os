@@ -193,17 +193,29 @@ export class ExecutionGraph {
                 priority: 2,
                 createdAt: new Date(),
                 updatedAt: new Date(),
-                metadata: { appliedVersion: n.appliedVersion },
+                metadata: {
+                  appliedVersion: n.appliedVersion,
+                  dueDate: (n as any).dueDate ?? null,
+                  goalId: (n as any).goalId ?? null,
+                  parentTaskId: (n as any).parentTaskId ?? null,
+                  energyCost: (n as any).energyCost ?? null,
+                  estimatedDuration: (n as any).estimatedDuration ?? null,
+                },
               });
             }
 
             for (const n of cached.nodes) {
               if (Array.isArray(n.dependencies)) {
                 for (const depId of n.dependencies) {
-                  if (graph.getNode(depId)) {
+                  if (depId !== n.id && graph.getNode(depId)) {
                     graph.addEdge(n.id, depId, "requires");
                   }
                 }
+              }
+              const pId = (n as any).parentTaskId;
+              if (pId && pId !== n.id && graph.getNode(pId)) {
+                graph.addEdge(n.id, pId, "child");
+                graph.addEdge(pId, n.id, "parent");
               }
             }
 
@@ -225,7 +237,14 @@ export class ExecutionGraph {
                 priority: 2,
                 createdAt: new Date(),
                 updatedAt: new Date(),
-                metadata: { appliedVersion: n.appliedVersion },
+                metadata: {
+                  appliedVersion: n.appliedVersion,
+                  dueDate: (n as any).dueDate ?? null,
+                  goalId: (n as any).goalId ?? null,
+                  parentTaskId: (n as any).parentTaskId ?? null,
+                  energyCost: (n as any).energyCost ?? null,
+                  estimatedDuration: (n as any).estimatedDuration ?? null,
+                },
               });
             }
             return { graph, isDegraded: true, stalenessReason };
@@ -348,6 +367,9 @@ export class ExecutionGraph {
           metadata: {
             dueDate: t.dueDate,
             goalId: t.goalId ? t.goalId.toString() : null,
+            parentTaskId: t.parentTaskId ? t.parentTaskId.toString() : null,
+            energyCost: t.metadata?.energyCost ?? null,
+            estimatedDuration: t.metadata?.estimatedDuration ?? null,
             appliedVersion: t.version || 1,
           },
         });
@@ -357,9 +379,18 @@ export class ExecutionGraph {
         const taskId = t._id.toString();
         if (t.parentTaskId) {
           const parentId = t.parentTaskId.toString();
-          if (graph.getNode(parentId)) {
+          if (parentId !== taskId && graph.getNode(parentId)) {
             graph.addEdge(taskId, parentId, "child");
             graph.addEdge(parentId, taskId, "parent");
+          }
+        }
+
+        if (Array.isArray(t.dependencies)) {
+          for (const rawDep of t.dependencies) {
+            const depId = rawDep ? rawDep.toString() : "";
+            if (depId && depId !== taskId && graph.getNode(depId)) {
+              graph.addEdge(taskId, depId, "requires");
+            }
           }
         }
 
@@ -381,8 +412,17 @@ export class ExecutionGraph {
             id: t._id.toString(),
             title: t.title || "Untitled Task",
             status: t.status === "completed" ? "completed" : "pending",
-            dependencies: t.dependencies || (t.parentTaskId ? [t.parentTaskId.toString()] : []),
+            dependencies: Array.isArray(t.dependencies)
+              ? t.dependencies.map((d: any) => d.toString())
+              : t.parentTaskId
+              ? [t.parentTaskId.toString()]
+              : [],
             appliedVersion: t.version || 1,
+            dueDate: t.dueDate ?? null,
+            goalId: t.goalId ? t.goalId.toString() : null,
+            parentTaskId: t.parentTaskId ? t.parentTaskId.toString() : null,
+            energyCost: t.metadata?.energyCost ?? null,
+            estimatedDuration: t.metadata?.estimatedDuration ?? null,
           }));
 
           const sourceTaskCount = nodes.length;

@@ -251,11 +251,13 @@ Produce a strictly valid JSON WorkflowExecutionPlan for the REMAINING steps only
   ): string {
     const catalogSummary = capabilities.map((c) => {
       const isRead = c.operationKind === "READ";
+      const req = Array.isArray(c.parametersSchema?.required) ? c.parametersSchema.required : undefined;
+      const keys = c.parametersSchema?.properties ? Object.keys(c.parametersSchema.properties) : undefined;
       return {
         urn: c.capabilityURN,
         source: c.source,
-        op: c.operationKind,
         domain: c.contextDomain,
+        op: c.operationKind || "ACTION",
         desc: c.description,
         params: isRead
           ? c.parametersSchema
@@ -264,7 +266,9 @@ Produce a strictly valid JSON WorkflowExecutionPlan for the REMAINING steps only
             keys: c.parametersSchema?.properties ? Object.keys(c.parametersSchema.properties) : [],
           },
         out: c.outputSchema?.properties ? Object.keys(c.outputSchema.properties) : undefined,
-        hitl: c.requiresApproval || undefined,
+        ...(req?.length ? { req } : {}),
+        ...(keys?.length ? { keys } : {}),
+        ...(c.requiresApproval ? { hitl: true } : {}),
       };
     });
 

@@ -1,12 +1,8 @@
 import { connectDB } from "@/server/db/connect";
 import { Goal } from "@/features/goals/models/Goal";
-import { GoalStats } from "@/features/goals/models/GoalStats";
+import { GoalStatsModel } from "@/server/db/models/GoalStatsModel";
 import { DailyLog } from "@/server/db/models/DailyLog";
-import { PhaseHistory } from "@/features/insights/models/PhaseHistory";
-import { analyzeGoalPressure } from "@/features/goals/engine/analyzeGoalPressure";
-import { explainLifePhase } from "@/features/insights/engine/explainLifePhase";
 import { getAuthSession } from "@/lib/auth";
-import { LifeSettings } from "@/features/insights/models/LifeSettings";
 import mongoose from "mongoose";
 
 function getUserIdMatcher(userId: string) {
@@ -84,38 +80,13 @@ export async function GET() {
     }).sort({ date: -1 }).limit(14).lean(),
   ]);
 
-  const goalIds = goals.map((g) => g._id);
+  const goalIds = goals.map((g) => String(g._id));
 
-  const stats = await GoalStats.find({
+  const stats = await GoalStatsModel.find({
     goalId: { $in: goalIds },
   }).lean();
 
-  const statMap = new Map(stats.map((s) => [String(s.goalId), s]));
-
-  const settings = await LifeSettings.findOne({
-    userId: getUserIdMatcher(userId),
-  }).lean();
-
-  const weights =
-    settings?.goalPressureWeights ?? {
-      cadence: 0.25,
-      energy: 0.25,
-      stress: 0.25,
-      phaseMismatch: 0.25,
-    };
-
-  const currentPhase = await PhaseHistory.findOne({
-    userId: getUserIdMatcher(userId),
-  })
-    .sort({ createdAt: -1 })
-    .lean();
-
-  const phaseExplanation = currentPhase
-    ? {
-      ...explainLifePhase(currentPhase),
-      phase: currentPhase.phase,
-    }
-    : null;
+  const statMap = new Map(stats.map((s: any) => [String(s.goalId), s]));
 
   // Prepare past 5 dates for recent dots
   const now = new Date();
@@ -127,15 +98,14 @@ export async function GET() {
   }
 
   const result = goals.map((g: any, index: number) => {
-    const goalStats = statMap.get(String(g._id));
+    const goalStats: any = statMap.get(String(g._id));
 
-    const pressure = phaseExplanation
-      ? analyzeGoalPressure({
-        goal: g,
-        stats: goalStats,
-        phase: phaseExplanation,
-        weights,
-      })
+    const pressure = goalStats
+      ? {
+          status: goalStats.pressureStatus || "BALANCED",
+          pressureScore: goalStats.pressureScore ?? 0,
+          reasons: [],
+        }
       : null;
 
     // Use existing milestones or smart defaults

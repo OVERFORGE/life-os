@@ -341,7 +341,7 @@ export class WorldModelBridge {
                   activeEra: null,
                   telemetryQuality: undefined,
                 }),
-              75
+              2500
             )
           ),
         ])
@@ -358,7 +358,7 @@ export class WorldModelBridge {
       ? Promise.race([
           ExecutionGraph.buildFromDatabase(userId),
           new Promise<ExecutionGraph>((resolve) =>
-            setTimeout(() => resolve(new ExecutionGraph()), 75)
+            setTimeout(() => resolve(new ExecutionGraph()), 2500)
           ),
         ])
       : Promise.resolve(new ExecutionGraph());
@@ -368,7 +368,7 @@ export class WorldModelBridge {
     const behavioralPromise = canQueryBehavioral
       ? Promise.race([
           behavioralRepo.getProfile(userId).catch(() => null),
-          new Promise<any>((resolve) => setTimeout(() => resolve(null), 75)),
+          new Promise<any>((resolve) => setTimeout(() => resolve(null), 2500)),
         ])
       : Promise.resolve(null);
 
@@ -385,7 +385,7 @@ export class WorldModelBridge {
           limit: 16,
         })
         .catch(() => []),
-      new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 75)),
+      new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 2500)),
     ]);
 
     const [userContextResult, telemetryResult, graphResult, behavioralResult, memoryResult] =

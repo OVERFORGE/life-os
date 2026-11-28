@@ -192,8 +192,8 @@ function translateEnvelopeToProposal(
   const cleanTaskId = rawEntityId.startsWith("task_occ_")
     ? rawEntityId.replace("task_occ_", "")
     : rawEntityId.startsWith("occ_")
-    ? rawEntityId.replace("occ_", "")
-    : rawEntityId;
+      ? rawEntityId.replace("occ_", "")
+      : rawEntityId;
 
   switch (actionType) {
     case "start_execution": {

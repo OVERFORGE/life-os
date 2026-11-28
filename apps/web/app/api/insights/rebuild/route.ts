@@ -1,140 +1,138 @@
 import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
-
 import { DailyLog } from "@/server/db/models/DailyLog";
-import { PhaseHistory } from "@/features/insights/models/PhaseHistory";
-import { LifeSettings } from "@/features/insights/models/LifeSettings";
-
-import { computeBaselines } from "@/features/insights/engine/computeBaselines";
-import { computeDailyState } from "@/features/insights/engine/computeDailyState";
-import { compressDailyStatesToPhases } from "@/features/insights/engine/compressDailyStatesToPhases";
-import { applyPhaseFeedback } from "@/features/insights/engine/applyPhaseFeedback";
-
-import { analyzeGlobalGoalLoad } from "@/features/goals/engine/analyzeGlobalGoalLoad";
-import { detectGoalLoadOutcome } from "@/features/goals/engine/detectGoalLoadOutcome";
-import { updateGoalLoadWeightsFromFeedback } from "@/features/goals/engine/updateGoalLoadWeightsFromFeedback";
-
-import { LearningEvent } from "@/features/learning/models/LearningEvent";
+import { StateDailySnapshotModel } from "@/server/db/models/StateDailySnapshotModel";
+import { StateHistoryModel } from "@/server/db/models/StateHistoryModel";
+import { LifeEraModel } from "@/server/db/models/LifeEraModel";
+import {
+  normalizeRatingSignal,
+  stateHistoryEngine,
+  lifeEraEngine,
+  DailyStateEvaluationInput,
+  LifeState,
+} from "@life-os/execution-kernel";
 
 export async function POST() {
   const session = await getAuthSession();
-
   if (!session?.user?.id) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const userId = session.user.id;
-
+  const userId = String(session.user.id);
   await connectDB();
 
-  const logs = await DailyLog.find({ userId })
-    .sort({ date: 1 })
-    .lean();
-
+  const logs: any[] = await DailyLog.find({ userId }).sort({ date: 1 }).lean();
   if (!logs.length) {
-    return Response.json({ ok: true, message: "No logs found" });
+    return Response.json({ ok: true, message: "No logs found", blocks: 0, eras: 0 });
   }
 
-  let settings = await LifeSettings.findOne({ userId });
+  const evaluations: DailyStateEvaluationInput[] = logs.map((log: any) => {
+    const scaleVersion = log.mental?.scaleVersion === 10 ? 10 : 5;
+    const energySig = normalizeRatingSignal(log.mental?.energy, scaleVersion, "DIRECT_USER", 0.9);
+    const stressSig = normalizeRatingSignal(log.mental?.stress, scaleVersion, "DIRECT_USER", 0.9);
+    const moodSig = normalizeRatingSignal(log.mental?.mood, scaleVersion, "DIRECT_USER", 0.9);
+    const sleepHours = typeof log.sleep?.hours === "number" ? log.sleep.hours : null;
+    const sleepScore = sleepHours !== null ? Math.max(0, Math.min(1, sleepHours / 8)) : null;
 
-  if (!settings) {
-    settings = await LifeSettings.create({
-      userId,
-      baselines: computeBaselines(logs),
-      learnedSensitivity: {
-        sleepImpact: 1,
-        stressImpact: 1,
-        energyImpact: 1,
-        moodImpact: 1,
-      },
-      goalPressureWeights: {
-        cadence: 0.25,
-        energy: 0.25,
-        stress: 0.25,
-        phaseMismatch: 0.25,
-      },
-      sensitivityHistory: [],
-      goalLoadHistory: [],
-    });
-  }
+    const e = energySig.value;
+    const s = stressSig.value;
+    const m = moodSig.value;
+    const presentCount = [e, s, m, sleepScore].filter((v) => v !== null).length;
 
-  await PhaseHistory.deleteMany({ userId });
+    let candidateState: LifeState = "InsufficientData";
+    let candidateScore = 0.5;
+    const confidence = Math.min(1, presentCount / 4);
 
-  let previousPhase = "balanced";
-  let previousSnapshot: any = null;
-
-  for (let i = 0; i < logs.length; i++) {
-    const slice = logs.slice(0, i + 1);
-
-    const state = await computeDailyState({
-      userId,
-      date: logs[i].date,
-      logsUpToDate: slice,
-      baselines: settings.baselines,
-      sensitivity: settings.learnedSensitivity,
-    });
-
-    const currentPhase = (
-      "phase" in state ? state.phase : state.candidatePhase
-    ) as string;
-
-    const feedback = applyPhaseFeedback({
-      previousPhase,
-      currentPhase,
-      snapshot: state.snapshot,
-      currentSensitivity: settings.learnedSensitivity,
-    });
-
-    if (feedback.changed) {
-      settings.learnedSensitivity = feedback.nextSensitivity;
-
-      await LearningEvent.create({
-        userId,
-        type: "phase_sensitivity_update",
-        before: {},
-        after: feedback.nextSensitivity,
-        reason: feedback.reason || "auto",
-        confidence: 0.6,
-        driverSignal: previousPhase,
-      });
+    if (presentCount >= 2) {
+      if ((s ?? 0) >= 0.8 && (e ?? 1) <= 0.35) {
+        candidateState = "Burnout";
+        candidateScore = s ?? 0.85;
+      } else if ((e ?? 0) >= 0.7 && (s ?? 0) < 0.65) {
+        candidateState = "FocusedExecution";
+        candidateScore = e ?? 0.75;
+      } else if ((e ?? 1) < 0.4 && (m ?? 1) < 0.45) {
+        candidateState = "Stagnant";
+        candidateScore = 1 - (e ?? 0.35);
+      } else if ((e ?? 0) >= 0.55 && (s ?? 1) <= 0.4) {
+        candidateState = "Recovery";
+        candidateScore = 0.68;
+      } else {
+        candidateState = "Stable";
+        candidateScore = 0.62;
+      }
     }
 
-    previousPhase = currentPhase;
-    previousSnapshot = state.snapshot;
-  }
+    return {
+      date: log.date,
+      candidateState,
+      candidateScore,
+      confidence,
+      capacity: e,
+      strain: s,
+      sleepRecovery: sleepScore,
+      executionVelocity: null,
+      mood: m,
+      reason: `Replayed from DailyLog (${log.date})`,
+    };
+  });
 
-  const phases = await compressDailyStatesToPhases(userId);
+  const blocks = stateHistoryEngine.compressSequence(evaluations);
+  const eras = lifeEraEngine.segment(blocks);
 
-  if (phases.length) {
-    await PhaseHistory.insertMany(
-      phases.map((p: any) => ({ userId, ...p }))
+  await Promise.all([
+    StateHistoryModel.deleteMany({ userId }),
+    LifeEraModel.deleteMany({ userId }),
+    StateDailySnapshotModel.deleteMany({ userId }),
+  ]);
+
+  if (evaluations.length > 0) {
+    await StateDailySnapshotModel.insertMany(
+      evaluations.map((ev) => ({
+        userId,
+        date: ev.date,
+        lifeState: ev.candidateState,
+        confidence: ev.confidence,
+        capacityRaw: ev.capacity,
+        strainRaw: ev.strain,
+        sleepRecovery: ev.sleepRecovery,
+      }))
     );
   }
 
-  const globalLoad = analyzeGlobalGoalLoad([]); // safe fallback
-
-  const outcome = detectGoalLoadOutcome({
-    globalScore: globalLoad.global.score,
-    phase: previousPhase,
-  });
-
-  const learning = updateGoalLoadWeightsFromFeedback({
-    outcome,
-    currentWeights: settings.goalPressureWeights,
-    confidence: globalLoad.global.score,
-    persistenceDays: 5,
-  });
-
-  if (learning.changed) {
-    settings.goalPressureWeights = learning.nextWeights;
+  if (blocks.length > 0) {
+    await StateHistoryModel.insertMany(
+      blocks.map((b) => ({
+        userId,
+        state: b.state,
+        startDate: b.startDate,
+        endDate: b.endDate,
+        durationDays: b.durationDays,
+        confidence: b.confidence,
+        avgCapacity: b.avgCapacity,
+        avgStrain: b.avgStrain,
+        avgSleepRecovery: b.avgSleepRecovery,
+        avgExecutionVelocity: b.avgExecutionVelocity,
+        avgMood: b.avgMood,
+        pendingDays: 0,
+        lastCommittedScore: b.confidence,
+        reason: b.reason,
+      }))
+    );
   }
 
-  await settings.save();
+  if (eras.length > 0) {
+    await LifeEraModel.insertMany(
+      eras.map((era) => ({
+        userId,
+        ...era,
+      }))
+    );
+  }
 
   return Response.json({
     ok: true,
-    logsProcessed: logs.length,
-    phasesCreated: phases.length,
-    goalLoadMode: globalLoad.global.mode,
+    replayedDays: evaluations.length,
+    blocks: blocks.length,
+    eras: eras.length,
   });
 }

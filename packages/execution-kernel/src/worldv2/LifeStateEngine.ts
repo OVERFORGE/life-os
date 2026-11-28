@@ -6,6 +6,15 @@ import { Observation, ObservationType } from "../telemetry/Observation";
 import { TelemetryQuality } from "../telemetry/TelemetryQuality";
 import { LIFE_STATE_WEIGHTS } from "./LifeStateWeights";
 import { ContextModeRecord } from "../context/ContextModeContracts";
+import {
+  CapacitySnapshot,
+  DemandSnapshot,
+  GlobalGoalPressureResult,
+  SleepRecoveryResult,
+  clamp01,
+} from "../pipeline/CanonicalPipelineContracts";
+import { LIFESTATE_HYSTERESIS_CONSTANTS } from "../pipeline/PipelineConstants";
+import { CognitiveStateEstimate } from "./contracts/CognitiveStateContracts";
 
 export type LifeState =
   | "Burnout"
@@ -13,7 +22,8 @@ export type LifeState =
   | "HighMomentum"
   | "FocusedExecution"
   | "Stagnant"
-  | "Stable";
+  | "Stable"
+  | "InsufficientData";
 
 export interface MentalState {
   stressLevel: number | null;     // 0.0 to 1.0 (null if unobserved)
@@ -65,6 +75,7 @@ export interface LifeStateResult {
   executionScore: number | null;     // 0 to 100 (null if insufficient telemetry)
   mentalState: MentalState;
   confidence: number;             // 0.0 to 1.0 (Attenuated by TelemetryQuality & missing data)
+  skipStateHistoryCommit?: boolean;
   structuredEvidence: EngineEvidence[];
   evidence: string[];             // String representations for backward compatibility
   explanation: string;
@@ -80,6 +91,11 @@ export interface LifeStateInput {
   telemetryQuality?: TelemetryQuality | null;
   stabilityScore?: number | null;
   contextMode?: ContextModeRecord | null;
+  capacity?: CapacitySnapshot | null;
+  demand?: DemandSnapshot | null;
+  sleepRecovery?: SleepRecoveryResult | null;
+  globalGoalPressure?: GlobalGoalPressureResult | null;
+  cognitiveState?: CognitiveStateEstimate | null;
 }
 
 /**
@@ -133,6 +149,11 @@ export class LifeStateEngine {
       observations = [],
       telemetryQuality,
       contextMode,
+      capacity,
+      demand,
+      sleepRecovery,
+      globalGoalPressure,
+      cognitiveState,
     } = input;
 
     const structuredEvidence: EngineEvidence[] = [];
@@ -150,7 +171,7 @@ export class LifeStateEngine {
       });
     }
 
-    // 1. Ingest Observations (Zero Fabricated Telemetry Defaults)
+    // 1. Ingest Observations & Canonical Upstream Outputs (Zero Fabricated Telemetry Defaults)
     const stressObs = observations.filter((o) => o.type === "HighPhysiologicalStress");
     const energyObs = observations.filter((o) => o.type === "EnergyDeficit");
     const sleepObs = observations.filter((o) => o.type === "SleepDeprivation");
@@ -164,7 +185,7 @@ export class LifeStateEngine {
     let velocityRatio: number | null = null;
     let habitDecayRatio: number | null = null;
 
-    // Physiological Observations Extraction
+    // Physiological Observations Extraction (preferring canonical upstream engines when present)
     if (stressObs.length > 0) {
       stressLevel = Number((stressObs.reduce((sum, o) => sum + o.normalizedValue, 0) / stressObs.length).toFixed(2));
       structuredEvidence.push({
@@ -176,11 +197,33 @@ export class LifeStateEngine {
         confidenceContribution: 1.0,
         candidateStatesInfluenced: ["Burnout", "Recovery", "HighMomentum", "Stagnant"],
       });
+    } else if (cognitiveState?.stress?.estimate !== undefined && cognitiveState.evidenceEvaluationStatus !== "INSUFFICIENT_EVIDENCE") {
+      stressLevel = Number(clamp01(cognitiveState.stress.estimate).toFixed(2));
+      structuredEvidence.push({
+        metric: "CognitiveStrain",
+        value: stressLevel,
+        weight: LIFE_STATE_WEIGHTS.PHYSIOLOGICAL.STRESS_WEIGHT,
+        reason: `Operational strain evaluated at ${(stressLevel * 100).toFixed(0)}%`,
+        observationIds: [],
+        confidenceContribution: cognitiveState.stress.confidence,
+        candidateStatesInfluenced: ["Burnout", "Recovery", "HighMomentum", "Stagnant"],
+      });
     } else {
       missingObservationTypes.push("HighPhysiologicalStress");
     }
 
-    if (energyObs.length > 0) {
+    if (capacity && typeof capacity.rawCapacity === "number") {
+      energyLevel = Number(clamp01(capacity.rawCapacity).toFixed(2));
+      structuredEvidence.push({
+        metric: "CanonicalCapacity",
+        value: energyLevel,
+        weight: LIFE_STATE_WEIGHTS.PHYSIOLOGICAL.ENERGY_WEIGHT,
+        reason: `Canonical energy capacity at ${(energyLevel * 100).toFixed(0)}%`,
+        observationIds: [],
+        confidenceContribution: capacity.confidence ?? 0.85,
+        candidateStatesInfluenced: ["Burnout", "HighMomentum", "Stable"],
+      });
+    } else if (energyObs.length > 0) {
       const deficit = energyObs.reduce((sum, o) => sum + o.normalizedValue, 0) / energyObs.length;
       energyLevel = Number((1.0 - deficit).toFixed(2));
       structuredEvidence.push({
@@ -196,7 +239,20 @@ export class LifeStateEngine {
       missingObservationTypes.push("EnergyDeficit");
     }
 
-    if (sleepObs.length > 0) {
+    if (sleepRecovery && sleepRecovery.recoveryScore?.value !== null && sleepRecovery.recoveryScore?.value !== undefined) {
+      const recVal = sleepRecovery.recoveryScore.value;
+      sleepDeprivation = Number(clamp01(1 - recVal).toFixed(2));
+      sleepDebtHours = Number((sleepDeprivation * 8.0).toFixed(1));
+      structuredEvidence.push({
+        metric: "SleepRecovery",
+        value: `${(recVal * 100).toFixed(0)}%`,
+        weight: LIFE_STATE_WEIGHTS.PHYSIOLOGICAL.SLEEP_WEIGHT,
+        reason: `Sleep recovery score at ${(recVal * 100).toFixed(0)}%`,
+        observationIds: [],
+        confidenceContribution: sleepRecovery.recoveryScore.confidence ?? 0.6,
+        candidateStatesInfluenced: ["Burnout", "Recovery"],
+      });
+    } else if (sleepObs.length > 0) {
       sleepDeprivation = sleepObs.reduce((sum, o) => sum + o.normalizedValue, 0) / sleepObs.length;
       sleepDebtHours = Number((sleepDeprivation * 8.0).toFixed(1));
       structuredEvidence.push({
@@ -415,7 +471,19 @@ export class LifeStateEngine {
         LIFE_STATE_WEIGHTS.CANDIDATE_SCORING.STABLE.BALANCED_PHYSIO_WEIGHT * ((physiologicalScore ?? 50) / 100) +
         LIFE_STATE_WEIGHTS.CANDIDATE_SCORING.STABLE.BALANCED_EXECUTION_WEIGHT * ((executionScore ?? 50) / 100)
       ).toFixed(4)),
+
+      InsufficientData: 0,
     };
+
+    // Optional canonical upstream modulation (GlobalGoalPressure & Demand)
+    if (globalGoalPressure && globalGoalPressure.activeGoalCount > 0) {
+      const gNorm = clamp01(globalGoalPressure.normalizedGlobalPressure);
+      candidateScores.Burnout = Number(clamp01(candidateScores.Burnout * 0.90 + 0.10 * gNorm).toFixed(4));
+      candidateScores.Stable = Number(clamp01(candidateScores.Stable * 0.85 + 0.15 * (1 - Math.abs(gNorm - 0.35))).toFixed(4));
+    }
+    if (demand && typeof demand.demandScore === "number") {
+      candidateScores.Recovery = Number(clamp01(candidateScores.Recovery * 0.85 + 0.15 * (1 - clamp01(demand.demandScore))).toFixed(4));
+    }
 
     // 3.5 Context Mode Multiplier Masks (Seasons of Life Calibration)
     if (contextMode && contextMode.isActive) {
@@ -482,9 +550,28 @@ export class LifeStateEngine {
       baseConfidence - telemetryQualityPenalty - missingTelemetryPenalty - sparsityPenalty
     ).toFixed(2));
 
+    const hasZeroEvidence =
+      availableFeatureCount === 0 &&
+      !capacity &&
+      !sleepRecovery &&
+      !demand &&
+      profile?.taskCompletionRate === undefined;
+
+    const isInsufficientData =
+      qualityConfidence < LIFESTATE_HYSTERESIS_CONSTANTS.INSUFFICIENT_DATA_MIN_CONFIDENCE ||
+      (finalConfidence < LIFESTATE_HYSTERESIS_CONSTANTS.INSUFFICIENT_DATA_MIN_CONFIDENCE && hasZeroEvidence) ||
+      hasZeroEvidence;
+
+    if (isInsufficientData) {
+      selectedState = "InsufficientData";
+      highestScore = 0;
+    }
+
     // 6. Evidence-Driven Explanation Derivation
     const topEvidence = structuredEvidence.slice(0, 3).map((e) => e.reason);
-    const explanation = topEvidence.length > 0
+    const explanation = isInsufficientData
+      ? "LifeState [InsufficientData] — insufficient observed physiological or execution telemetry to classify state reliably."
+      : topEvidence.length > 0
       ? `LifeState [${selectedState}] resolved with candidate score ${(highestScore * 100).toFixed(0)}%. ${topEvidence.join("; ")}.`
       : `LifeState [${selectedState}] resolved based on steady-state routine baseline parameters.`;
 
@@ -534,6 +621,7 @@ export class LifeStateEngine {
       executionScore,
       mentalState,
       confidence: finalConfidence,
+      skipStateHistoryCommit: isInsufficientData,
       structuredEvidence: Object.freeze(structuredEvidence) as unknown as EngineEvidence[],
       evidence: Object.freeze(evidenceStrings) as unknown as string[],
       explanation,

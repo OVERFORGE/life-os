@@ -53,6 +53,7 @@ export default function ChatContainer({
     isStreaming,
     selectedModel,
     setSelectedModel,
+    submitTaskDraft,
     reload,
   } = useChat({
     conversationId: activeConversationId,
@@ -427,12 +428,14 @@ export default function ChatContainer({
                 toolActivities={m.toolActivities}
                 confirmation={m.confirmation}
                 missingConnection={m.missingConnection}
+                taskCard={m.taskCard}
                 onConfirm={(actionId, confirmed) => {
                   sendMessage(confirmed ? "Yes, confirm." : "No, cancel.");
                 }}
                 onConnect={(providerId) => {
                   window.location.href = "/settings/connections";
                 }}
+                onTaskDraftAction={submitTaskDraft}
               />
             ))
           )}

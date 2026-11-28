@@ -33,6 +33,7 @@ export interface RoutingEvaluationResult {
   rejectionCode?: string;
   userExplanation?: string;
   clarificationQuestion?: string;
+  missingParameterName?: string;
   candidateEntities?: Array<{ entityId: string; displayName: string }>;
   hasReadOperations?: boolean;
   isReadOnly?: boolean;
@@ -132,6 +133,41 @@ export function evaluateOperationalRouting(semanticTurn: SemanticTurn): RoutingE
   for (const op of semanticTurn.operations) {
     const urn = op.capabilityURN || op.actionType;
     const desc = registry.getCapability(urn)!;
+    const payload = op.payload || (op as any).parameters;
+    const extParams = (payload as any)?.parameters || payload || {};
+
+    // Validate required parameters BEFORE HITL authorization so we never ask to confirm an incomplete action
+    if (urn === "productivity.email.send_message") {
+      const rawTo = extParams?.to;
+      const toList = Array.isArray(rawTo) ? rawTo.filter(Boolean) : rawTo ? [rawTo] : [];
+      const hasValidEmail = toList.some(
+        (entry) => typeof entry === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry.trim())
+      );
+      if (!hasValidEmail) {
+        const targetName = toList[0] ? ` for ${String(toList[0]).trim()}` : "";
+        return {
+          category: "CLARIFICATION_REQUIRED",
+          eligibleForImmediateExecution: false,
+          rejectionCode: "MISSING_REQUIRED_PAYLOAD",
+          missingParameterName: "to",
+          clarificationQuestion: `What email address${targetName} should I send this to?`,
+          userExplanation: `A valid recipient email address is required before sending.`,
+        };
+      }
+    }
+
+    if (urn === "productivity.storage.write_file") {
+      if (!extParams?.path || !String(extParams.path).trim()) {
+        return {
+          category: "CLARIFICATION_REQUIRED",
+          eligibleForImmediateExecution: false,
+          rejectionCode: "MISSING_REQUIRED_PAYLOAD",
+          missingParameterName: "path",
+          clarificationQuestion: "Where should I save this file?",
+          userExplanation: "File path is required.",
+        };
+      }
+    }
 
     // Check Human Authorization Requirement (HITL)
     const requiresApproval =
@@ -146,8 +182,6 @@ export function evaluateOperationalRouting(semanticTurn: SemanticTurn): RoutingE
         userExplanation: `The action '${desc.displayName || urn}' requires your explicit authorization.`,
       };
     }
-
-    const payload = op.payload || (op as any).parameters;
 
     // Check Entity Grounding for Mutations on Existing Entities
     const isMutationOnExistingEntity =
