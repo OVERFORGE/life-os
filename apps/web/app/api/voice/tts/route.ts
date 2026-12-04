@@ -53,6 +53,10 @@ function sanitizeForSpeech(rawText: string): string {
 
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
+import { isTtsReady, synthesizeLocal } from "@/server/voice/localVoiceRuntime";
+
+const PHONETIC_CACHE_TTL_MS = 5 * 60 * 1000;
+const phoneticNameCache = new Map<string, { phoneticName?: string; name?: string; expiresAt: number }>();
 
 /**
  * Universal Phonetic Name Projection
@@ -100,7 +104,9 @@ async function handleSynthesize(
   rate?: string,
   pitch?: string,
   userPhoneticName?: string,
-  userName?: string
+  userName?: string,
+  engine?: string,
+  localVoice?: string
 ) {
   let cleanText = sanitizeForSpeech(text);
 
@@ -111,7 +117,7 @@ async function handleSynthesize(
     });
   }
 
-  // Resolve user phonetic preference from session if not explicitly provided
+  // Resolve user phonetic preference from short-lived cache or session if not explicitly provided
   let customPhoneticName = userPhoneticName;
   let originalName = userName;
 
@@ -120,18 +126,49 @@ async function handleSynthesize(
       const session = await getAuthSession();
       const userId = (session?.user as any)?.id;
       if (userId) {
-        await connectDB();
-        const { User } = await import("@/server/db/models/User");
-        const user = await User.findById(userId).select("name preferences.phoneticName").lean();
-        if (user) {
-          customPhoneticName = (user as any)?.preferences?.phoneticName;
-          originalName = originalName || (user as any)?.name;
+        const cached = phoneticNameCache.get(userId);
+        if (cached && cached.expiresAt > Date.now()) {
+          customPhoneticName = cached.phoneticName;
+          originalName = originalName || cached.name;
+        } else {
+          await connectDB();
+          const { User } = await import("@/server/db/models/User");
+          const user = await User.findById(userId).select("name preferences.phoneticName").lean();
+          if (user) {
+            customPhoneticName = (user as any)?.preferences?.phoneticName;
+            originalName = originalName || (user as any)?.name;
+            phoneticNameCache.set(userId, {
+              phoneticName: customPhoneticName,
+              name: (user as any)?.name,
+              expiresAt: Date.now() + PHONETIC_CACHE_TTL_MS,
+            });
+          }
         }
       }
     } catch (_) {}
   }
 
   cleanText = applyPhoneticNames(cleanText, customPhoneticName, originalName);
+
+  // 1. Prefer warm local Kokoro-82M Q8 ONNX when installed and not forced to cloud
+  if (engine !== "cloud" && isTtsReady()) {
+    try {
+      const { buffer, voice: resolvedLocalVoice } = await synthesizeLocal(cleanText, localVoice || voice);
+      return new Response(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": "audio/wav",
+          "Content-Length": String(buffer.length),
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "no-store",
+          "x-lifeos-voice": resolvedLocalVoice,
+          "x-lifeos-voice-engine": "local",
+        },
+      });
+    } catch (localErr: any) {
+      console.warn("[TTS] Local Kokoro synthesis failed, falling back to cloud:", localErr?.message || localErr);
+    }
+  }
 
   const selectedVoice = voice && ALLOWED_VOICES.has(voice) ? voice : DEFAULT_VOICE;
 
@@ -174,6 +211,7 @@ async function handleSynthesize(
         "Accept-Ranges": "bytes",
         "Cache-Control": "public, max-age=3600, s-maxage=3600",
         "x-lifeos-voice": selectedVoice,
+        "x-lifeos-voice-engine": "cloud",
       },
     });
   } catch (err: any) {
@@ -197,19 +235,21 @@ export async function GET(req: NextRequest) {
   const pitch = searchParams.get("pitch") || undefined;
   const phoneticName = searchParams.get("phoneticName") || req.headers.get("x-user-phonetic-name") || undefined;
   const userName = searchParams.get("userName") || req.headers.get("x-user-name") || undefined;
+  const engine = searchParams.get("engine") || undefined;
+  const localVoice = searchParams.get("localVoice") || undefined;
 
-  return handleSynthesize(text, voice, rate, pitch, phoneticName, userName);
+  return handleSynthesize(text, voice, rate, pitch, phoneticName, userName, engine, localVoice);
 }
 
 /**
  * POST /api/voice/tts
- * Body: { text: string, voice?: string, rate?: string, pitch?: string, phoneticName?: string, userName?: string }
+ * Body: { text: string, voice?: string, rate?: string, pitch?: string, phoneticName?: string, userName?: string, engine?: string, localVoice?: string }
  */
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { text, voice, rate, pitch, phoneticName, userName } = body;
-    return handleSynthesize(text, voice, rate, pitch, phoneticName, userName);
+    const { text, voice, rate, pitch, phoneticName, userName, engine, localVoice } = body;
+    return handleSynthesize(text, voice, rate, pitch, phoneticName, userName, engine, localVoice);
   } catch (err: any) {
     return new Response(JSON.stringify({ error: "Invalid JSON payload" }), {
       status: 400,

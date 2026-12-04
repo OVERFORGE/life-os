@@ -153,6 +153,13 @@ export function useLifeOSReactiveStream(options?: {
           const payload = JSON.parse(event.data);
           if (payload.projection) {
             optionsRef.current?.onProjectionSync?.(payload.projection);
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("lifeos:projection_sync", {
+                  detail: { projection: payload.projection },
+                })
+              );
+            }
           }
         } catch {}
       });

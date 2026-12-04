@@ -1,9 +1,8 @@
 import { requireAdminSession } from "@/lib/adminAuth";
 import { NextRequest, NextResponse } from "next/server";
-import { connectDB } from "@/server/db/connect";
-import { SimulationPersona } from "@/server/db/models/SimulationPersona";
+import { bindSimModels, connectSimDB } from "@/simulation/db/simConnection";
 import { createPersonaSchema } from "@/simulation/personas/validation";
-import { generatePersonaUid } from "@/simulation/personas";
+import { buildSimulationProfileFromPersona, generatePersonaUid } from "@/simulation/personas";
 
 function serializePersona(doc: any) {
   return {
@@ -23,6 +22,7 @@ function serializePersona(doc: any) {
     initialState: doc.initialState ?? {},
     lifestyle: doc.lifestyle ?? {},
     motivation: doc.motivation ?? {},
+    simulationProfile: doc.simulationProfile ?? buildSimulationProfileFromPersona(doc),
 
     capabilities: doc.capabilities ?? {},
     memoryProfile: doc.memoryProfile ?? {},
@@ -62,16 +62,16 @@ export async function GET(req: NextRequest) {
   const adminAuth = await requireAdminSession();
   if (!adminAuth.ok) return adminAuth.response;
   try {
-    await connectDB();
+    const simConn = await connectSimDB();
+    const { SimulationPersona } = bindSimModels(simConn);
 
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") ?? "";
     const sort = searchParams.get("sort") ?? "createdAt";
     const order = searchParams.get("order") === "asc" ? 1 : -1;
-    const status = searchParams.get("status") ?? "active"; // "active" | "archived" | "deleted" | "all"
+    const status = searchParams.get("status") ?? "active";
 
     const filter: Record<string, unknown> = {};
-
     if (status === "active") {
       filter.isDeleted = { $ne: true };
       filter.isActive = true;
@@ -82,7 +82,6 @@ export async function GET(req: NextRequest) {
       filter.isDeleted = true;
     }
 
-    // Refinement 5: Expanded Search
     if (search) {
       filter.$or = [
         { code: { $regex: search, $options: "i" } },
@@ -105,7 +104,6 @@ export async function GET(req: NextRequest) {
     const sortField = allowedSorts[sort] ?? "createdAt";
 
     const docs = await SimulationPersona.find(filter).sort({ [sortField]: order }).lean();
-
     return NextResponse.json({ personas: docs.map(serializePersona) });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Unknown error";
@@ -118,36 +116,34 @@ export async function POST(req: NextRequest) {
   const adminAuth = await requireAdminSession();
   if (!adminAuth.ok) return adminAuth.response;
   try {
-    await connectDB();
+    const simConn = await connectSimDB();
+    const { SimulationPersona } = bindSimModels(simConn);
     const rawBody = await req.json();
 
-    // Refinement 7: Type-Safe Zod Payload Validation
     const parsed = createPersonaSchema.safeParse(rawBody);
     if (!parsed.success) {
-      const fieldErrors = parsed.error.flatten().fieldErrors;
       return NextResponse.json(
-        { error: "Validation failed", details: fieldErrors },
+        { error: "Validation failed", details: parsed.error.flatten().fieldErrors },
         { status: 400 }
       );
     }
 
     const body = parsed.data;
-
-    // Check code uniqueness
+    const normalizedCode = body.code.toUpperCase();
     const existingCode = await SimulationPersona.findOne({
-      code: body.code.toUpperCase(),
+      code: normalizedCode,
       isDeleted: { $ne: true },
     });
     if (existingCode) {
       return NextResponse.json({ error: `Code "${body.code}" is already in use.` }, { status: 409 });
     }
 
-    // Refinement 2: Immutable personaUid generation (PER_ARCHETYPE_XXXX)
-    const personaUid = generatePersonaUid(body.archetype);
+    const personaUid = generatePersonaUid(body.archetype, normalizedCode);
+    const simulationProfile = buildSimulationProfileFromPersona(body);
 
     const doc = await SimulationPersona.create({
       personaUid,
-      code: body.code.toUpperCase(),
+      code: normalizedCode,
       name: body.name,
       description: body.description ?? "",
 
@@ -160,6 +156,7 @@ export async function POST(req: NextRequest) {
       initialState: body.initialState ?? {},
       lifestyle: body.lifestyle ?? {},
       motivation: body.motivation ?? {},
+      simulationProfile,
 
       capabilities: body.capabilities ?? {},
       memoryProfile: body.memoryProfile ?? {},

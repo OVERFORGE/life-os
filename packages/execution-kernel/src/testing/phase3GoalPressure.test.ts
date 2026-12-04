@@ -41,9 +41,9 @@ test("Phase 3: Habit Goal Pressure & Unified Global Goal Pressure", async (t) =>
       },
     });
     const logs = [
-      { userId: "u1", date: "2026-11-17", habits: { meditate: false }, mental: { stress: 4, scaleVersion: 5 } },
-      { userId: "u1", date: "2026-11-18", habits: { meditate: false }, mental: { stress: 4, scaleVersion: 5 } },
-      { userId: "u1", date: "2026-11-19", habits: { meditate: false }, mental: { stress: 5, scaleVersion: 5 } },
+      { userId: "u1", date: "2026-11-17", habits: { meditate: false }, mental: { stress: 4, scaleVersion: 5 as const } },
+      { userId: "u1", date: "2026-11-18", habits: { meditate: false }, mental: { stress: 4, scaleVersion: 5 as const } },
+      { userId: "u1", date: "2026-11-19", habits: { meditate: false }, mental: { stress: 5, scaleVersion: 5 as const } },
     ];
     const p = habitGoalPressureEngine.evaluate(
       { goalId: "g1", title: "Meditate", linkedHabitKey: "meditate", cadence: { frequency: "daily", targetPerWeek: 7 } },

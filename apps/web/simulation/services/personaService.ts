@@ -65,30 +65,15 @@ export const personaService = {
     return data.persona;
   },
 
-  /** Duplicate a persona (creates a new one with a newly generated personaUid and code) */
+  /** Clone a persona via canonical /clone endpoint */
   async duplicate(source: SimulationPersonaDTO): Promise<SimulationPersonaDTO> {
-    const payload: CreatePersonaPayload = {
-      code: `${source.code}_COPY_${Date.now()}`,
-      name: `${source.name} (Copy)`,
-      description: source.description,
-      archetype: source.archetype,
-      templateId: source.templateId,
-      templateVersion: source.templateVersion,
-      identity: source.identity,
-      traits: source.traits,
-      initialState: source.initialState,
-      lifestyle: source.lifestyle,
-      motivation: source.motivation,
-      capabilities: source.capabilities,
-      memoryProfile: source.memoryProfile,
-      supportedScenarioTypes: source.supportedScenarioTypes,
-      metadata: { ...source.metadata },
-      promptVersion: source.promptVersion,
-      personaVersion: "1.0.0",
-      schemaVersion: source.schemaVersion ?? "1.0.0",
-      tags: [...source.tags],
-    };
-    return personaService.create(payload);
+    const res = await fetch(`${BASE}/${source.id}/clone`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await handleResponse<{ persona: SimulationPersonaDTO }>(res);
+    return data.persona;
   },
 
   /** Archive a persona (sets isActive = false) */

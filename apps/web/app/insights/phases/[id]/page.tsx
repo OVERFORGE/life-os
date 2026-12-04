@@ -9,7 +9,6 @@ import {
   Activity,
   Gauge,
   Compass,
-  Beaker,
 } from "lucide-react";
 
 /* ------------------ Human Meaning Layer ------------------ */
@@ -217,9 +216,6 @@ export default function PhaseDetailPage() {
           )}
         </div>
 
-        {/* Simulator */}
-        <InterventionSimulator phaseId={phase._id} />
-
         {/* Risks */}
         {selfExplanation.risks?.length > 0 && (
           <div className="bg-[#2a1616] border border-red-900/40 rounded-xl p-6">
@@ -237,98 +233,6 @@ export default function PhaseDetailPage() {
         )}
 
       </div>
-    </div>
-  );
-}
-
-/* ------------------ Simulator ------------------ */
-
-function InterventionSimulator({ phaseId }: { phaseId: string }) {
-  const [deltas, setDeltas] = useState({
-    sleep: 0,
-    stress: 0,
-    mood: 0,
-    energy: 0,
-  });
-
-  const [result, setResult] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-
-  async function run() {
-    setLoading(true);
-    const res = await fetch(`/api/insights/phases/${phaseId}/simulate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(deltas),
-    });
-    const json = await res.json();
-    setResult(json.result);
-    setLoading(false);
-  }
-
-  return (
-    <div className="bg-[#1F2023] border border-[#2A2B2F] rounded-xl p-6">
-      <div className="flex items-center gap-2 font-medium mb-4">
-        <Beaker className="w-5 h-5" />
-        Try Your Own Intervention
-      </div>
-
-      <div className="grid grid-cols-2 gap-4 mb-4">
-        {Object.keys(deltas).map((k) => (
-          <Slider
-            key={k}
-            label={k}
-            value={(deltas as any)[k]}
-            onChange={(v) => setDeltas((d) => ({ ...d, [k]: v }))}
-          />
-        ))}
-      </div>
-
-      <button
-        onClick={run}
-        disabled={loading}
-        className="px-4 py-2 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/30"
-      >
-        {loading ? "Simulating..." : "Simulate"}
-      </button>
-
-      {result && (
-        <div className="mt-4 bg-[#161618] border border-[#2A2B2F] rounded-lg p-4">
-          <div className="text-sm text-gray-400">Result</div>
-          <div className="text-lg font-semibold">{result.candidatePhase}</div>
-          <div className="text-sm text-gray-400">
-            Confidence: {Math.round(result.confidence * 100)}%
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Slider({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <div>
-      <div className="flex justify-between text-xs text-gray-400 mb-1">
-        <span className="capitalize">{label}</span>
-        <span>{DELTA_MEANINGS[label]?.[value] || value}</span>
-      </div>
-      <input
-        type="range"
-        min={-3}
-        max={3}
-        step={1}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full"
-      />
     </div>
   );
 }

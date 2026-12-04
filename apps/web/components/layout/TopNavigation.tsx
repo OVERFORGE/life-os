@@ -68,6 +68,7 @@ export function TopNavigation({
   else if (pathname.startsWith("/tasks") || pathname.startsWith("/execute")) workspaceName = "Execute";
   else if (pathname.startsWith("/trajectory") || pathname.startsWith("/goals")) workspaceName = "Trajectory";
   else if (pathname.startsWith("/checkin") || pathname.startsWith("/vitals") || pathname.startsWith("/gym") || pathname.startsWith("/nutrition")) workspaceName = "Vitals";
+  else if (pathname.startsWith("/memory")) workspaceName = "Memory";
   else if (pathname.startsWith("/settings")) workspaceName = "Settings";
 
   return (

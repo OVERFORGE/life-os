@@ -82,6 +82,19 @@ export async function PUT(req: Request) {
       if (p.weightReminderHour !== undefined) updatePayload['preferences.weightReminderHour'] = Number(p.weightReminderHour);
       if (p.dayRolloverHour !== undefined) updatePayload['preferences.dayRolloverHour'] = Number(p.dayRolloverHour);
       if (p.ambientFocusEnabled !== undefined) updatePayload['preferences.ambientFocusEnabled'] = Boolean(p.ambientFocusEnabled);
+      if (typeof p.usualSleepTime === "string" && /^\d{2}:\d{2}$/.test(p.usualSleepTime)) {
+        updatePayload['preferences.usualSleepTime'] = p.usualSleepTime;
+      }
+      if (typeof p.usualWakeTime === "string" && /^\d{2}:\d{2}$/.test(p.usualWakeTime)) {
+        updatePayload['preferences.usualWakeTime'] = p.usualWakeTime;
+      }
+      if (p.energyCheckinCount !== undefined) {
+        const count = Math.max(1, Math.min(8, Math.round(Number(p.energyCheckinCount))));
+        if (Number.isFinite(count)) updatePayload['preferences.energyCheckinCount'] = count;
+      }
+      if (p.checkinMode === "auto_waking_window" || p.checkinMode === "manual") {
+        updatePayload['preferences.checkinMode'] = p.checkinMode;
+      }
       if (p.savedLocations !== undefined && Array.isArray(p.savedLocations)) {
         updatePayload['preferences.savedLocations'] = p.savedLocations.map((loc: any) => ({
           name: loc.name,
@@ -108,6 +121,61 @@ export async function PUT(req: Request) {
           { error: profileRes.error || "User not found" },
           { status: profileRes.statusCode || 404 }
         );
+      }
+
+      if (
+        updatePayload['preferences.usualSleepTime'] !== undefined ||
+        updatePayload['preferences.energyCheckinCount'] !== undefined
+      ) {
+        try {
+          const { DailyCheckinScheduleModel } = await import("@/server/db/models/DailyCheckinScheduleModel");
+          const { dailyCheckinScheduler, getActiveDate } = await import("@life-os/execution-kernel");
+          const updatedUser: any = await User.findById(userId).select("settings preferences").lean();
+          const tz = updatedUser?.settings?.timezone || "UTC";
+          const rollover = updatedUser?.preferences?.dayRolloverHour ?? 4;
+          const todayDate = getActiveDate(tz, rollover, new Date());
+          const scheduleDoc: any = await DailyCheckinScheduleModel.findOne({ userId, date: todayDate });
+          if (scheduleDoc) {
+            const existingDto = {
+              userId: String(scheduleDoc.userId),
+              date: scheduleDoc.date,
+              wakeTimestampUtc: scheduleDoc.wakeTimestampUtc,
+              targetSleepTimestampUtc: scheduleDoc.targetSleepTimestampUtc,
+              wakingWindowMinutes: scheduleDoc.wakingWindowMinutes,
+              intervalMinutes: scheduleDoc.intervalMinutes || 240,
+              configuredCount: scheduleDoc.configuredCount,
+              eodPromptAtUtc: scheduleDoc.eodPromptAtUtc,
+              slots: (scheduleDoc.slots || []).map((s: any) => ({
+                slotIndex: s.slotIndex,
+                kind: s.kind,
+                scheduledAtUtc: s.scheduledAtUtc,
+                expireAtUtc: s.expireAtUtc,
+                status: s.status,
+                snoozeCount: s.snoozeCount ?? 0,
+                suppressedByEventId: s.suppressedByEventId,
+                completedAtUtc: s.completedAtUtc,
+                energyValue: s.energyValue,
+                sleepQualityValue: s.sleepQualityValue,
+              })),
+            };
+            const res = dailyCheckinScheduler.rescheduleMidDay(
+              existingDto,
+              Date.now(),
+              updatedUser?.preferences?.usualSleepTime || "23:30",
+              updatedUser?.preferences?.energyCheckinCount ?? 4,
+              tz
+            );
+            scheduleDoc.targetSleepTimestampUtc = res.targetSleepTimestampUtc;
+            scheduleDoc.wakingWindowMinutes = res.wakingWindowMinutes;
+            scheduleDoc.intervalMinutes = res.intervalMinutes;
+            scheduleDoc.configuredCount = res.configuredCount;
+            scheduleDoc.eodPromptAtUtc = res.eodPromptAtUtc;
+            scheduleDoc.slots = res.slots;
+            await scheduleDoc.save();
+          }
+        } catch {
+          // Non-fatal mid-day reschedule
+        }
       }
     }
 

@@ -19,7 +19,6 @@ export interface TelemetryExtractionInput {
 
 function inferMentalScale(log: DailyLogData): 5 | 10 {
   if (log.mental?.scaleVersion === 10) return 10;
-  if (log.mental?.scaleVersion === 5) return 5;
   const values = [
     log.mental?.mood,
     log.mental?.energy,
@@ -27,14 +26,17 @@ function inferMentalScale(log: DailyLogData): 5 | 10 {
     log.mental?.anxiety,
     log.mental?.focus,
   ].filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-  return values.some((v) => v > 5) ? 10 : 5;
+  if (values.some((v) => v > 5)) return 10;
+  if (log.mental?.scaleVersion === 5) return 5;
+  return 5;
 }
 
 function inferSleepQualityScale(log: DailyLogData): 5 | 10 {
   if (log.sleep?.morningQualityScale === 10) return 10;
-  if (log.sleep?.morningQualityScale === 5) return 5;
   const q = log.sleep?.quality;
-  return typeof q === "number" && q > 5 ? 10 : 5;
+  if (typeof q === "number" && q > 5) return 10;
+  if (log.sleep?.morningQualityScale === 5) return 5;
+  return 5;
 }
 
 /**

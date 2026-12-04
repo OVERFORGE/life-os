@@ -20,6 +20,8 @@ export interface StateHistoryConsumerDependencies {
   dailySnapshotModel?: any;
   stateHistoryModel?: any;
   lifeEraModel?: any;
+  telemetryIngestionService?: TelemetryIngestionService;
+  worldModel?: WorldModelV2;
 }
 
 export class StateHistoryConsumer implements ICanonicalConsumer {
@@ -27,6 +29,9 @@ export class StateHistoryConsumer implements ICanonicalConsumer {
   public targetCategories = ["DOMAIN_EVENT" as const];
   public targetTypes = [
     "domain.daily_log.updated",
+    "domain.daily_session.woke",
+    "domain.daily_session.slept",
+    "domain.daily_session.auto_closed",
     "domain.energy_checkin.logged",
     "domain.state_history.committed",
   ];
@@ -34,11 +39,15 @@ export class StateHistoryConsumer implements ICanonicalConsumer {
   private dailySnapshotModel: any;
   private stateHistoryModel: any;
   private lifeEraModel: any;
+  private telemetryIngestionService?: TelemetryIngestionService;
+  private worldModel?: WorldModelV2;
 
   constructor(deps?: StateHistoryConsumerDependencies) {
     this.dailySnapshotModel = deps?.dailySnapshotModel || StateDailySnapshotModel;
     this.stateHistoryModel = deps?.stateHistoryModel || StateHistoryModel;
     this.lifeEraModel = deps?.lifeEraModel || LifeEraModel;
+    this.telemetryIngestionService = deps?.telemetryIngestionService;
+    this.worldModel = deps?.worldModel;
   }
 
   public async process(
@@ -55,12 +64,17 @@ export class StateHistoryConsumer implements ICanonicalConsumer {
           ? envelope.payload.date
           : new Date(ts).toISOString().slice(0, 10);
 
-      const telemetry = await TelemetryIngestionService.getInstance().ingestTelemetry(userId, ts);
-      const kernelSnapshot = WorldModelV2.getInstance().computeKernelSnapshot({
+      const telemetrySvc = this.telemetryIngestionService || TelemetryIngestionService.getInstance();
+      const worldModel = this.worldModel || WorldModelV2.getInstance();
+      const telemetry = await telemetrySvc.ingestTelemetry(userId, ts);
+      const kernelSnapshot = worldModel.computeKernelSnapshot({
         userId,
         generationTimestamp: ts,
         quality: telemetry.telemetryQuality,
         observations: telemetry.observations,
+        dailyLogs: telemetry.raw14DayLogs,
+        tasks: telemetry.activeTasks,
+        goals: telemetry.activeGoals,
         personalBaseline: telemetry.personalBaseline ?? null,
         sleepRecovery: telemetry.sleepRecovery ?? null,
       });
@@ -73,6 +87,9 @@ export class StateHistoryConsumer implements ICanonicalConsumer {
         .findOne({ userId, endDate: null })
         .sort({ startDate: -1 })
         .lean?.() ?? null;
+
+      const sameDayAlreadyCommitted =
+        Boolean(openDoc?.lastCommittedDate && openDoc.lastCommittedDate === dateStr);
 
       const prevBlock: StateHistoryBlock | null = openDoc
         ? {
@@ -94,17 +111,23 @@ export class StateHistoryConsumer implements ICanonicalConsumer {
           }
         : null;
 
-      const stepResult = stateHistoryEngine.step(prevBlock, {
-        date: dateStr,
-        candidateState: lifeState.state,
-        candidateScore: topScore,
-        confidence: lifeState.confidence,
-        skipStateHistoryCommit: lifeState.skipStateHistoryCommit,
-        capacityScore: lifeState.mentalState?.energyLevel ?? null,
-        strainScore: lifeState.mentalState?.stressLevel ?? null,
-        sleepRecoveryScore: telemetry.sleepRecovery?.recoveryScore?.value ?? null,
-        reason: lifeState.explanation,
-      });
+      const stepResult = sameDayAlreadyCommitted
+        ? {
+            committedState: prevBlock!.state,
+            closedBlock: null,
+            activeBlock: prevBlock,
+          }
+        : stateHistoryEngine.step(prevBlock, {
+            date: dateStr,
+            candidateState: lifeState.state,
+            candidateScore: topScore,
+            confidence: lifeState.confidence,
+            skipStateHistoryCommit: lifeState.skipStateHistoryCommit,
+            capacityScore: lifeState.mentalState?.energyLevel ?? null,
+            strainScore: lifeState.mentalState?.stressLevel ?? null,
+            sleepRecoveryScore: telemetry.sleepRecovery?.recoveryScore?.value ?? null,
+            reason: lifeState.explanation,
+          });
 
       // Upsert StateDailySnapshotModel
       await this.dailySnapshotModel.findOneAndUpdate(
@@ -127,23 +150,24 @@ export class StateHistoryConsumer implements ICanonicalConsumer {
       );
 
       // Persist closed / active StateHistoryBlock when not skipped
-      if (!lifeState.skipStateHistoryCommit) {
+      if (!lifeState.skipStateHistoryCommit && !sameDayAlreadyCommitted) {
         if (stepResult.closedBlock && openDoc?._id) {
           await this.stateHistoryModel.updateOne(
             { _id: openDoc._id },
-            { $set: { ...stepResult.closedBlock, lastEventId: envelope.eventId } }
+            { $set: { ...stepResult.closedBlock, lastCommittedDate: dateStr, lastEventId: envelope.eventId } }
           );
         }
         if (stepResult.activeBlock) {
           if (openDoc?._id && !stepResult.closedBlock) {
             await this.stateHistoryModel.updateOne(
               { _id: openDoc._id },
-              { $set: { ...stepResult.activeBlock, lastEventId: envelope.eventId } }
+              { $set: { ...stepResult.activeBlock, lastCommittedDate: dateStr, lastEventId: envelope.eventId } }
             );
           } else {
             await this.stateHistoryModel.create({
               userId,
               ...stepResult.activeBlock,
+              lastCommittedDate: dateStr,
               lastEventId: envelope.eventId,
             });
           }

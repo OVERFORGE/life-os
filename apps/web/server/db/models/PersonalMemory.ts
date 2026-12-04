@@ -30,6 +30,21 @@ export interface IPersonalMemoryDoc extends Document {
   embeddingModel: string;
   embeddingVersion: number;
   lifecycleStatus: string;
+  epistemicKind?: string;
+  privacyTier?: string;
+  occurredStart?: Date;
+  occurredEnd?: Date | null;
+  timePrecision?: string;
+  learnedAt?: Date;
+  txFrom?: Date;
+  txTo?: Date | null;
+  sourceRecordId?: string;
+  sourceQuote?: string;
+  sourceStatus?: string;
+  topicTags?: string[];
+  entityIds?: string[];
+  version?: number;
+  schemaVersion?: number;
   sourceJobId?: string;
   contentHash?: string;
   slotKey?: string;
@@ -135,6 +150,9 @@ const PersonalMemorySchema = new Schema<IPersonalMemoryDoc>(
     },
     provenance: {
       conversationId: { type: String },
+      turnId: { type: String },
+      requestId: { type: String },
+      observedAt: { type: Number },
       dailyLogDate: { type: String },
       observationIds: [{ type: String }],
       sourceActionId: { type: String },
@@ -165,9 +183,66 @@ const PersonalMemorySchema = new Schema<IPersonalMemoryDoc>(
     },
     lifecycleStatus: {
       type: String,
-      enum: ["provisional", "verified", "reinforced", "stale", "archived", "superseded", "disputed"],
+      enum: ["provisional", "verified", "reinforced", "stale", "archived", "superseded", "disputed", "quarantined"],
       default: "verified",
       index: true,
+    },
+    epistemicKind: {
+      type: String,
+      enum: ["fact", "preference", "episode", "pattern", "decision", "constraint", "goal_context"],
+      default: "fact",
+    },
+    privacyTier: {
+      type: String,
+      enum: ["normal", "sensitive", "private_local_only"],
+      default: "normal",
+    },
+    occurredStart: {
+      type: Date,
+    },
+    occurredEnd: {
+      type: Date,
+      default: null,
+    },
+    timePrecision: {
+      type: String,
+      enum: ["exact", "day", "month", "year", "approximate", "timeless"],
+      default: "exact",
+    },
+    learnedAt: {
+      type: Date,
+      default: Date.now,
+    },
+    txFrom: {
+      type: Date,
+      default: Date.now,
+    },
+    txTo: {
+      type: Date,
+      default: null,
+    },
+    sourceRecordId: {
+      type: String,
+      required: false,
+    },
+    sourceQuote: {
+      type: String,
+      required: false,
+    },
+    sourceStatus: {
+      type: String,
+      enum: ["intact", "user_deleted_source"],
+      default: "intact",
+    },
+    topicTags: [{ type: String }],
+    entityIds: [{ type: String }],
+    version: {
+      type: Number,
+      default: 1,
+    },
+    schemaVersion: {
+      type: Number,
+      default: 2,
     },
     sourceJobId: {
       type: String,

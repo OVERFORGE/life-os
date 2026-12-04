@@ -1,8 +1,48 @@
 /**
- * Personas Module — Phase 1.2 Architectural Refinements
+ * Personas Module — Phase 1.2 Architectural Refinements & V1.1 SimulationProfile
  * Complete digital human profile definitions, identity enums,
- * trait categories, templates, UID generation, and builder helpers.
+ * trait categories, templates, deterministic UID generation, and builder helpers.
  */
+
+import { createHash } from "crypto";
+
+export type StudyWorkPreference = "deep_work" | "study" | "mixed" | "creative" | "reactive";
+
+export interface SimulationGoalPreferences {
+  finiteGoalCount: number;
+  habitGoalCount: number;
+  preferredCategories: string[];
+}
+
+export interface SimulationInitialLifeCircumstances {
+  baselineSleepHours: number;
+  targetWakeLocal: string;
+  targetSleepLocal: string;
+  configuredCheckinCount: number;
+  baselineWorkloadTasksPerDay: number;
+  initialStress01: number;
+  initialSleepDebtHours: number;
+  weekendIntensityFactor: number;
+}
+
+export interface SimulationProfile {
+  ambition: number;
+  discipline: number;
+  workloadTolerance: number;
+  taskCompletionTendency: number;
+  taskDeferralTendency: number;
+  sleepConsistency: number;
+  wakeVariabilityMinutes: number;
+  sleepVariabilityMinutes: number;
+  stressSensitivity: number;
+  recoveryTendency: number;
+  exerciseTendency: number;
+  studyWorkPreference: StudyWorkPreference;
+  checkinCompliance: number;
+  energyFeedbackCompliance: number;
+  goalPreferences: SimulationGoalPreferences;
+  initialLifeCircumstances: SimulationInitialLifeCircumstances;
+}
 
 // ─── Identity Enums (Refinement 7) ─────────────────────────────────────────
 
@@ -154,12 +194,173 @@ export const PERSONA_ARCHETYPES = [
 
 export type PersonaArchetype = (typeof PERSONA_ARCHETYPES)[number];
 
-// ─── Deterministic UID Generator (Refinement 2) ──────────────────────────────
+// ─── Deterministic UID Generator (V1.1: Zero Math.random()) ────────────────────
 
-export function generatePersonaUid(archetype: string = "CUSTOM"): string {
+export function generatePersonaUid(archetype: string = "CUSTOM", seedHint: string = "default"): string {
   const cleanArch = (archetype || "CUSTOM").toUpperCase().replace(/[^A-Z0-9]/g, "_");
-  const randNum = Math.floor(1000 + Math.random() * 9000);
-  return `PER_${cleanArch}_${randNum}`;
+  const digest = createHash("sha256").update(`${cleanArch}:${seedHint}`).digest();
+  const codeNum = 1000 + (digest.readUInt32BE(0) % 9000);
+  return `PER_${cleanArch}_${codeNum}`;
+}
+
+function clampBound(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function extractWindowStartHHMM(windowStr: unknown, fallback: string): string {
+  if (typeof windowStr !== "string") return fallback;
+  const match = windowStr.match(/(\d{2}:\d{2})/);
+  return match ? match[1] : fallback;
+}
+
+function inferStudyWorkPreference(persona: Record<string, any>): StudyWorkPreference {
+  const occ = String(persona?.identity?.occupation ?? "").toUpperCase();
+  const execStyle = String(persona?.motivation?.executionStyle ?? "").toLowerCase();
+  if (occ === "STUDENT" || occ === "MEDICAL_STUDENT") return "study";
+  if (occ === "CREATOR" || execStyle.includes("creative")) return "creative";
+  if (execStyle.includes("reactive")) return "reactive";
+  if (occ === "FOUNDER" || occ === "SOFTWARE_ENGINEER" || occ === "TRADER") return "deep_work";
+  return "mixed";
+}
+
+function inferPreferredCategories(pref: StudyWorkPreference): string[] {
+  switch (pref) {
+    case "study":
+      return ["study", "deep_work", "planning", "admin"];
+    case "creative":
+      return ["creative", "deep_work", "planning", "admin"];
+    case "deep_work":
+      return ["coding", "deep_work", "planning", "admin"];
+    case "reactive":
+      return ["admin", "planning", "coding", "study"];
+    default:
+      return ["deep_work", "coding", "study", "admin"];
+  }
+}
+
+export function buildSimulationProfileFromPersona(persona: Record<string, any>): SimulationProfile {
+  const traits = persona?.traits ?? {};
+  const init = persona?.initialState ?? {};
+  const lifestyle = persona?.lifestyle ?? {};
+  const existing = persona?.simulationProfile ?? {};
+
+  const discipline = clampBound(existing.discipline ?? traits.discipline, 0, 100, 55);
+  const sleepDisc = clampBound(existing.sleepConsistency ?? traits.sleepDiscipline, 0, 100, 55);
+  const procrastination = clampBound(traits.procrastination, 0, 100, 35);
+  const executionBias = clampBound(traits.executionBias, 0, 100, 55);
+  const routineAdh = clampBound(traits.routineAdherence, 0, 100, 55);
+  const gymPref = String(lifestyle.gymPreference ?? "Morning Gym");
+  const defaultExercise =
+    gymPref === "None" ? 15 : gymPref === "Weekend Only" ? 35 : Math.round(0.45 * discipline + 35);
+
+  const studyWorkPreference: StudyWorkPreference =
+    existing.studyWorkPreference ?? inferStudyWorkPreference(persona);
+
+  const workHoursStr = String(lifestyle.typicalWorkHours ?? "8–10h");
+  const defaultTasksPerDay = workHoursStr.includes("12")
+    ? 6
+    : workHoursStr.includes("10")
+      ? 5
+      : workHoursStr.includes("8")
+        ? 4
+        : 3;
+
+  const weekendStr = String(lifestyle.weekendPattern ?? "Light Work");
+  const defaultWeekendFactor =
+    weekendStr === "Full Rest"
+      ? 0.25
+      : weekendStr === "Light Work"
+        ? 0.5
+        : weekendStr === "Side Projects"
+          ? 0.7
+          : 0.85;
+
+  const existingGoals = existing.goalPreferences ?? {};
+  const existingCirc = existing.initialLifeCircumstances ?? {};
+
+  return {
+    ambition: clampBound(existing.ambition ?? traits.goalAmbition, 0, 100, 65),
+    discipline,
+    workloadTolerance: clampBound(
+      existing.workloadTolerance ?? Math.round((Number(traits.focusEndurance ?? 60) + Number(traits.energyStability ?? 60)) / 2),
+      0,
+      100,
+      60
+    ),
+    taskCompletionTendency: clampBound(
+      existing.taskCompletionTendency ?? Math.round(0.55 * executionBias + 0.45 * (100 - procrastination)),
+      5,
+      98,
+      65
+    ),
+    taskDeferralTendency: clampBound(
+      existing.taskDeferralTendency ?? Math.round(0.7 * procrastination + 0.3 * (100 - discipline)),
+      2,
+      95,
+      30
+    ),
+    sleepConsistency: sleepDisc,
+    wakeVariabilityMinutes: clampBound(
+      existing.wakeVariabilityMinutes ?? Math.round((100 - sleepDisc) * 0.9 + 10),
+      5,
+      180,
+      35
+    ),
+    sleepVariabilityMinutes: clampBound(
+      existing.sleepVariabilityMinutes ?? Math.round((100 - sleepDisc) * 1.1 + 12),
+      5,
+      180,
+      45
+    ),
+    stressSensitivity: clampBound(existing.stressSensitivity ?? traits.stressSensitivity, 0, 100, 50),
+    recoveryTendency: clampBound(existing.recoveryTendency ?? traits.recoverySpeed, 0, 100, 60),
+    exerciseTendency: clampBound(existing.exerciseTendency ?? defaultExercise, 0, 100, 50),
+    studyWorkPreference,
+    checkinCompliance: clampBound(
+      existing.checkinCompliance ?? Math.round(0.5 * routineAdh + 0.5 * clampBound(traits.reflectionHabit, 0, 100, 55)),
+      15,
+      100,
+      78
+    ),
+    energyFeedbackCompliance: clampBound(
+      existing.energyFeedbackCompliance ?? Math.round(0.6 * routineAdh + 0.4 * discipline),
+      10,
+      100,
+      70
+    ),
+    goalPreferences: {
+      finiteGoalCount: clampBound(existingGoals.finiteGoalCount, 0, 6, 2),
+      habitGoalCount: clampBound(existingGoals.habitGoalCount, 0, 6, 2),
+      preferredCategories:
+        Array.isArray(existingGoals.preferredCategories) && existingGoals.preferredCategories.length > 0
+          ? existingGoals.preferredCategories.map(String)
+          : inferPreferredCategories(studyWorkPreference),
+    },
+    initialLifeCircumstances: {
+      baselineSleepHours: Number(
+        clampBound(
+          existingCirc.baselineSleepHours ?? (7.6 - clampBound(init.sleepDebt, 0, 100, 20) * 0.015),
+          4.5,
+          9.5,
+          7.3
+        ).toFixed(2)
+      ),
+      targetWakeLocal: existingCirc.targetWakeLocal || extractWindowStartHHMM(lifestyle.wakeWindow, "07:00"),
+      targetSleepLocal: existingCirc.targetSleepLocal || extractWindowStartHHMM(lifestyle.sleepWindow, "23:00"),
+      configuredCheckinCount: clampBound(existingCirc.configuredCheckinCount, 1, 8, 4),
+      baselineWorkloadTasksPerDay: clampBound(existingCirc.baselineWorkloadTasksPerDay ?? defaultTasksPerDay, 1, 10, 4),
+      initialStress01: clampBound(existingCirc.initialStress01 ?? clampBound(init.stress, 0, 100, 35) / 100, 0, 1, 0.35),
+      initialSleepDebtHours: clampBound(
+        existingCirc.initialSleepDebtHours ?? clampBound(init.sleepDebt, 0, 100, 20) * 0.04,
+        0,
+        12,
+        0.8
+      ),
+      weekendIntensityFactor: clampBound(existingCirc.weekendIntensityFactor ?? defaultWeekendFactor, 0.1, 1.2, 0.5),
+    },
+  };
 }
 
 // ─── Default Builders ────────────────────────────────────────────────────────

@@ -550,11 +550,22 @@ export class LifeStateEngine {
       baseConfidence - telemetryQualityPenalty - missingTelemetryPenalty - sparsityPenalty
     ).toFixed(2));
 
+    const hasCapacityEvidence = capacity !== null && capacity !== undefined && capacity.rawCapacity !== null;
+    const hasSleepEvidence =
+      sleepRecovery !== null &&
+      sleepRecovery !== undefined &&
+      sleepRecovery.recoveryScore?.value !== null &&
+      sleepRecovery.recoveryScore?.value !== undefined;
+    const hasDemandEvidence =
+      demand !== null &&
+      demand !== undefined &&
+      ((demand.immediateEffortPts ?? 0) > 0 || (demand.uniquePendingTaskCount ?? 0) > 0);
+
     const hasZeroEvidence =
       availableFeatureCount === 0 &&
-      !capacity &&
-      !sleepRecovery &&
-      !demand &&
+      !hasCapacityEvidence &&
+      !hasSleepEvidence &&
+      !hasDemandEvidence &&
       profile?.taskCompletionRate === undefined;
 
     const isInsufficientData =

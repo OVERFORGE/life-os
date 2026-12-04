@@ -1,20 +1,24 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AlertCircle, Check, Clock, Pause, Play, Sparkles } from "lucide-react";
 import { useInteractionSurface } from "@/hooks/useInteractionSurface";
 
 export function AmbientActiveExecutionBanner() {
   const {
     projection,
     syncStatus,
+    errorMessage,
     startExecution,
     completeTask,
     deferExecution,
     pauseExecution,
+    resumeExecution,
   } = useInteractionSurface();
 
   const active = projection?.activeExecution;
-  const isExecuting = Boolean(active && projection?.interactionMode !== "SILENT");
+  const isExecuting = Boolean(active && active.status === "ACTIVE" && projection?.interactionMode !== "SILENT");
+  const isBusy = syncStatus === "SYNCING";
 
   // Local live tick to keep chronometer smooth every second only when execution is active
   const [, setTick] = useState(0);
@@ -33,93 +37,144 @@ export function AmbientActiveExecutionBanner() {
 
   // Calculate live elapsed seconds
   const startedAt = active.startedAtMs || Date.now();
-  const liveElapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const liveElapsedSeconds =
+    active.status === "PAUSED"
+      ? Math.max(0, active.elapsedSeconds || 0)
+      : Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
   const elapsedMins = Math.floor(liveElapsedSeconds / 60);
   const elapsedSecs = liveElapsedSeconds % 60;
   const timeFormatted = `${elapsedMins}:${elapsedSecs < 10 ? "0" : ""}${elapsedSecs}`;
 
   return (
-    <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-bottom-3 duration-300 pointer-events-auto">
-      <div className="flex items-center gap-4 px-4 py-2.5 rounded-full bg-[#161618] border border-[#2A2B2F] shadow-2xl backdrop-blur-md">
-        
-        {/* Status Indicator Dot */}
-        <div className="relative flex items-center justify-center">
-          <div className="w-2.5 h-2.5 rounded-full bg-[#E8414A] animate-pulse" />
-          <div className="absolute w-4 h-4 rounded-full bg-[#E8414A]/20 animate-ping" />
-        </div>
-
-        {/* Content Section */}
-        {active.status === "PROPOSAL_PENDING" ? (
-          <div className="flex items-center gap-3">
-            <div className="flex flex-col">
-              <span className="text-xs font-semibold text-[#F6F3F1] tracking-wide">
-                Ready to start?
-              </span>
-              <span className="text-[11px] text-[#A0A0A5] truncate max-w-[200px]">
-                {active.title} ({active.plannedDurationMinutes}m)
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 ml-2">
-              <button
-                onClick={() => startExecution(entityId, active.plannedDurationMinutes)}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-[#E8414A] hover:bg-[#D62C35] text-white transition-colors"
-              >
-                Start
-              </button>
-              <button
-                onClick={() => deferExecution(entityId, 15)}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-[#2A2B2F] hover:bg-[#34353A] text-[#ECE7E3] transition-colors"
-              >
-                Later
-              </button>
-            </div>
+    <div className="fixed bottom-5 right-5 z-50 animate-in fade-in slide-in-from-right-4 duration-300 pointer-events-auto">
+      <div className="flex flex-col gap-1.5 px-4 py-3 rounded-2xl bg-[#17171A]/95 border border-[#2A2B33] shadow-2xl backdrop-blur-xl max-w-sm">
+        <div className="flex items-center gap-3">
+          {/* Status Indicator */}
+          <div className="w-7 h-7 rounded-xl bg-[#1E1F24] border border-[#23242A] flex items-center justify-center shrink-0">
+            {active.status === "PROPOSAL_PENDING" ? (
+              <Sparkles size={14} className="text-[#ffb86c]" />
+            ) : active.status === "PAUSED" ? (
+              <Pause size={14} className="text-[#7AA2B8]" />
+            ) : (
+              <Clock size={14} className="text-[#6B8E7B] animate-pulse" />
+            )}
           </div>
-        ) : (
-          <div className="flex items-center gap-4">
-            <div className="flex flex-col">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-[#F6F3F1] truncate max-w-[220px]">
-                  {active.title}
+
+          {active.status === "PROPOSAL_PENDING" ? (
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="flex flex-col min-w-0">
+                <span className="text-xs font-semibold text-[#F7F5F0] tracking-wide">
+                  Ready to start?
                 </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#2A2B2F] text-[#ECE7E3]">
-                  {timeFormatted}
+                <span className="text-[11px] text-[#85827A] truncate max-w-[180px]">
+                  {active.title} ({active.plannedDurationMinutes}m)
                 </span>
               </div>
-              <span className="text-[11px] text-[#A0A0A5]">
-                Just tell me when you&apos;re done.
-              </span>
-            </div>
 
-            {/* Action Buttons */}
-            <div className="flex items-center gap-1.5 ml-1">
-              <button
-                onClick={() => completeTask(entityId)}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-[#E8414A] hover:bg-[#D62C35] text-white transition-colors shadow-sm"
-              >
-                Done
-              </button>
-              <button
-                onClick={() => pauseExecution(entityId)}
-                className="px-2.5 py-1 rounded-full text-xs font-medium bg-[#2A2B2F] hover:bg-[#34353A] text-[#ECE7E3] transition-colors"
-              >
-                Pause
-              </button>
-              <button
-                onClick={() => deferExecution(entityId, 15)}
-                className="px-2.5 py-1 rounded-full text-xs font-medium bg-[#2A2B2F] hover:bg-[#34353A] text-[#ECE7E3] transition-colors"
-              >
-                +15m
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => startExecution(entityId, active.plannedDurationMinutes)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#D98B2B] hover:bg-[#EAA13F] disabled:opacity-50 text-[#111113] transition-colors cursor-pointer"
+                >
+                  <Play size={11} className="fill-current" />
+                  <span>Start</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => deferExecution(entityId, 15, "defer")}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#1E1F24] hover:bg-[#272830] border border-[#23242A] disabled:opacity-50 text-[#C5C2BA] transition-colors cursor-pointer"
+                >
+                  Later
+                </button>
+              </div>
             </div>
+          ) : active.status === "PAUSED" ? (
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="flex flex-col min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[#F7F5F0] truncate max-w-[160px]">
+                    {active.title}
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#1E1F24] border border-[#23242A] text-[#7AA2B8]">
+                    Paused · {timeFormatted}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => resumeExecution(entityId)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#D98B2B] hover:bg-[#EAA13F] disabled:opacity-50 text-[#111113] transition-colors cursor-pointer"
+                >
+                  <Play size={11} className="fill-current" />
+                  <span>Resume</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => completeTask(entityId)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#6B8E7B] hover:bg-[#7ba18d] disabled:opacity-50 text-[#111113] transition-colors cursor-pointer"
+                >
+                  <Check size={11} />
+                  <span>Done</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="flex flex-col min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[#F7F5F0] truncate max-w-[160px]">
+                    {active.title}
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#1E1F24] border border-[#23242A] text-[#ffb86c]">
+                    {timeFormatted}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => completeTask(entityId)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#D98B2B] hover:bg-[#EAA13F] disabled:opacity-50 text-[#111113] transition-colors cursor-pointer"
+                >
+                  <Check size={11} />
+                  <span>Done</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => pauseExecution(entityId)}
+                  className="px-2 py-1.5 rounded-lg text-xs font-medium bg-[#1E1F24] hover:bg-[#272830] border border-[#23242A] disabled:opacity-50 text-[#C5C2BA] transition-colors cursor-pointer"
+                  title="Pause"
+                >
+                  <Pause size={12} />
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => deferExecution(entityId, 15, "extend")}
+                  className="px-2 py-1.5 rounded-lg text-[11px] font-mono bg-[#1E1F24] hover:bg-[#272830] border border-[#23242A] disabled:opacity-50 text-[#C5C2BA] transition-colors cursor-pointer"
+                >
+                  +15m
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {errorMessage && (
+          <div className="flex items-center gap-1.5 text-[11px] text-[#E85656] px-1">
+            <AlertCircle size={12} className="shrink-0" />
+            <span className="truncate">{errorMessage}</span>
           </div>
-        )}
-
-        {/* Syncing / Reconciling Status Indicator */}
-        {syncStatus === "SYNCING" && (
-          <span className="text-[10px] font-mono text-[#E8414A] animate-pulse">
-            Syncing…
-          </span>
         )}
       </div>
     </div>

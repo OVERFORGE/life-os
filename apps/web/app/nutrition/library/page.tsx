@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useLayoutEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -14,8 +14,9 @@ import {
   X,
   Check,
   Utensils,
-  Sparkles,
 } from "lucide-react";
+import { CACHE_TTLS, getCacheEntry, setCacheEntry } from "@/lib/clientCache";
+import { submitWithOfflineFallback } from "@/lib/offlineSyncQueue";
 
 function timeAgo(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime();
@@ -76,20 +77,65 @@ export default function FoodLibraryPage() {
   const [editMeals, setEditMeals] = useState<any[]>([]);
   const [isSavingTemplate, setIsSavingTemplate] = useState(false);
 
-  const loadLibrary = useCallback(async () => {
-    setLoading(true);
+  const [showAddFoodModal, setShowAddFoodModal] = useState(false);
+  const [manualFood, setManualFood] = useState({
+    name: "",
+    baseWeight: "100",
+    calories: "",
+    protein: "",
+    carbs: "",
+    fats: "",
+  });
+  const [savingFood, setSavingFood] = useState(false);
+
+  const useIsomorphicLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    const cFoods = getCacheEntry<any[]>("nutrition:library");
+    if (cFoods?.data) {
+      setFoods(cFoods.data);
+      setLoading(false);
+    }
+    const cTpls = getCacheEntry<any[]>("nutrition:templates");
+    if (cTpls?.data) {
+      setTemplates(cTpls.data);
+    }
+  }, []);
+
+  const loadLibrary = useCallback(async (force = false) => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setLoading(false);
+      return;
+    }
+    const needFoods = force || !getCacheEntry("nutrition:library")?.isFresh;
+    const needTpls = force || !getCacheEntry("nutrition:templates")?.isFresh;
+    if (!needFoods && !needTpls) {
+      setLoading(false);
+      return;
+    }
     try {
       const [foodsRes, templatesRes] = await Promise.all([
-        fetch("/api/nutrition/library"),
-        fetch("/api/nutrition/templates"),
+        needFoods ? fetch("/api/nutrition/library") : Promise.resolve(null),
+        needTpls ? fetch("/api/nutrition/templates") : Promise.resolve(null),
       ]);
-      if (foodsRes.ok) {
+      if (foodsRes && foodsRes.ok) {
         const d = await foodsRes.json();
-        setFoods(d.foods || []);
+        const nextFoods = d.foods || [];
+        setFoods(nextFoods);
+        setCacheEntry("nutrition:library", nextFoods, {
+          ...CACHE_TTLS.nutrition,
+          tags: ["nutrition", "vitals"],
+        });
       }
-      if (templatesRes.ok) {
+      if (templatesRes && templatesRes.ok) {
         const d = await templatesRes.json();
-        setTemplates(d.templates || []);
+        const nextTpls = d.templates || [];
+        setTemplates(nextTpls);
+        setCacheEntry("nutrition:templates", nextTpls, {
+          ...CACHE_TTLS.nutrition,
+          tags: ["nutrition", "vitals"],
+        });
       }
     } catch (e) {
       console.error(e);
@@ -99,7 +145,7 @@ export default function FoodLibraryPage() {
   }, []);
 
   useEffect(() => {
-    loadLibrary();
+    void loadLibrary(false);
   }, [loadLibrary]);
 
   const openEditTemplate = (t: any) => {
@@ -128,14 +174,24 @@ export default function FoodLibraryPage() {
         foodItemId: typeof m.foodItemId === "object" ? m.foodItemId._id || m.foodItemId : m.foodItemId,
         customAmount: m.customAmount || 100,
       }));
-      const res = await fetch(`/api/nutrition/templates/${editTemplate._id}`, {
+      const res = await submitWithOfflineFallback({
+        domain: "nutrition",
+        endpoint: `/api/nutrition/templates/${editTemplate._id}`,
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: editName.trim(), meals: sanitizedMeals }),
+        body: { name: editName.trim(), meals: sanitizedMeals },
+        invalidateTags: ["nutrition", "vitals"],
       });
-      if (!res.ok) throw new Error("Failed to update template");
+      if (!res.ok) throw new Error(res.error || "Failed to update template");
+      const nextTpls = templates.map((t) =>
+        t._id === editTemplate._id ? { ...t, name: editName.trim(), meals: editMeals } : t
+      );
+      setTemplates(nextTpls);
+      setCacheEntry("nutrition:templates", nextTpls, {
+        ...CACHE_TTLS.nutrition,
+        tags: ["nutrition", "vitals"],
+      });
       closeEditTemplate();
-      loadLibrary();
+      if (!res.queuedOffline) void loadLibrary(true);
     } catch (e: any) {
       console.error(e);
     } finally {
@@ -143,33 +199,89 @@ export default function FoodLibraryPage() {
     }
   };
 
-  const deleteFood = async (id: string, name: string) => {
+  const handleCreateManualFood = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualFood.name.trim() || savingFood) return;
+    setSavingFood(true);
+    try {
+      const payload = {
+        name: manualFood.name.trim(),
+        baseWeight: Math.max(1, Number(manualFood.baseWeight) || 100),
+        macros: {
+          calories: Number(manualFood.calories) || 0,
+          protein: Number(manualFood.protein) || 0,
+          carbs: Number(manualFood.carbs) || 0,
+          fats: Number(manualFood.fats) || 0,
+        },
+      };
+      const res = await submitWithOfflineFallback({
+        domain: "nutrition",
+        endpoint: "/api/nutrition/library",
+        method: "POST",
+        body: payload,
+        invalidateTags: ["nutrition", "vitals"],
+      });
+      if (res.ok) {
+        const created = res.data?.food || {
+          _id: `offline_food_${Date.now()}`,
+          ...payload,
+        };
+        const nextFoods = [created, ...foods];
+        setFoods(nextFoods);
+        setCacheEntry("nutrition:library", nextFoods, {
+          ...CACHE_TTLS.nutrition,
+          tags: ["nutrition", "vitals"],
+        });
+        setManualFood({
+          name: "",
+          baseWeight: "100",
+          calories: "",
+          protein: "",
+          carbs: "",
+          fats: "",
+        });
+        setShowAddFoodModal(false);
+      }
+    } finally {
+      setSavingFood(false);
+    }
+  };
+
+  const deleteFood = async (id: string, _name: string) => {
     setDeletingId(id);
     try {
-      const res = await fetch(`/api/nutrition/library/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        setFoods((prev) => prev.filter((f) => f._id !== id));
-      } else {
-        console.error("Failed to delete food");
-      }
-    } catch (e) {
-      console.error(e);
+      const next = foods.filter((f) => f._id !== id);
+      setFoods(next);
+      setCacheEntry("nutrition:library", next, {
+        ...CACHE_TTLS.nutrition,
+        tags: ["nutrition", "vitals"],
+      });
+      await submitWithOfflineFallback({
+        domain: "nutrition",
+        endpoint: `/api/nutrition/library/${id}`,
+        method: "DELETE",
+        invalidateTags: ["nutrition", "vitals"],
+      });
     } finally {
       setDeletingId(null);
     }
   };
 
-  const deleteTemplate = async (id: string, name: string) => {
+  const deleteTemplate = async (id: string, _name: string) => {
     setDeletingId(id);
     try {
-      const res = await fetch(`/api/nutrition/templates/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        setTemplates((prev) => prev.filter((t) => t._id !== id));
-      } else {
-        console.error("Failed to delete template");
-      }
-    } catch (e) {
-      console.error(e);
+      const next = templates.filter((t) => t._id !== id);
+      setTemplates(next);
+      setCacheEntry("nutrition:templates", next, {
+        ...CACHE_TTLS.nutrition,
+        tags: ["nutrition", "vitals"],
+      });
+      await submitWithOfflineFallback({
+        domain: "nutrition",
+        endpoint: `/api/nutrition/templates/${id}`,
+        method: "DELETE",
+        invalidateTags: ["nutrition", "vitals"],
+      });
     } finally {
       setDeletingId(null);
     }
@@ -181,29 +293,37 @@ export default function FoodLibraryPage() {
       <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#23242A]">
         <div className="flex items-center gap-4">
           <button
-            onClick={() => router.push("/vitals")}
-            className="w-9 h-9 rounded-full bg-[#17171A] border border-[#23242A] flex items-center justify-center text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors"
+            onClick={() => router.push("/vitals?view=nutrition")}
+            className="w-9 h-9 rounded-full bg-[#17171A] border border-[#23242A] flex items-center justify-center text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors cursor-pointer"
           >
             <ArrowLeft size={16} />
           </button>
           <div>
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-[#D98B2B]" />
-              <h1 className="text-2xl font-bold tracking-tight text-[#F7F5F0]">Food Library</h1>
+              <h1 className="text-xl font-bold tracking-tight text-[#F7F5F0]">Food Library</h1>
             </div>
-            <p className="text-[10px] font-mono font-bold text-[#85827A] uppercase tracking-widest mt-1">
-              Verified Food Database &amp; Daily Templates
-            </p>
           </div>
         </div>
 
-        <button
-          onClick={() => router.push("/nutrition/scan")}
-          className="flex items-center gap-2 px-4 py-2 bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] rounded-full text-xs font-bold transition-all shadow-md cursor-pointer"
-        >
-          <Plus size={14} className="stroke-[2.5]" />
-          <span>Add Food</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAddFoodModal(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-[#17171A] hover:bg-[#23242A] border border-[#23242A] text-[#F7F5F0] rounded-full text-xs font-semibold transition-all cursor-pointer"
+          >
+            <Plus size={14} />
+            <span>Add Manually</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => router.push("/nutrition/scan")}
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] rounded-full text-xs font-bold transition-all shadow-md cursor-pointer"
+          >
+            <Camera size={14} />
+            <span>Scan Food</span>
+          </button>
+        </div>
       </div>
 
       {/* Tab Toggle */}
@@ -243,9 +363,9 @@ export default function FoodLibraryPage() {
             foods.length === 0 ? (
               <div className="flex flex-col items-center justify-center p-12 bg-[#17171A] rounded-2xl border border-[#23242A] mt-4">
                 <Leaf className="text-[#85827A] mb-4" size={40} />
-                <div className="text-lg font-bold text-[#F7F5F0] mb-2">No verified foods yet.</div>
+                <div className="text-lg font-bold text-[#F7F5F0] mb-2">No foods saved yet.</div>
                 <div className="text-xs text-[#85827A] text-center mb-6 max-w-sm">
-                  Scan items with the AI camera to build your personalized metabolic library.
+                  Add foods manually or scan a meal to build your food library.
                 </div>
                 <button
                   onClick={() => router.push("/nutrition/scan")}
@@ -397,6 +517,98 @@ export default function FoodLibraryPage() {
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ===== ADD FOOD MANUALLY MODAL ===== */}
+      {showAddFoodModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <form
+            onSubmit={handleCreateManualFood}
+            className="w-full max-w-md bg-[#17171A] border border-[#23242A] rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#23242A]">
+              <h2 className="text-base font-bold text-[#F7F5F0]">Add Food</h2>
+              <button
+                type="button"
+                onClick={() => setShowAddFoodModal(false)}
+                className="p-1.5 rounded-lg bg-[#111113] border border-[#23242A] text-[#85827A] hover:text-[#F7F5F0] cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div>
+              <label className="text-xs text-[#85827A] block mb-1">Food Name</label>
+              <input
+                required
+                placeholder="e.g. Chicken Breast"
+                value={manualFood.name}
+                onChange={(e) => setManualFood({ ...manualFood, name: e.target.value })}
+                className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3.5 py-2.5 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-[#85827A] block mb-1">Base Weight (g)</label>
+                <input
+                  type="number"
+                  value={manualFood.baseWeight}
+                  onChange={(e) => setManualFood({ ...manualFood, baseWeight: e.target.value })}
+                  className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-[#85827A] block mb-1">Calories (kcal)</label>
+                <input
+                  type="number"
+                  required
+                  value={manualFood.calories}
+                  onChange={(e) => setManualFood({ ...manualFood, calories: e.target.value })}
+                  className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-[#85827A] block mb-1">Protein (g)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={manualFood.protein}
+                  onChange={(e) => setManualFood({ ...manualFood, protein: e.target.value })}
+                  className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-[#85827A] block mb-1">Carbs (g)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={manualFood.carbs}
+                  onChange={(e) => setManualFood({ ...manualFood, carbs: e.target.value })}
+                  className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none font-mono"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="text-xs text-[#85827A] block mb-1">Fats (g)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={manualFood.fats}
+                  onChange={(e) => setManualFood({ ...manualFood, fats: e.target.value })}
+                  className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none font-mono"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingFood}
+              className="w-full py-2.5 rounded-xl bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+            >
+              {savingFood ? "Saving..." : "Save Food"}
+            </button>
+          </form>
         </div>
       )}
 

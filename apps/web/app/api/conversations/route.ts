@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
   const conversations = await Conversation.find({ userId, archived })
     .sort({ lastMessageAt: -1 })
     .select(
-      "conversationId title archived pinned messageCount lastMessageAt createdAt updatedAt"
+      "conversationId title archived pinned incognito messageCount lastMessageAt createdAt updatedAt"
     )
     .lean();
 
@@ -43,10 +43,11 @@ export async function POST(req: NextRequest) {
   const userId = (session!.user as any).id;
   const body = await req.json().catch(() => ({}));
   const title: string = body.title?.trim() || "New Conversation";
+  const incognito = Boolean(body.incognito);
 
   await connectDB();
 
-  const conversation = await Conversation.create({ userId, title });
+  const conversation = await Conversation.create({ userId, title, incognito });
 
   // Initialise empty STM for the new conversation
   await ConversationShortTermMemory.create({
@@ -62,6 +63,7 @@ export async function POST(req: NextRequest) {
     {
       conversationId: conversation.conversationId,
       title: conversation.title,
+      incognito: Boolean(conversation.incognito),
       createdAt: conversation.createdAt,
     },
     { status: 201 }

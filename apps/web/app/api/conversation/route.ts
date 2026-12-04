@@ -41,11 +41,20 @@ export async function POST(req: Request) {
         if (user && (user as any).name) {
           userName = (user as any).name;
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const body = await req.json();
-    const { message, model, mode = "general", streamFormat, surfaceContext, requestId: bodyRequestId } = body;
+    const {
+      message,
+      conversationId,
+      model,
+      mode = "general",
+      streamFormat,
+      surfaceContext,
+      incognito,
+      requestId: bodyRequestId,
+    } = body;
     const requestId =
       (typeof bodyRequestId === "string" && bodyRequestId.trim()) ||
       req.headers.get("x-request-id") ||
@@ -72,18 +81,20 @@ export async function POST(req: Request) {
             await User.updateOne({ _id: userId }, { $set: { "settings.timezone": userTimezone } });
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // Stream execution response directly from LifeOSApplication.conversation
     return await LifeOSApplication.conversation.executeUserRequest({
       userId,
       userName,
+      conversationId: typeof conversationId === "string" && conversationId.trim() ? conversationId.trim() : undefined,
       requestId,
       message,
       model,
       mode,
       surfaceContext,
+      incognito: typeof incognito === "boolean" ? incognito : undefined,
       timezone: userTimezone || "UTC",
       referenceTimeMs: Date.now(),
       abortSignal: req.signal,

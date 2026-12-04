@@ -54,7 +54,10 @@ export type DomainActionType =
   | "lifeos.daily_logs.query_range"
   | "lifeos.telemetry.query_state_history"
   // Internal LifeOS Memory Read Capability (Stage 4)
+  // Internal LifeOS Memory Read/Write Capabilities (Stage 4 / WS3)
   | "lifeos.memory.search"
+  | "lifeos.memory.save_explicit"
+  | "lifeos.memory.correct"
   // Sovereign External Capability Action
   | "external_capability_action";
 
@@ -507,6 +510,26 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     duplicatePolicy: "ALLOW_ALWAYS",
     idempotencyScope: "TRANSACTION_KEY",
     verbalization: { entityNoun: "personal memories", actionVerbPast: "searched" },
+  },
+  "lifeos.memory.save_explicit": {
+    actionType: "lifeos.memory.save_explicit",
+    domain: "context",
+    operationKind: "CREATE",
+    requiresTargetEntity: false,
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "personal memory", actionVerbPast: "saved" },
+  },
+  "lifeos.memory.correct": {
+    actionType: "lifeos.memory.correct",
+    domain: "context",
+    operationKind: "UPDATE",
+    requiresTargetEntity: false,
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "personal memory", actionVerbPast: "corrected" },
   },
 };
 

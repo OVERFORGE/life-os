@@ -16,6 +16,12 @@ export type CanonicalEventType =
   | "domain.task.updated"
   | "domain.task.deleted"
   | "domain.task.deferred"
+  | "domain.task.energy_feedback"
+
+  // Daily Session Lifecycle (3)
+  | "domain.daily_session.woke"
+  | "domain.daily_session.slept"
+  | "domain.daily_session.auto_closed"
 
   // Goal Trajectory (5)
   | "domain.goal.created"

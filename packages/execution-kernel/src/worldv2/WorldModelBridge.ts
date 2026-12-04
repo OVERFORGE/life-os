@@ -380,6 +380,7 @@ export class WorldModelBridge {
           includeArchived: false,
           includeStale: false,
           includeSuperseded: false,
+          excludePrivateCloudEgress: true,
           minConfidence: 0.7,
           referenceTime: now,
           limit: 16,
@@ -474,12 +475,23 @@ export class WorldModelBridge {
     }
 
     // 5. Feed Analytical Engines (WP2: WorldModelV2)
+    const telemetryVal = telemetryResult.status === "fulfilled" ? telemetryResult.value : null;
+    const historicalMemoriesFromRepo =
+      memoryResult.status === "fulfilled" && Array.isArray(memoryResult.value)
+        ? memoryResult.value.map((r: any) => r.memory).filter(Boolean)
+        : undefined;
     const input: ComputeWorldModelInput = {
       userId,
       generationTimestamp: now,
       quality: telemetryQuality,
       observations,
+      dailyLogs: telemetryVal?.raw14DayLogs ?? [],
+      tasks: telemetryVal?.activeTasks ?? [],
+      goals: telemetryVal?.activeGoals ?? [],
+      personalBaseline: telemetryVal?.personalBaseline ?? null,
+      sleepRecovery: telemetryVal?.sleepRecovery ?? null,
       graphSnapshot,
+      ...(historicalMemoriesFromRepo ? { historicalMemories: historicalMemoriesFromRepo } : {}),
       ...inputOverrides,
     };
 
@@ -514,11 +526,17 @@ export class WorldModelBridge {
       isDegraded = true;
       missingFields.push("observations", "sleepTelemetry", "cognitiveTelemetry");
     } else {
-      const cognitiveEstimate = CognitiveStateEngine.getInstance().evaluate({
-        userId,
-        observations,
-        currentTime: now,
-      });
+      const cognitiveEstimate =
+        kernelSnapshot.subsystems.cognitiveState ??
+        CognitiveStateEngine.getInstance().evaluate({
+          userId,
+          observations,
+          currentTime: now,
+          capacity: kernelSnapshot.subsystems.capacity ?? null,
+          demand: kernelSnapshot.subsystems.demand ?? null,
+          globalPressure: kernelSnapshot.subsystems.globalGoalPressure ?? null,
+          sleepRecovery: kernelSnapshot.subsystems.sleepRecovery ?? null,
+        });
 
       let stateLabel: "DEEP_FOCUS" | "NORMAL" | "DEPLETED" | "OVERLOADED" | "FRAGMENTED" | "UNKNOWN" = "NORMAL";
       if (cognitiveEstimate.cognitiveLoad.estimate > 0.70 || cognitiveEstimate.stress.estimate > 0.75) {
@@ -551,11 +569,12 @@ export class WorldModelBridge {
         evidenceEvaluationStatus: "EVALUATED",
       };
 
-      // Real physical telemetry
-      const sleepObs = observations.find((o: any) => o.type === "SleepDurationHours");
-      const recoveryObs = observations.find((o: any) => o.type === "SleepRecoveryScore");
-      const sleepMins = sleepObs ? Math.round(Number(sleepObs.rawValue) * 60) : null;
-      const sleepQuality = recoveryObs ? Number(recoveryObs.normalizedValue) : null;
+      // Real physical telemetry from canonical SleepRecoverySnapshot (fallback to newest obs)
+      const canonicalSleep = kernelSnapshot.subsystems.sleepRecovery;
+      const latestSleepObs = [...observations].reverse().find((o: any) => o.type === "SleepDurationHours");
+      const sleepHoursVal = canonicalSleep?.durationHours?.value ?? (latestSleepObs ? Number(latestSleepObs.rawValue) : null);
+      const sleepMins = typeof sleepHoursVal === "number" ? Math.round(sleepHoursVal * 60) : null;
+      const sleepQuality = canonicalSleep?.recoveryScore?.value ?? null;
 
       let recoveryStatus: "OPTIMAL" | "ADEQUATE" | "IMPAIRED" | "UNKNOWN" = "UNKNOWN";
       if (sleepQuality !== null) {

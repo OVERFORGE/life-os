@@ -115,6 +115,7 @@ export type OutboxPostCommitHook = (events: IOutboxEventDoc[]) => Promise<void> 
 export interface OutboxStorageServiceDependencies {
   outboxModel?: any;
   receiptModel?: any;
+  userGraphRevisionModel?: any;
   postCommitHook?: OutboxPostCommitHook;
 }
 
@@ -122,11 +123,13 @@ export class OutboxStorageService {
   private static instance: OutboxStorageService;
   private outboxModel: any;
   private receiptModel: any;
+  private userGraphRevisionModel?: any;
   private postCommitHook?: OutboxPostCommitHook;
 
   constructor(dependencies?: OutboxStorageServiceDependencies) {
     this.outboxModel = dependencies?.outboxModel || OutboxEventModel;
     this.receiptModel = dependencies?.receiptModel || MutationReceiptModel;
+    this.userGraphRevisionModel = dependencies?.userGraphRevisionModel;
     this.postCommitHook = dependencies?.postCommitHook;
   }
 
@@ -140,6 +143,9 @@ export class OutboxStorageService {
   public setDependencies(dependencies: OutboxStorageServiceDependencies): void {
     if (dependencies.outboxModel) this.outboxModel = dependencies.outboxModel;
     if (dependencies.receiptModel) this.receiptModel = dependencies.receiptModel;
+    if (dependencies.userGraphRevisionModel) {
+      this.userGraphRevisionModel = dependencies.userGraphRevisionModel;
+    }
     if (dependencies.postCommitHook !== undefined) this.postCommitHook = dependencies.postCommitHook;
   }
 
@@ -152,7 +158,8 @@ export class OutboxStorageService {
    */
   public async supportsTransactions(): Promise<boolean> {
     try {
-      const client = mongoose.connection.getClient() as any;
+      const conn = this.outboxModel?.db || mongoose.connection;
+      const client = conn.getClient() as any;
       if (!client) return false;
       const topology = client.topology;
       if (!topology) return false;
@@ -185,7 +192,8 @@ export class OutboxStorageService {
       }
     }
 
-    const session = await mongoose.startSession();
+    const conn = this.outboxModel?.db || mongoose.connection;
+    const session = await conn.startSession();
     let resultEvents: IOutboxEventDoc[] = [];
     let updatedDoc: any = null;
     let receiptDoc: IMutationReceiptDoc | null = null;
@@ -278,10 +286,17 @@ export class OutboxStorageService {
         const isGraphMutation = params.eventDrafts.some(
           (d) => ["task", "goal"].includes(String(d.aggregateType).toLowerCase())
         );
-        if (isGraphMutation && mongoose.connection?.readyState === 1) {
+        const revReady =
+          (this.userGraphRevisionModel?.db?.readyState ??
+            this.outboxModel?.db?.readyState ??
+            mongoose.connection?.readyState) === 1;
+        if (isGraphMutation && revReady) {
           try {
-            const { UserGraphRevisionModel } = await import("../../../../../apps/web/server/db/models/UserGraphRevisionModel");
-            await UserGraphRevisionModel.updateOne(
+            const revModel =
+              this.userGraphRevisionModel ||
+              (await import("../../../../../apps/web/server/db/models/UserGraphRevisionModel"))
+                .UserGraphRevisionModel;
+            await revModel.updateOne(
               { userId: params.userId },
               { $inc: { graphRevision: 1 }, $set: { lastUpdatedAt: new Date() } },
               { upsert: true, session }
@@ -530,10 +545,17 @@ export class OutboxStorageService {
     const isGraphMutation = params.eventDrafts.some(
       (d) => ["task", "goal"].includes(String(d.aggregateType).toLowerCase())
     );
-    if (isGraphMutation && mongoose.connection?.readyState === 1) {
+    const revReady =
+      (this.userGraphRevisionModel?.db?.readyState ??
+        this.outboxModel?.db?.readyState ??
+        mongoose.connection?.readyState) === 1;
+    if (isGraphMutation && revReady) {
       try {
-        const { UserGraphRevisionModel } = await import("../../../../../apps/web/server/db/models/UserGraphRevisionModel");
-        await UserGraphRevisionModel.updateOne(
+        const revModel =
+          this.userGraphRevisionModel ||
+          (await import("../../../../../apps/web/server/db/models/UserGraphRevisionModel"))
+            .UserGraphRevisionModel;
+        await revModel.updateOne(
           { userId: params.userId },
           { $inc: { graphRevision: 1 }, $set: { lastUpdatedAt: new Date() } },
           { upsert: true }

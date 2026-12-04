@@ -17,7 +17,7 @@ const STATE_DISPLAY_LABELS: Record<string, string> = {
 type KernelSystemInsight = {
   phase: string;
   confidence: number;
-  capacity?: { raw?: number; effectiveBudget?: number } | null;
+  capacity?: { rawCapacity?: number; raw?: number; effectiveBudget?: number } | null;
   demand?: { loadRatio?: number } | null;
   insights?: Array<{ title?: string; message?: string; severity?: string }>;
 };
@@ -75,7 +75,7 @@ export function SystemInsightCard() {
               <div className="bg-[#1F2023] rounded-xl p-3 border border-[#2A2B2F]">
                 <div className="text-gray-500 uppercase tracking-wider mb-1">Capacity</div>
                 <div className="text-base font-semibold text-gray-100">
-                  {Math.round((insight.capacity.raw ?? 0) * 100)}%
+                  {Math.round(((insight.capacity.rawCapacity ?? insight.capacity.raw ?? 0)) * 100)}%
                 </div>
               </div>
               <div className="bg-[#1F2023] rounded-xl p-3 border border-[#2A2B2F]">

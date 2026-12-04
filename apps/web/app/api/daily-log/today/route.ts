@@ -1,5 +1,6 @@
 import { connectDB } from "@/server/db/connect";
 import { DailyLog } from "@/server/db/models/DailyLog";
+import { User } from "@/server/db/models/User";
 import { getTodayDateString } from "@/utils/date";
 
 import { getAuthSession } from "@/lib/auth";
@@ -23,7 +24,9 @@ export async function GET() {
 
   await connectDB();
 
-  const today = getTodayDateString();
+  const userDoc: any = await User.findById(userId).select("settings.timezone timezone").lean();
+  const tz = userDoc?.settings?.timezone || userDoc?.timezone;
+  const today = getTodayDateString(tz);
 
   const log = await DailyLog.findOne({ userId, date: today }).lean();
 
@@ -57,7 +60,9 @@ export async function POST(req: Request) {
 
   await connectDB();
 
-  const today = getTodayDateString();
+  const userDoc: any = await User.findById(userId).select("settings.timezone timezone").lean();
+  const tz = userDoc?.settings?.timezone || userDoc?.timezone;
+  const today = getTodayDateString(tz);
   const result = await upsertDailyLogWithOutbox({
     userId,
     date: today,

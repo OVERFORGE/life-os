@@ -115,6 +115,45 @@ const AnalyticsSchema = new Schema(
   { _id: false }
 );
 
+const SimulationProfileSchema = new Schema(
+  {
+    ambition: { type: Number, min: 0, max: 100, default: 65 },
+    discipline: { type: Number, min: 0, max: 100, default: 55 },
+    workloadTolerance: { type: Number, min: 0, max: 100, default: 60 },
+    taskCompletionTendency: { type: Number, min: 0, max: 100, default: 65 },
+    taskDeferralTendency: { type: Number, min: 0, max: 100, default: 30 },
+    sleepConsistency: { type: Number, min: 0, max: 100, default: 55 },
+    wakeVariabilityMinutes: { type: Number, min: 0, max: 180, default: 35 },
+    sleepVariabilityMinutes: { type: Number, min: 0, max: 180, default: 45 },
+    stressSensitivity: { type: Number, min: 0, max: 100, default: 50 },
+    recoveryTendency: { type: Number, min: 0, max: 100, default: 60 },
+    exerciseTendency: { type: Number, min: 0, max: 100, default: 50 },
+    studyWorkPreference: {
+      type: String,
+      enum: ["deep_work", "study", "mixed", "creative", "reactive"],
+      default: "mixed",
+    },
+    checkinCompliance: { type: Number, min: 0, max: 100, default: 78 },
+    energyFeedbackCompliance: { type: Number, min: 0, max: 100, default: 70 },
+    goalPreferences: {
+      finiteGoalCount: { type: Number, min: 0, max: 6, default: 2 },
+      habitGoalCount: { type: Number, min: 0, max: 6, default: 2 },
+      preferredCategories: [{ type: String }],
+    },
+    initialLifeCircumstances: {
+      baselineSleepHours: { type: Number, min: 4, max: 10, default: 7.3 },
+      targetWakeLocal: { type: String, default: "07:00" },
+      targetSleepLocal: { type: String, default: "23:00" },
+      configuredCheckinCount: { type: Number, min: 1, max: 8, default: 4 },
+      baselineWorkloadTasksPerDay: { type: Number, min: 1, max: 10, default: 4 },
+      initialStress01: { type: Number, min: 0, max: 1, default: 0.35 },
+      initialSleepDebtHours: { type: Number, min: 0, max: 12, default: 0.8 },
+      weekendIntensityFactor: { type: Number, min: 0.1, max: 1.2, default: 0.5 },
+    },
+  },
+  { _id: false }
+);
+
 // ─── Main Schema ─────────────────────────────────────────────────────────────
 
 const SimulationPersonaSchema = new Schema(
@@ -137,6 +176,7 @@ const SimulationPersonaSchema = new Schema(
     lifestyle: { type: LifestyleSchema, default: () => ({}) },
     motivation: { type: MotivationSchema, default: () => ({}) },
     identity: { type: IdentitySchema, default: () => ({}) },
+    simulationProfile: { type: SimulationProfileSchema, default: () => ({}) },
 
     // Capabilities & Memory (Refinement 3 & 4)
     capabilities: { type: CapabilitiesSchema, default: () => ({}) },

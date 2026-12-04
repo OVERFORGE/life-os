@@ -229,8 +229,8 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
     if (typeof this.goalStatsModel.findOneAndUpdate === "function") {
       await this.goalStatsModel.findOneAndUpdate(
         { goalId },
-        { $set: initDoc, $setOnInsert: initDoc },
-        { upsert: true, new: true }
+        { $set: initDoc },
+        { upsert: true, returnDocument: "after" }
       );
     } else if (typeof this.goalStatsModel.create === "function") {
       await this.goalStatsModel.create(initDoc);
@@ -568,7 +568,11 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
 
     // Find all active habitual_cadence goals for this user
     const goals = await resolveQuery(
-      this.goalModel.find({ userId, type: "habitual_cadence", status: { $nin: ["archived", "deleted"] } })
+      this.goalModel.find({
+        userId,
+        status: { $nin: ["archived", "deleted"] },
+        $or: [{ nature: "habitual_cadence" }, { type: "habitual_cadence" }],
+      })
     );
     if (!goals || goals.length === 0) return;
 

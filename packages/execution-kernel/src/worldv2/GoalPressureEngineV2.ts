@@ -44,7 +44,10 @@ export class GoalPressureEngineV2 {
     return GoalPressureEngineV2.instance;
   }
 
-  calculatePressure(graphSnapshot?: ExecutionGraphSnapshot | null): GoalPressureResult[] {
+  calculatePressure(
+    graphSnapshot?: ExecutionGraphSnapshot | null,
+    referenceTimestampMs?: number
+  ): GoalPressureResult[] {
     if (!graphSnapshot) return [];
 
     const goalMap = new Map<string, { title: string; tasks: unknown[] }>();
@@ -105,7 +108,7 @@ export class GoalPressureEngineV2 {
 
       if (isFinite && goalNode?.metadata?.targetCompletionDate) {
         const targetMs = new Date(goalNode.metadata.targetCompletionDate).getTime();
-        const nowMs = Date.now();
+        const nowMs = referenceTimestampMs ?? Date.now();
         const daysRemaining = (targetMs - nowMs) / (1000 * 3600 * 24);
         if (daysRemaining <= 0) {
           deadlinePressure = 1.0;

@@ -12,7 +12,10 @@ export async function GET() {
   await connectDB();
 
   const world: any = await LifeOSApplication.world.getWorld(userId);
-  const currentLifeState = world?.lifeState?.current ?? world?.lifeState ?? "InsufficientData";
+  const currentLifeState =
+    typeof world?.lifeState === "string"
+      ? world.lifeState
+      : world?.lifeState?.state ?? world?.lifeState?.current ?? "InsufficientData";
 
   return Response.json({
     ok: true,
@@ -22,7 +25,7 @@ export async function GET() {
       capacity: world?.capacity ?? null,
       demand: world?.demand ?? null,
       sleepRecovery: world?.sleepRecovery ?? null,
-      goalPressure: world?.goalPressure ?? null,
+      goalPressure: world?.globalGoalPressure ?? world?.goalPressure ?? null,
       cognitiveState: world?.cognitiveState ?? null,
       insights: world?.insights ?? [],
     },

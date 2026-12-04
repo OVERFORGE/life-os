@@ -15,6 +15,8 @@ export function PhaseRow({ phase }: { phase: any }) {
       ? "Unstable"
       : "Chaotic");
 
+  const loadScore = phase.intelligence?.scores?.load ?? phase.avgStrain ?? 0;
+
   return (
     <Link
       href={`/insights/phases/${phase._id}`}
@@ -35,9 +37,9 @@ export function PhaseRow({ phase }: { phase: any }) {
           
         </div>
         <div className="text-xs text-[#9ca3af]">
-            Risk Index: {Math.round(phase.intelligence.scores.load * 100)}%
+            Risk Index: {Math.round(loadScore * 100)}%
         </div>
-        {phase.riskLevel !== "low" && (
+        {phase.riskLevel && phase.riskLevel !== "low" && (
         <div
           className={`text-xs inline-block px-2 py-0.5 rounded-full border ${
             phase.riskLevel === "high"
@@ -53,7 +55,7 @@ export function PhaseRow({ phase }: { phase: any }) {
         <div className="h-3 bg-[#161618] rounded-full overflow-hidden border border-[#2A2B2F]">
           <div
             className={`h-full ${color} transition-all`}
-            style={{ width: `${phase.widthPercent}%` }}
+            style={{ width: `${phase.widthPercent ?? 100}%` }}
           />
         </div>
 

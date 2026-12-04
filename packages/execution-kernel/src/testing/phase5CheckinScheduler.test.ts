@@ -97,12 +97,12 @@ test("Phase 5: DailyCheckinScheduler & CheckinSuppressionEngine", async (t) => {
     sched.slots[0] = { ...sched.slots[0], status: "COMPLETED", completedAtUtc: wake + 10 * 60_000 };
 
     const at1401 = parseLocalToUTC("2026-11-20", "14:01", "UTC").getTime();
-    sched = dailyCheckinScheduler.sweepExpiredSlots(sched, at1401);
+    sched = dailyCheckinScheduler.sweepExpiredSlots(sched, at1401) as typeof sched;
     assert.equal(sched.slots[1].status, "MISSED");
     assert.equal(sched.slots[2].status, "PENDING");
 
     const at1831 = parseLocalToUTC("2026-11-20", "18:31", "UTC").getTime();
-    sched = dailyCheckinScheduler.sweepExpiredSlots(sched, at1831);
+    sched = dailyCheckinScheduler.sweepExpiredSlots(sched, at1831) as typeof sched;
     assert.equal(sched.slots[2].status, "MISSED");
     assert.equal(sched.slots[3].status, "PENDING");
   });
@@ -142,7 +142,7 @@ test("Phase 5: DailyCheckinScheduler & CheckinSuppressionEngine", async (t) => {
       base,
       "evt-passive",
       parseLocalToUTC("2026-11-20", "16:55", "UTC").getTime(),
-      "INFERRED",
+      "PASSIVE_INFERENCE",
       0.95
     );
     assert.equal(passive.slots[2].status, "PENDING");

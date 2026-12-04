@@ -192,14 +192,45 @@ export class InteractionSurfaceService {
     chronicles: ExecutionChronicleEntry[],
     nowMs: number
   ): IActiveExecutionProjection | null {
-    // Check 1: Is there an in-progress occurrence?
+    // Check 1: Active open chronicle entry (actual start time is authoritative for elapsed timer)
+    const activeChronicle = chronicles.find(
+      (chr) => !chr.isPaused && chr.startedAtMs <= nowMs + 5000 && (chr.endedAtMs === 0 || chr.endedAtMs > nowMs)
+    );
+
+    if (activeChronicle) {
+      const effectiveStartMs = Math.min(activeChronicle.startedAtMs, nowMs);
+      const plannedMinutes = activeChronicle.durationMinutes || 30;
+      const elapsedSeconds = Math.max(0, Math.floor((nowMs - effectiveStartMs) / 1000));
+      const plannedEndMs = effectiveStartMs + plannedMinutes * 60 * 1000;
+      const remainingSeconds = Math.max(0, Math.floor((plannedEndMs - nowMs) / 1000));
+
+      return {
+        status: "ACTIVE",
+        taskId: activeChronicle.entityId,
+        occurrenceId: activeChronicle.occurrenceId,
+        chronicleId: activeChronicle.chronicleId,
+        title: activeChronicle.title,
+        category: "DEEP_WORK",
+        startedAtMs: effectiveStartMs,
+        plannedDurationMinutes: plannedMinutes,
+        elapsedSeconds,
+        remainingSeconds,
+        canExtend: true,
+        canPause: true,
+        canComplete: true,
+        undoToken: `undo_token_${activeChronicle.chronicleId}`,
+        idempotencySeed: activeChronicle.chronicleId,
+      };
+    }
+
+    // Check 2: Is there an in-progress occurrence without an open chronicle?
     const inProgressOcc = occurrences.find(
       (occ) => occ.status === "IN_PROGRESS"
     );
 
     if (inProgressOcc) {
       const startMs = inProgressOcc.plannedInterval.startIsoUtc
-        ? new Date(inProgressOcc.plannedInterval.startIsoUtc).getTime()
+        ? Math.min(new Date(inProgressOcc.plannedInterval.startIsoUtc).getTime(), nowMs)
         : nowMs;
       const plannedMinutes = inProgressOcc.plannedInterval.durationMinutes || 30;
       const plannedEndMs = startMs + plannedMinutes * 60 * 1000;
@@ -224,33 +255,38 @@ export class InteractionSurfaceService {
       };
     }
 
-    // Check 2: Is there an active open chronicle entry (startedAt <= now, endedAt === 0)?
-    const activeChronicle = chronicles.find(
-      (chr) => chr.startedAtMs <= nowMs && (chr.endedAtMs === 0 || chr.endedAtMs > nowMs)
+    // Check 2b: Is there a PAUSED occurrence or recent paused chronicle (within 4h)?
+    const pausedOcc = occurrences.find((occ) => occ.status === "PAUSED");
+    const pausedChronicle = chronicles.find(
+      (chr) => chr.isPaused && nowMs - (chr.pausedAtMs || chr.endedAtMs || chr.startedAtMs) < 4 * 60 * 60 * 1000
     );
-
-    if (activeChronicle) {
-      const plannedMinutes = activeChronicle.durationMinutes || 30;
-      const elapsedSeconds = Math.max(0, Math.floor((nowMs - activeChronicle.startedAtMs) / 1000));
-      const plannedEndMs = activeChronicle.startedAtMs + plannedMinutes * 60 * 1000;
-      const remainingSeconds = Math.max(0, Math.floor((plannedEndMs - nowMs) / 1000));
-
+    if (pausedOcc || pausedChronicle) {
+      const plannedMinutes =
+        pausedOcc?.plannedInterval.durationMinutes || pausedChronicle?.durationMinutes || 30;
+      const elapsedSeconds = pausedChronicle
+        ? Math.max(
+            0,
+            Math.floor(
+              ((pausedChronicle.pausedAtMs || pausedChronicle.endedAtMs) - pausedChronicle.startedAtMs) / 1000
+            )
+          )
+        : 0;
+      const remainingSeconds = Math.max(0, plannedMinutes * 60 - elapsedSeconds);
       return {
-        status: "ACTIVE",
-        taskId: activeChronicle.entityId,
-        occurrenceId: activeChronicle.occurrenceId,
-        chronicleId: activeChronicle.chronicleId,
-        title: activeChronicle.title,
-        category: "DEEP_WORK",
-        startedAtMs: activeChronicle.startedAtMs,
+        status: "PAUSED",
+        taskId: pausedOcc?.linkedEntity?.entityId || pausedChronicle?.entityId,
+        occurrenceId: pausedOcc?.occurrenceId || pausedChronicle?.occurrenceId,
+        chronicleId: pausedChronicle?.chronicleId,
+        title: pausedOcc?.title || pausedChronicle?.title || "Paused Focus",
+        category: pausedOcc ? this.mapKindToCategory(pausedOcc.kind) : "DEEP_WORK",
+        startedAtMs: pausedChronicle?.startedAtMs,
         plannedDurationMinutes: plannedMinutes,
         elapsedSeconds,
         remainingSeconds,
         canExtend: true,
-        canPause: true,
+        canPause: false,
         canComplete: true,
-        undoToken: `undo_token_${activeChronicle.chronicleId}`,
-        idempotencySeed: activeChronicle.chronicleId,
+        idempotencySeed: pausedOcc?.occurrenceId || pausedChronicle?.chronicleId || "paused",
       };
     }
 

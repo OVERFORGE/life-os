@@ -8,7 +8,7 @@ import { ActionProposal, KernelExecutionResult } from "../contracts/ActionPropos
 import { generateId } from "../../shared/ids";
 import { MemoryRepository } from "../../memory/MemoryRepository";
 import { MemoryFormationPipeline } from "../../memory/MemoryFormationPipeline";
-import { PersonalMemoryRecord } from "../../memory/PersonalMemoryContracts";
+import { PersonalMemoryRecord, DEFAULT_MEMORY_POLICY } from "../../memory/PersonalMemoryContracts";
 import { AgentDomain } from "../contracts/AgentContracts";
 import { SemanticTurn } from "../contracts/SemanticTurnContracts";
 
@@ -57,7 +57,7 @@ export class ReActOrchestrator {
     private parallelExecutor: ParallelSpecialistExecutor,
     private synthesisEngine: SynthesisEngine,
     private policy: OrchestrationPolicy = DEFAULT_ORCHESTRATION_POLICY
-  ) {}
+  ) { }
 
   static createDefault(
     kernelService?: IKernelCapabilityService,
@@ -103,10 +103,10 @@ export class ReActOrchestrator {
 
     let currentState = await this.kernelService.readAuthoritativeState(userId);
 
-    // Invariant 5 & 11: Check if execution has pinned retrieval snapshot (for deterministic replay)
+    // Invariant 5 & 11: Check if execution has pinned retrieval snapshot (hydrating across restarts)
     const pipeline = MemoryFormationPipeline.getInstance();
     let retrievedMemories: PersonalMemoryRecord[] = [];
-    const pinned = pipeline.getPinnedSnapshot(executionId);
+    const pinned = await pipeline.loadPinnedSnapshot(executionId, userId);
 
     if (pinned) {
       // Deterministic replay mode: strictly use historical pinned memories, avoiding fresh retrieval drift
@@ -137,11 +137,14 @@ export class ReActOrchestrator {
         const searchResults = await MemoryRepository.getInstance().search({
           userId,
           queryText: userGoal,
-          limit: 10,
+          excludePrivateCloudEgress: true,
+          limit: DEFAULT_MEMORY_POLICY.maxRetrievedMemoriesPerSpecialist,
         });
         retrievedMemories = searchResults.map((r) => r.memory);
         // Pin snapshot for deterministic replay
         pipeline.pinRetrievalSnapshot(executionId, userId, userGoal, searchResults);
+        // Pin snapshot persistently for deterministic replay across restarts
+        await pipeline.pinRetrievalSnapshotPersistent(executionId, userId, userGoal, searchResults);
       } catch (memErr) {
         console.warn("[REACT_ORCHESTRATOR] Memory retrieval warning:", memErr);
       }

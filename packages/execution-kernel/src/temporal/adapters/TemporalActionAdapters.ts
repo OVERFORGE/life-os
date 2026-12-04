@@ -328,9 +328,13 @@ export class RescheduleOccurrenceAdapter implements IKernelActionAdapter {
           });
         }
       } else if (payload.occurrenceId && payload.occurrenceId.startsWith("proj_")) {
-        const parts = payload.occurrenceId.split("_");
-        const seriesId = parts[1];
-        const series = await TemporalSeriesTemplate.findOne({ userId, seriesId });
+        const extractedSeriesId = payload.occurrenceId
+          .replace(/^proj_/, "")
+          .replace(/_\d{4}-\d{2}-\d{2}$/, "");
+        const series = await TemporalSeriesTemplate.findOne({
+          userId,
+          seriesId: extractedSeriesId,
+        });
         if (series && norm.valid && norm.interval) {
           const newDocId = new mongoose.Types.ObjectId();
           const clientMutationId = `mut_resched_${newDocId}_${Date.now()}`;

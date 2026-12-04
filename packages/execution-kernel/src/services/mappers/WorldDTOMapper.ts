@@ -21,7 +21,19 @@ export class WorldDTOMapper implements IKernelProjectionMapper<WorldDTO> {
    * Pure Projection Mapper: KernelSnapshot ➔ WorldDTO V2
    */
   static fromKernelSnapshot(snapshot: KernelSnapshot): Readonly<WorldDTO> {
-    const { lifeState, goalPressure, trends, predictions } = snapshot.subsystems;
+    const {
+      lifeState,
+      goalPressure,
+      trends,
+      predictions,
+      personalBaseline = null,
+      sleepRecovery = null,
+      capacity = null,
+      demand = null,
+      globalGoalPressure = null,
+      cognitiveState = null,
+      trajectoryForecast = null,
+    } = snapshot.subsystems;
 
     return Object.freeze({
       schemaVersion: 1,
@@ -55,6 +67,13 @@ export class WorldDTOMapper implements IKernelProjectionMapper<WorldDTO> {
       })),
       insights: [`User macro life state: [${lifeState.state}].`],
       suggestions: predictions.map((p) => p.predictionText),
+      personalBaseline,
+      sleepRecovery,
+      capacity,
+      demand,
+      globalGoalPressure,
+      cognitiveState,
+      trajectoryForecast,
     });
   }
 
@@ -108,6 +127,13 @@ export class WorldDTOMapper implements IKernelProjectionMapper<WorldDTO> {
       })),
       insights: snapshot.insights,
       suggestions: snapshot.suggestions,
+      personalBaseline: snapshot.personalBaseline ?? null,
+      sleepRecovery: snapshot.sleepRecovery ?? null,
+      capacity: snapshot.capacity ?? null,
+      demand: snapshot.demand ?? null,
+      globalGoalPressure: snapshot.globalGoalPressure ?? null,
+      cognitiveState: snapshot.cognitiveState ?? null,
+      trajectoryForecast: snapshot.trajectoryForecast ?? null,
     };
   }
 }

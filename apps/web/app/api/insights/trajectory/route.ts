@@ -17,7 +17,10 @@ export async function GET() {
   await connectDB();
 
   const world: any = await LifeOSApplication.world.getWorld(userId);
-  const currentLifeState = world?.lifeState?.state ?? world?.lifeState?.current ?? "InsufficientData";
+  const currentLifeState =
+    typeof world?.lifeState === "string"
+      ? world.lifeState
+      : world?.lifeState?.state ?? world?.lifeState?.current ?? "InsufficientData";
   const confidence = world?.lifeState?.confidence ?? world?.confidence ?? 0;
 
   const fallbackCap = capacityEstimator.compute({ referenceTimestampMs: Date.now() });
@@ -25,13 +28,16 @@ export async function GET() {
   const demand =
     world?.demand ??
     demandAggregator.compute([], capacity, new Date().toISOString().slice(0, 10));
+  const goalPressure = world?.globalGoalPressure ?? world?.goalPressure ?? null;
 
-  const forecast = trajectoryForecaster.forecast({
-    capacity,
-    demand,
-    sleepRecovery: world?.sleepRecovery ?? null,
-    globalPressure: world?.goalPressure ?? null,
-  });
+  const forecast =
+    world?.trajectoryForecast ??
+    trajectoryForecaster.forecast({
+      capacity,
+      demand,
+      sleepRecovery: world?.sleepRecovery ?? null,
+      globalPressure: goalPressure,
+    });
 
   return Response.json({
     phase: currentLifeState,
@@ -42,7 +48,7 @@ export async function GET() {
       demand,
       sleepRecovery: world?.sleepRecovery ?? null,
       cognitiveState: world?.cognitiveState ?? null,
-      goalPressure: world?.goalPressure ?? null,
+      goalPressure,
     },
     insights: world?.insights ?? [],
     forecast,

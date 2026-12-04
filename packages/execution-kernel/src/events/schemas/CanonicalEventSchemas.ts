@@ -25,11 +25,19 @@ export const AggregateTypeSchema = z.enum([
   "goal",
   "occurrence",
   "dailylog",
+  "nutrition_log",
+  "weight_log",
   "user",
   "workout",
   "autonomous_cycle",
   "autonomous_intervention",
   "autonomous_action",
+  "workflow",
+  "catalog",
+  "system_settings",
+  "user_profile",
+  "goal_proposal",
+  "daily_session",
 ]);
 
 export const OutboxDeliveryStatusSchema = z.enum([
@@ -261,11 +269,33 @@ export const WeightLoggedPayloadSchema = z.object({
   loggedAt: z.string().min(1),
 });
 
+export const TaskEnergyFeedbackPayloadSchema = z.object({
+  taskId: z.string().min(1),
+  userId: z.string().min(1),
+  taskDifficulty: z.number().min(1).max(5),
+  currentEnergy: z.number().min(1).max(5).optional(),
+  actualDurationMinutes: z.number().optional(),
+  categoryKey: z.string().optional(),
+  reportedAtUtc: z.number().optional(),
+});
+
+export const DailySessionLifecyclePayloadSchema = z.object({
+  userId: z.string().min(1),
+  date: z.string().min(1),
+  wakeTimestampUtc: z.number().optional(),
+  sleepTimestampUtc: z.number().optional(),
+  autoClosed: z.boolean().optional(),
+});
+
 export const CanonicalPayloadSchemaMap: Record<string, z.ZodTypeAny> = {
   "domain.task.completed": TaskCompletedPayloadSchema,
   "domain.task.created": TaskCreatedPayloadSchema,
   "domain.task.updated": TaskUpdatedPayloadSchema,
   "domain.task.deleted": TaskDeletedPayloadSchema,
+  "domain.task.energy_feedback": TaskEnergyFeedbackPayloadSchema,
+  "domain.daily_session.woke": DailySessionLifecyclePayloadSchema,
+  "domain.daily_session.slept": DailySessionLifecyclePayloadSchema,
+  "domain.daily_session.auto_closed": DailySessionLifecyclePayloadSchema,
   "domain.goal.created": GoalCreatedPayloadSchema,
   "domain.goal.updated": GoalUpdatedPayloadSchema,
   "domain.goal.deleted": GoalDeletedPayloadSchema,

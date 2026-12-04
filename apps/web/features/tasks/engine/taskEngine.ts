@@ -5,7 +5,12 @@ import mongoose from "mongoose";
 import { Task } from "@/server/db/models/Task";
 import { Goal } from "@/features/goals/models/Goal";
 import { DailyLog } from "@/server/db/models/DailyLog";
-import { getActiveDate, OutboxStorageService, OutboxEventDraft } from "@life-os/execution-kernel";
+import {
+  getActiveDate,
+  OutboxStorageService,
+  OutboxEventDraft,
+  taskEnergyEstimator,
+} from "@life-os/execution-kernel";
 
 /* ─────────────────────────────────────────────────────────── */
 /* Types                                                       */
@@ -20,8 +25,11 @@ export type CreateTaskInput = {
   recurring?: {
     type: "daily" | "weekly" | "custom";
     interval?: number;
+    unit?: "day" | "week";
     daysOfWeek?: number[];
-  };
+    timesPerDay?: number;
+    timesOfDay?: string[];
+  } | null;
   goalId?: string;
   parentTaskId?: string;
   reminders?: string[];      // ISO date strings
@@ -61,30 +69,48 @@ function resolveDate(raw: string, timezone?: string): string {
 }
 
 function nextOccurrence(recurring: any, afterDate: string): string {
-  const base = new Date(afterDate);
-  base.setDate(base.getDate() + 1);
+  const base = new Date(`${afterDate}T12:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + 1);
 
   if (recurring.type === "daily") {
+    const interval = Math.max(1, Number(recurring.interval) || 1);
+    if (interval > 1) {
+      base.setUTCDate(base.getUTCDate() + interval - 1);
+    }
     return base.toISOString().slice(0, 10);
   }
 
   if (recurring.type === "custom") {
-    const interval = recurring.interval || 1;
-    base.setDate(base.getDate() + interval - 1);
+    const interval = Math.max(1, Number(recurring.interval) || 1);
+    const multiplier = recurring.unit === "week" ? 7 : 1;
+    base.setUTCDate(base.getUTCDate() + interval * multiplier - 1);
     return base.toISOString().slice(0, 10);
   }
 
   if (recurring.type === "weekly") {
-    const days: number[] = recurring.daysOfWeek || [1]; // default Monday
-    // Find the next occurrence that matches one of the target weekdays
-    for (let i = 0; i < 7; i++) {
-      const candidate = new Date(base);
-      candidate.setDate(base.getDate() + i);
-      if (days.includes(candidate.getDay())) {
-        return candidate.toISOString().slice(0, 10);
-      }
+    const interval = Math.max(1, Number(recurring.interval) || 1);
+    const days: number[] =
+      Array.isArray(recurring.daysOfWeek) && recurring.daysOfWeek.length > 0
+        ? [...recurring.daysOfWeek].sort((a, b) => a - b)
+        : [new Date(`${afterDate}T12:00:00Z`).getUTCDay()];
+
+    const anchorDay = new Date(`${afterDate}T12:00:00Z`).getUTCDay();
+    // Look for a remaining target weekday later in the current week
+    const laterInWeek = days.find((d) => d > anchorDay);
+    if (laterInWeek !== undefined) {
+      const diff = laterInWeek - anchorDay;
+      const target = new Date(`${afterDate}T12:00:00Z`);
+      target.setUTCDate(target.getUTCDate() + diff);
+      return target.toISOString().slice(0, 10);
     }
-    return base.toISOString().slice(0, 10);
+
+    // Otherwise advance by `interval` weeks to the earliest selected weekday
+    const firstDay = days[0];
+    const daysToNextWeekStart = 7 - anchorDay;
+    const totalDays = daysToNextWeekStart + (interval - 1) * 7 + firstDay;
+    const target = new Date(`${afterDate}T12:00:00Z`);
+    target.setUTCDate(target.getUTCDate() + totalDays);
+    return target.toISOString().slice(0, 10);
   }
 
   return base.toISOString().slice(0, 10);
@@ -99,13 +125,26 @@ export async function createTask(
   input: CreateTaskInput,
   timezone?: string,
   taskModel: any = Task,
-  outboxService: OutboxStorageService = OutboxStorageService.getInstance()
+  outboxService: OutboxStorageService = OutboxStorageService.getInstance(),
+  now?: Date
 ) {
   const dueDate = resolveDate(input.dueDate, timezone);
   const taskId = new mongoose.Types.ObjectId();
-  const createdAt = new Date();
+  const createdAt = now || new Date();
   const clientMutationId = (input as any)?.clientMutationId || `mut_task_create_${taskId}_v1`;
   const diffHash = `diff_task_create_${taskId}_1`;
+
+  const rawMetadata = input.metadata || {};
+  const estimatedEnergy =
+    rawMetadata.energyCost ??
+    taskEnergyEstimator.estimate({
+      estimatedDuration: rawMetadata.estimatedDuration,
+      categoryKey: (input as any).categoryKey || "general",
+    }).energyCost;
+  const metadata = {
+    ...rawMetadata,
+    energyCost: estimatedEnergy,
+  };
 
   const domainUpdates = {
     userId,
@@ -119,7 +158,7 @@ export async function createTask(
     goalId: input.goalId || null,
     parentTaskId: input.parentTaskId || null,
     reminders: input.reminders || [],
-    metadata: input.metadata || {},
+    metadata,
     subtasks: (input as any).subtasks || [],
   };
 
@@ -139,7 +178,7 @@ export async function createTask(
       dueTime: input.dueTime || null,
       goalId: input.goalId ? String(input.goalId) : undefined,
       priority: input.priority || "medium",
-      metadata: input.metadata || {},
+      metadata,
       subtasksCount: Array.isArray((input as any).subtasks) ? (input as any).subtasks.length : 0,
     },
     occurredAt: createdAt,
@@ -178,7 +217,8 @@ export async function updateTask(
   taskId: string,
   updates: Partial<CreateTaskInput>,
   taskModel: any = Task,
-  outboxService: OutboxStorageService = OutboxStorageService.getInstance()
+  outboxService: OutboxStorageService = OutboxStorageService.getInstance(),
+  now?: Date
 ) {
   const task = await taskModel.findOne({ _id: taskId, userId: getUserIdMatcher(userId) });
   if (!task) return { success: false, error: "Task not found" };
@@ -188,7 +228,7 @@ export async function updateTask(
   const nextVersion = currentVersion + 1;
   const clientMutationId = (updates as any)?.clientMutationId || `mut_task_update_${taskId}_v${nextVersion}`;
   const diffHash = `diff_task_update_${taskId}_${nextVersion}`;
-  const updatedAt = new Date();
+  const updatedAt = now || new Date();
 
   const domainUpdates: Record<string, any> = {};
   if (updates.title !== undefined) domainUpdates.title = updates.title;
@@ -235,6 +275,62 @@ export async function updateTask(
     eventDrafts: [eventDraft],
   });
 
+  if ((updates as any)?.updateSeries && taskModel.find) {
+    const seriesRootId = task.recurringParentId || task._id;
+    const siblings = await taskModel.find({
+      userId: getUserIdMatcher(userId),
+      _id: { $ne: task._id },
+      status: { $nin: ["deleted", "archived"] },
+      deletedAt: null,
+      $or: [
+        { recurringParentId: seriesRootId },
+        { _id: seriesRootId },
+      ],
+    });
+    const seriesUpdates: Record<string, any> = {};
+    if (updates.title !== undefined) seriesUpdates.title = updates.title;
+    if (updates.description !== undefined) seriesUpdates.description = updates.description;
+    if (updates.dueTime !== undefined) seriesUpdates.dueTime = updates.dueTime;
+    if (updates.priority !== undefined) seriesUpdates.priority = updates.priority;
+    if (updates.recurring !== undefined) seriesUpdates.recurring = updates.recurring;
+    if (updates.metadata !== undefined) seriesUpdates.metadata = { ...task.metadata, ...updates.metadata };
+
+    if (Object.keys(seriesUpdates).length > 0) {
+      for (const sib of siblings) {
+        const sibVer = typeof sib.version === "number" ? sib.version : 0;
+        const sibNext = sibVer + 1;
+        await outboxService.persistWithStandaloneFencing({
+          userId: String(userId),
+          aggregateModel: taskModel,
+          aggregateId: String(sib._id),
+          clientMutationId: `mut_task_series_upd_${sib._id}_v${sibNext}_${Date.now()}`,
+          diffHash: `diff_task_series_upd_${sib._id}_${sibNext}`,
+          expectedVersion: sibVer,
+          fencingEpoch: sib.mutationEpoch || 0,
+          domainUpdates: seriesUpdates,
+          eventDrafts: [
+            {
+              userId: String(userId),
+              category: "DOMAIN_EVENT",
+              type: "domain.task.updated",
+              aggregateId: String(sib._id),
+              aggregateType: "task",
+              aggregateVersion: sibNext,
+              source: "web.tasks.update.series",
+              payload: {
+                taskId: String(sib._id),
+                userId: String(userId),
+                changes: seriesUpdates,
+                updatedAt: updatedAt.toISOString(),
+              },
+              occurredAt: updatedAt,
+            },
+          ],
+        }).catch(() => {});
+      }
+    }
+  }
+
   const updatedTask = await taskModel.findById(taskId);
   return { success: true, task: updatedTask };
 }
@@ -247,7 +343,8 @@ export async function deleteTask(
   userId: string,
   taskId: string,
   taskModel: any = Task,
-  outboxService: OutboxStorageService = OutboxStorageService.getInstance()
+  outboxService: OutboxStorageService = OutboxStorageService.getInstance(),
+  options?: { deleteSeries?: boolean }
 ) {
   const task = await taskModel.findOne({ _id: taskId, userId: getUserIdMatcher(userId) });
   if (!task) return { success: false, error: "Task not found" };
@@ -258,6 +355,62 @@ export async function deleteTask(
   const clientMutationId = `mut_task_delete_${taskId}_v${nextVersion}`;
   const diffHash = `diff_task_delete_${taskId}_${nextVersion}`;
   const deletedAt = new Date();
+
+  // If deleting a recurring series, soft-delete all sibling instances in that series (including legacy unlinked duplicates)
+  if (options?.deleteSeries && taskModel.find && (task.recurring || task.recurringParentId)) {
+    const seriesRootId = task.recurringParentId || task._id;
+    const normalizedTitle = String(task.title || "").trim().toLowerCase();
+    const candidates = await taskModel.find({
+      userId: getUserIdMatcher(userId),
+      _id: { $ne: task._id },
+      status: { $nin: ["deleted", "archived"] },
+      deletedAt: null,
+    });
+
+    for (const sib of candidates) {
+      const sameSeries =
+        (sib.recurringParentId && String(sib.recurringParentId) === String(seriesRootId)) ||
+        String(sib._id) === String(seriesRootId) ||
+        (Boolean(sib.recurring) &&
+          String(sib.title || "").trim().toLowerCase() === normalizedTitle);
+      if (!sameSeries) continue;
+
+      const sibVersion = typeof sib.version === "number" ? sib.version : 0;
+      const sibNextVersion = sibVersion + 1;
+      await outboxService.persistWithStandaloneFencing({
+        userId: String(userId),
+        aggregateModel: taskModel,
+        aggregateId: String(sib._id),
+        clientMutationId: `mut_series_del_${sib._id}_v${sibNextVersion}_${Date.now()}`,
+        diffHash: `diff_series_del_${sib._id}_${sibNextVersion}`,
+        expectedVersion: sibVersion,
+        fencingEpoch: sib.mutationEpoch || 0,
+        domainUpdates: {
+          status: "deleted",
+          deletedAt,
+        },
+        eventDrafts: [
+          {
+            userId: String(userId),
+            category: "DOMAIN_EVENT",
+            type: "domain.task.deleted",
+            aggregateId: String(sib._id),
+            aggregateType: "task",
+            aggregateVersion: sibNextVersion,
+            source: "web.tasks.delete.series",
+            payload: {
+              taskId: String(sib._id),
+              seriesRootId: String(seriesRootId),
+              userId: String(userId),
+              deletedAt: deletedAt.toISOString(),
+            },
+            occurredAt: deletedAt,
+          },
+        ],
+        isDeletion: true,
+      }).catch(() => {});
+    }
+  }
 
   // Also soft-archive all subtasks with canonical outbox persistence
   if (taskModel.find) {
@@ -341,7 +494,8 @@ export async function completeTask(
   taskId: string,
   timezone?: string,
   taskModel: any = Task,
-  outboxService: OutboxStorageService = OutboxStorageService.getInstance()
+  outboxService: OutboxStorageService = OutboxStorageService.getInstance(),
+  now?: Date
 ) {
   const task = await taskModel.findOne({ _id: taskId, userId: getUserIdMatcher(userId) });
   if (!task) return { success: false, error: "Task not found" };
@@ -366,7 +520,7 @@ export async function completeTask(
     }
   }
 
-  const completedAt = new Date();
+  const completedAt = now || new Date();
   const currentVersion = typeof task.version === "number" ? task.version : 0;
   const currentEpoch = typeof task.mutationEpoch === "number" ? task.mutationEpoch : 0;
   const nextVersion = currentVersion + 1;
@@ -637,7 +791,8 @@ export async function skipTask(
   userId: string,
   taskId: string,
   taskModel: any = Task,
-  outboxService: OutboxStorageService = OutboxStorageService.getInstance()
+  outboxService: OutboxStorageService = OutboxStorageService.getInstance(),
+  now?: Date
 ) {
   const task = await taskModel.findOne({ _id: taskId, userId: getUserIdMatcher(userId) });
   if (!task) return { success: false, error: "Task not found" };
@@ -649,7 +804,7 @@ export async function skipTask(
   const nextVersion = currentVersion + 1;
   const clientMutationId = `mut_task_skip_${taskId}_v${nextVersion}`;
   const diffHash = `diff_task_skip_${taskId}_${nextVersion}`;
-  const updatedAt = new Date();
+  const updatedAt = now || new Date();
 
   const domainUpdates = {
     status: "skipped",
@@ -716,17 +871,25 @@ export async function skipAllForToday(
 /* getTasksForDate                                             */
 /* ─────────────────────────────────────────────────────────── */
 
-export async function getTasksForDate(userId: string, date: string) {
-  return Task.find({ userId, dueDate: date }).sort({ priority: -1, dueTime: 1 }).lean();
+export async function getTasksForDate(
+  userId: string,
+  date: string,
+  taskModel: any = Task
+) {
+  return taskModel.find({ userId, dueDate: date }).sort({ priority: -1, dueTime: 1 }).lean();
 }
 
 /* ─────────────────────────────────────────────────────────── */
 /* getOverdueTasks                                             */
 /* ─────────────────────────────────────────────────────────── */
 
-export async function getOverdueTasks(userId: string, timezone?: string) {
+export async function getOverdueTasks(
+  userId: string,
+  timezone?: string,
+  taskModel: any = Task
+) {
   const today = getActiveDate(timezone);
-  return Task.find({ userId, dueDate: { $lt: today }, status: "pending" })
+  return taskModel.find({ userId, dueDate: { $lt: today }, status: "pending" })
     .sort({ dueDate: 1 })
     .lean();
 }
@@ -735,13 +898,18 @@ export async function getOverdueTasks(userId: string, timezone?: string) {
 /* getUpcomingTasks                                            */
 /* ─────────────────────────────────────────────────────────── */
 
-export async function getUpcomingTasks(userId: string, timezone?: string, days = 7) {
+export async function getUpcomingTasks(
+  userId: string,
+  timezone?: string,
+  days = 7,
+  taskModel: any = Task
+) {
   const today = getActiveDate(timezone);
   const future = new Date(today);
   future.setDate(future.getDate() + days);
   const futureStr = future.toISOString().slice(0, 10);
 
-  return Task.find({
+  return taskModel.find({
     userId,
     dueDate: { $gt: today, $lte: futureStr },
     status: "pending",

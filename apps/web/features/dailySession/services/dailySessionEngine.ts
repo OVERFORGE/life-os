@@ -9,12 +9,16 @@ function toUserQueryId(userId: string) {
     : userId;
 }
 
-export async function ensureDailySessionShell(userId: string, date: string): Promise<any> {
+export async function ensureDailySessionShell(
+  userId: string,
+  date: string,
+  dailySessionModel: any = DailySession
+): Promise<any> {
   const userObjId = toUserQueryId(userId);
-  let doc = await DailySession.findOne({ userId: userObjId, date });
+  let doc = await dailySessionModel.findOne({ userId: userObjId, date });
   if (!doc) {
     try {
-      doc = await DailySession.create({
+      doc = await dailySessionModel.create({
         userId: userObjId,
         date,
         isComplete: false,
@@ -25,7 +29,7 @@ export async function ensureDailySessionShell(userId: string, date: string): Pro
       });
     } catch (err: any) {
       if (err?.code !== 11000) throw err;
-      doc = await DailySession.findOne({ userId: userObjId, date });
+      doc = await dailySessionModel.findOne({ userId: userObjId, date });
     }
   }
   return doc;
@@ -40,8 +44,12 @@ export async function upsertDailySessionWithOutbox(params: {
   domainUpdates: Record<string, any>;
   eventPayload: Record<string, any>;
   occurredAt?: Date;
+  dailySessionModel?: any;
+  outboxService?: OutboxStorageService;
 }) {
-  const sessionDoc = await ensureDailySessionShell(params.userId, params.date);
+  const dailySessionModel = params.dailySessionModel || DailySession;
+  const outboxService = params.outboxService || OutboxStorageService.getInstance();
+  const sessionDoc = await ensureDailySessionShell(params.userId, params.date, dailySessionModel);
   const currentVersion = Number(sessionDoc.version ?? 0);
   const currentEpoch = Number(sessionDoc.mutationEpoch ?? 0);
   const nextVersion = currentVersion + 1;
@@ -56,16 +64,16 @@ export async function upsertDailySessionWithOutbox(params: {
     category: "DOMAIN_EVENT",
     type: params.eventType,
     aggregateId,
-    aggregateType: "dailysession",
+    aggregateType: "daily_session",
     aggregateVersion: nextVersion,
     source: params.source,
     payload: params.eventPayload,
     occurredAt: params.occurredAt || new Date(),
   };
 
-  await OutboxStorageService.getInstance().persistWithStandaloneFencing({
+  await outboxService.persistWithStandaloneFencing({
     userId: String(params.userId),
-    aggregateModel: DailySession,
+    aggregateModel: dailySessionModel,
     aggregateId,
     clientMutationId: params.clientMutationId,
     diffHash,
@@ -75,12 +83,21 @@ export async function upsertDailySessionWithOutbox(params: {
     eventDrafts: [eventDraft],
   });
 
-  return DailySession.findById(aggregateId).lean();
+  return dailySessionModel.findById(aggregateId).lean();
 }
 
-export async function autoClosePriorSessionsWithOutbox(userId: string, beforeDate: string) {
+export async function autoClosePriorSessionsWithOutbox(
+  userId: string,
+  beforeDate: string,
+  deps?: {
+    dailySessionModel?: any;
+    outboxService?: OutboxStorageService;
+    occurredAt?: Date;
+  }
+) {
+  const dailySessionModel = deps?.dailySessionModel || DailySession;
   const userObjId = toUserQueryId(userId);
-  const openSessions = await DailySession.find({
+  const openSessions = await dailySessionModel.find({
     userId: userObjId,
     date: { $lt: beforeDate },
     isComplete: false,
@@ -95,6 +112,9 @@ export async function autoClosePriorSessionsWithOutbox(userId: string, beforeDat
       clientMutationId: `mut_autoclose_${userId}_${doc.date}`,
       domainUpdates: { isComplete: true, autoClosed: true },
       eventPayload: { userId, date: doc.date, autoClosed: true },
+      occurredAt: deps?.occurredAt,
+      dailySessionModel,
+      outboxService: deps?.outboxService,
     });
   }
 }

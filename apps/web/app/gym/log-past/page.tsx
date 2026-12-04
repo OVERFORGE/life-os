@@ -120,11 +120,11 @@ export default function LogPastWorkoutPage() {
   return (
     <div className="h-full flex flex-col animate-in fade-in duration-300 max-w-7xl mx-auto w-full">
       {/* Header */}
-      <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#2A2B2F]">
+      <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#23242A]">
         <div className="flex items-center gap-4">
           <button
             onClick={() => router.back()}
-            className="flex items-center justify-center w-10 h-10 rounded-full bg-[#1F2023] border border-[#2A2B2F] hover:bg-[#2A2B2F] transition-colors shadow-sm"
+            className="flex items-center justify-center w-10 h-10 rounded-full bg-[#17171A] border border-[#23242A] hover:bg-[#23242A] transition-colors shadow-sm"
           >
             <ArrowLeft size={18} className="text-gray-300" />
           </button>
@@ -136,7 +136,7 @@ export default function LogPastWorkoutPage() {
         <button 
           onClick={handleSave}
           disabled={loading || fetchingRoutines}
-          className="flex items-center gap-2 px-5 py-2.5 bg-[#E8414A] hover:bg-[#D62C35] rounded-full text-xs font-bold tracking-widest text-white transition-colors uppercase shadow-sm disabled:opacity-50"
+          className="flex items-center gap-2 px-5 py-2.5 bg-[#D98B2B] hover:bg-[#EAA13F] rounded-full text-xs font-bold tracking-widest text-white transition-colors uppercase shadow-sm disabled:opacity-50"
         >
           {loading ? (
             <div className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
@@ -155,7 +155,7 @@ export default function LogPastWorkoutPage() {
           {/* Date Selector */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <Calendar size={18} className="text-[#E8414A]" />
+              <Calendar size={18} className="text-[#D98B2B]" />
               <h2 className="text-lg font-bold text-gray-100">When did you work out?</h2>
             </div>
             <div className="flex gap-3 overflow-x-auto pb-4 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent">
@@ -167,14 +167,14 @@ export default function LogPastWorkoutPage() {
                     onClick={() => setSelectedDateOffset(ds.offset)}
                     className={`shrink-0 px-6 py-4 rounded-2xl border transition-colors ${
                       isSelected 
-                        ? 'bg-[#E8414A]/10 border-[#E8414A]/30 text-[#E8414A]' 
-                        : 'bg-[#1F2023] border-[#2A2B2F] text-gray-400 hover:bg-[#2A2B2F]'
+                        ? 'bg-[#D98B2B]/10 border-[#D98B2B]/30 text-[#D98B2B]' 
+                        : 'bg-[#17171A] border-[#23242A] text-gray-400 hover:bg-[#23242A]'
                     }`}
                   >
-                    <div className={`text-sm font-bold mb-1 ${isSelected ? 'text-[#E8414A]' : 'text-gray-200'}`}>
+                    <div className={`text-sm font-bold mb-1 ${isSelected ? 'text-[#D98B2B]' : 'text-gray-200'}`}>
                       {ds.label}
                     </div>
-                    <div className={`text-xs font-semibold ${isSelected ? 'text-[#E8414A]/80' : 'text-gray-500'}`}>
+                    <div className={`text-xs font-semibold ${isSelected ? 'text-[#D98B2B]/80' : 'text-gray-500'}`}>
                       {ds.dateString}
                     </div>
                   </button>
@@ -186,11 +186,11 @@ export default function LogPastWorkoutPage() {
           {/* Split Selector */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <Dumbbell size={18} className="text-[#E8414A]" />
+              <Dumbbell size={18} className="text-[#D98B2B]" />
               <h2 className="text-lg font-bold text-gray-100">Workout Split</h2>
             </div>
             {fetchingRoutines ? (
-              <div className="w-6 h-6 rounded-full border-2 border-[#E8414A] border-t-transparent animate-spin" />
+              <div className="w-6 h-6 rounded-full border-2 border-[#D98B2B] border-t-transparent animate-spin" />
             ) : (
               <div className="flex flex-wrap gap-3">
                 {availableSplits.map((split) => {
@@ -201,8 +201,8 @@ export default function LogPastWorkoutPage() {
                       onClick={() => setSelectedSplit(split)}
                       className={`px-5 py-3 rounded-xl text-sm font-bold border transition-colors ${
                         isSelected 
-                          ? 'bg-[#E8414A]/10 border-[#E8414A]/30 text-[#E8414A]' 
-                          : 'bg-[#1F2023] border-[#2A2B2F] text-gray-400 hover:bg-[#2A2B2F]'
+                          ? 'bg-[#D98B2B]/10 border-[#D98B2B]/30 text-[#D98B2B]' 
+                          : 'bg-[#17171A] border-[#23242A] text-gray-400 hover:bg-[#23242A]'
                       }`}
                     >
                       {split}
@@ -216,10 +216,10 @@ export default function LogPastWorkoutPage() {
           {/* Duration Input */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <Flame size={18} className="text-[#E8414A]" />
+              <Flame size={18} className="text-[#D98B2B]" />
               <h2 className="text-lg font-bold text-gray-100">Total Duration</h2>
             </div>
-            <div className="bg-[#1F2023] border border-[#2A2B2F] rounded-2xl flex items-center px-6 max-w-sm">
+            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl flex items-center px-6 max-w-sm">
               <input
                 type="number"
                 value={durationMinutes}
@@ -231,7 +231,7 @@ export default function LogPastWorkoutPage() {
             </div>
           </div>
 
-          <div className="h-px bg-[#2A2B2F] w-full" />
+          <div className="h-px bg-[#23242A] w-full" />
 
           {/* Advanced Exercises */}
           <div>
@@ -242,14 +242,14 @@ export default function LogPastWorkoutPage() {
               </div>
               <button 
                 onClick={() => setExercises([...exercises, { equipmentName: "", sets: [{ repsDone: 0, weightUsed: 0, restSecondsTaken: 60, assisted: false, assistedAtRep: 0 }] }])}
-                className="px-4 py-2 rounded-xl bg-[#E8414A]/10 border border-[#E8414A]/20 text-[#E8414A] text-xs font-bold uppercase tracking-widest hover:bg-[#E8414A]/20 transition-colors"
+                className="px-4 py-2 rounded-xl bg-[#D98B2B]/10 border border-[#D98B2B]/20 text-[#D98B2B] text-xs font-bold uppercase tracking-widest hover:bg-[#D98B2B]/20 transition-colors"
               >
                 + Custom
               </button>
             </div>
 
             {predefined.length > 0 && (
-              <div className="flex flex-wrap gap-2 mb-8 pb-6 border-b border-[#2A2B2F]">
+              <div className="flex flex-wrap gap-2 mb-8 pb-6 border-b border-[#23242A]">
                 {predefined.map((pEx: any, i: number) => (
                   <button
                     key={`pre-${i}`}
@@ -263,7 +263,7 @@ export default function LogPastWorkoutPage() {
                       }));
                       setExercises([...exercises, { equipmentName: pEx.equipmentName, sets: defaultSets }]);
                     }}
-                    className="px-4 py-2.5 rounded-xl bg-[#1F2023] border border-[#2A2B2F] hover:border-[#E8414A]/30 text-[#E8414A] text-xs font-bold transition-colors shadow-sm"
+                    className="px-4 py-2.5 rounded-xl bg-[#17171A] border border-[#23242A] hover:border-[#D98B2B]/30 text-[#D98B2B] text-xs font-bold transition-colors shadow-sm"
                   >
                     + {pEx.equipmentName}
                   </button>
@@ -273,7 +273,7 @@ export default function LogPastWorkoutPage() {
 
             <div className="space-y-6">
               {exercises.map((ex, eIdx) => (
-                <div key={eIdx} className="bg-[#1F2023] border border-[#2A2B2F] rounded-3xl p-6 shadow-sm">
+                <div key={eIdx} className="bg-[#17171A] border border-[#23242A] rounded-3xl p-6 shadow-sm">
                   <input
                     value={ex.equipmentName}
                     onChange={(e) => {
@@ -282,12 +282,12 @@ export default function LogPastWorkoutPage() {
                       setExercises(n);
                     }}
                     placeholder="Exercise Name (e.g. Bench Press)"
-                    className="w-full bg-transparent border-b border-[#2A2B2F] text-xl font-black text-gray-100 pb-3 mb-6 focus:outline-none focus:border-[#E8414A]/50 placeholder:text-gray-600"
+                    className="w-full bg-transparent border-b border-[#23242A] text-xl font-black text-gray-100 pb-3 mb-6 focus:outline-none focus:border-[#D98B2B]/50 placeholder:text-gray-600"
                   />
                   
                   <div className="space-y-4">
                     {ex.sets.map((set, sIdx) => (
-                      <div key={sIdx} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[#161618] rounded-2xl border border-[#2A2B2F]">
+                      <div key={sIdx} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[#111113] rounded-2xl border border-[#23242A]">
                         <div className="flex items-center gap-4">
                           <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest min-w-[40px]">Set {sIdx + 1}</span>
                           <button 
@@ -297,7 +297,7 @@ export default function LogPastWorkoutPage() {
                               setExercises(n);
                             }}
                             className={`px-3 py-1.5 rounded-lg text-[9px] font-bold uppercase tracking-widest border transition-colors ${
-                              set.assisted ? 'bg-[#E8414A]/10 border-[#E8414A] text-[#E8414A]' : 'bg-[#1F2023] border-[#2A2B2F] text-gray-500 hover:text-gray-300'
+                              set.assisted ? 'bg-[#D98B2B]/10 border-[#D98B2B] text-[#D98B2B]' : 'bg-[#17171A] border-[#23242A] text-gray-500 hover:text-gray-300'
                             }`}
                           >
                             Assist
@@ -315,9 +315,9 @@ export default function LogPastWorkoutPage() {
                                 setExercises(n);
                               }}
                               placeholder="kg"
-                              className="w-16 bg-[#1F2023] border border-[#2A2B2F] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#E8414A]/50 placeholder:text-gray-600"
+                              className="w-16 bg-[#17171A] border border-[#23242A] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#D98B2B]/50 placeholder:text-gray-600"
                             />
-                            <span className="text-xs font-bold text-gray-500">×</span>
+                            <span className="text-xs font-bold text-gray-500">Ã—</span>
                             <input 
                               type="number"
                               value={set.repsDone || ""}
@@ -327,13 +327,13 @@ export default function LogPastWorkoutPage() {
                                 setExercises(n);
                               }}
                               placeholder="reps"
-                              className="w-16 bg-[#1F2023] border border-[#2A2B2F] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#E8414A]/50 placeholder:text-gray-600"
+                              className="w-16 bg-[#17171A] border border-[#23242A] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#D98B2B]/50 placeholder:text-gray-600"
                             />
                           </div>
                           
                           {set.assisted && (
-                            <div className="flex items-center gap-2 ml-4 pl-4 border-l border-[#2A2B2F]">
-                              <span className="text-[9px] font-bold text-[#E8414A] uppercase tracking-widest hidden sm:block">Assisted at:</span>
+                            <div className="flex items-center gap-2 ml-4 pl-4 border-l border-[#23242A]">
+                              <span className="text-[9px] font-bold text-[#D98B2B] uppercase tracking-widest hidden sm:block">Assisted at:</span>
                               <input 
                                 type="number"
                                 value={set.assistedAtRep || ""}
@@ -343,7 +343,7 @@ export default function LogPastWorkoutPage() {
                                   setExercises(n);
                                 }}
                                 placeholder="rep"
-                                className="w-12 bg-[#E8414A]/10 border border-[#E8414A]/30 rounded-lg py-1.5 text-center text-xs font-bold text-[#E8414A] focus:outline-none placeholder:text-[#E8414A]/40"
+                                className="w-12 bg-[#D98B2B]/10 border border-[#D98B2B]/30 rounded-lg py-1.5 text-center text-xs font-bold text-[#D98B2B] focus:outline-none placeholder:text-[#D98B2B]/40"
                               />
                             </div>
                           )}
@@ -352,7 +352,7 @@ export default function LogPastWorkoutPage() {
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-between mt-6 pt-6 border-t border-[#2A2B2F]">
+                  <div className="flex items-center justify-between mt-6 pt-6 border-t border-[#23242A]">
                     <button 
                       onClick={() => {
                         const n = [...exercises];
@@ -370,7 +370,7 @@ export default function LogPastWorkoutPage() {
                         n[eIdx].sets.push({ repsDone: 0, weightUsed: 0, restSecondsTaken: 60, assisted: false, assistedAtRep: 0 });
                         setExercises(n);
                       }}
-                      className="text-[11px] font-bold text-[#E8414A] hover:text-[#D62C35] uppercase tracking-widest transition-colors"
+                      className="text-[11px] font-bold text-[#D98B2B] hover:text-[#EAA13F] uppercase tracking-widest transition-colors"
                     >
                       + Add Set
                     </button>

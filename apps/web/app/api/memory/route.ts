@@ -1,12 +1,15 @@
+import mongoose from "mongoose";
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
 import { apiSuccess, apiError } from "@/lib/apiResponse";
+import { PersonalMemory } from "@/server/db/models/PersonalMemory";
 import {
   MemoryRepository,
   MemoryDomain,
   MemoryType,
   MemoryFormationPipeline,
 } from "@life-os/execution-kernel";
+import { PostMemorySchema, sanitizeLeanMemoryForApi, sanitizeMemoryForApi } from "./memoryApiHelpers";
 
 export async function GET(req: Request) {
   try {
@@ -15,7 +18,7 @@ export async function GET(req: Request) {
       return apiError("Unauthorized", "UNAUTHORIZED", 401);
     }
 
-    const userId = (session!.user as any).id;
+    const userId = String((session!.user as any).id);
     await connectDB();
 
     const url = new URL(req.url);
@@ -38,25 +41,36 @@ export async function GET(req: Request) {
       return apiSuccess({
         count: searchResults.length,
         memories: searchResults.map((r) => ({
-          ...r.memory,
+          ...sanitizeMemoryForApi(r.memory),
           searchScore: r.finalScore,
           explanation: r.explanation,
         })),
       });
     }
 
-    // Default listing via hybrid search with empty text to fetch candidates
-    const results = await repo.search({
-      userId,
-      domain: domain || undefined,
-      memoryType: memoryType || undefined,
-      includeArchived,
-      limit: 50,
-    });
+    const tenantUserId = mongoose.Types.ObjectId.isValid(userId)
+      ? new mongoose.Types.ObjectId(userId)
+      : userId;
+
+    const filter: Record<string, any> = {
+      userId: tenantUserId,
+      lifecycleStatus: { $nin: ["quarantined", "superseded"] },
+    };
+    if (!includeArchived) {
+      filter.isArchived = { $ne: true };
+    }
+    if (domain) filter.domain = domain;
+    if (memoryType) filter.memoryType = memoryType;
+
+    const docs = await PersonalMemory.find(filter)
+      .select("-embedding -embedding384")
+      .sort({ lastReinforcedAt: -1, createdAt: -1 })
+      .limit(100)
+      .lean();
 
     return apiSuccess({
-      count: results.length,
-      memories: results.map((r) => r.memory),
+      count: docs.length,
+      memories: docs.map(sanitizeLeanMemoryForApi),
     });
   } catch (err: any) {
     console.error("GET /api/memory error:", err);
@@ -71,28 +85,30 @@ export async function POST(req: Request) {
       return apiError("Unauthorized", "UNAUTHORIZED", 401);
     }
 
-    const userId = (session!.user as any).id;
+    const userId = String((session!.user as any).id);
     await connectDB();
 
-    const body = await req.json();
-    const { content, summary, domain, memoryType } = body;
-
-    if (!content || typeof content !== "string" || content.trim().length === 0) {
-      return apiError("Memory content is required", "BAD_REQUEST", 400);
+    const rawBody = await req.json();
+    const parsed = PostMemorySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return apiError(parsed.error.issues[0]?.message || "Invalid memory payload", "BAD_REQUEST", 400);
     }
+
+    const { content, summary, domain, memoryType, slotKey } = parsed.data;
 
     // User explicitly adding/correcting memory (epistemic source = explicit_user_statement)
     const pipeline = MemoryFormationPipeline.getInstance();
     const result = await pipeline.processConversationTurn({
       userId,
-      userMessage: content.trim(),
+      userMessage: content,
       domainHint: domain,
       explicitMemory: {
-        content: content.trim(),
-        summary: typeof summary === "string" ? summary.trim() : undefined,
-        domain: domain || undefined,
-        memoryType: memoryType || undefined,
-      },
+        content,
+        summary,
+        domain,
+        memoryType,
+        ...(slotKey ? { slotKey } : {}),
+      } as any,
     });
 
     return apiSuccess(result, 201);

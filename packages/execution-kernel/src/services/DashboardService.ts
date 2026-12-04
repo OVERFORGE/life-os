@@ -39,6 +39,11 @@ export class DashboardService {
       generationTimestamp: telemetryPayload.generationTimestamp,
       quality: telemetryPayload.telemetryQuality,
       observations: telemetryPayload.observations,
+      dailyLogs: telemetryPayload.raw14DayLogs,
+      tasks: telemetryPayload.activeTasks,
+      goals: telemetryPayload.activeGoals,
+      personalBaseline: telemetryPayload.personalBaseline ?? null,
+      sleepRecovery: telemetryPayload.sleepRecovery ?? null,
       graphSnapshot,
     });
 

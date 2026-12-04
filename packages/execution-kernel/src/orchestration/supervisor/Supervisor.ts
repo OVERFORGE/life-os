@@ -60,6 +60,11 @@ export interface SupervisorResponse {
     primaryClassification: string;
     operationsCount: number;
     hasOperations: boolean;
+    memorySignals?: {
+      containsPersonalContext: boolean;
+      isTransientOnly: boolean;
+      suggestedSensitivity?: "normal" | "sensitive";
+    };
   };
 }
 

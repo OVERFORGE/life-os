@@ -265,6 +265,12 @@ export interface ClarificationGuidance {
   options?: string[];
 }
 
+export interface MemoryTurnSignals {
+  containsPersonalContext: boolean;
+  isTransientOnly: boolean;
+  suggestedSensitivity?: "normal" | "sensitive";
+}
+
 export interface SemanticTurn {
   // Provenance & Replay Boundary
   turnId: string;
@@ -291,6 +297,7 @@ export interface SemanticTurn {
   relevanceDomains?: IntentRelevanceDomain[];
   objectiveComplexity?: "SIMPLE" | "INVESTIGATIVE" | "MULTI_STEP";
   informationNeed?: string;
+  memorySignals?: MemoryTurnSignals;
 
   // Fail-closed provider outage marker (prevents silent fallback to CASUAL_DIALOGUE)
   providerUnavailable?: {

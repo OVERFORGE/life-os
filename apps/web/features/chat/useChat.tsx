@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import {
+  CACHE_TTLS,
+  getCacheEntry,
+  invalidateCacheByTags,
+  setCacheEntry,
+} from "@/lib/clientCache";
 import {
   SseStreamParser,
   createInitialChatStreamState,
@@ -36,11 +42,13 @@ export interface ChatMessageItem {
 
 interface UseChatOptions {
   conversationId?: string | null;
+  incognito?: boolean;
   onMessageSent?: () => void;
 }
 
 export function useChat(options?: UseChatOptions) {
   const conversationId = options?.conversationId;
+  const incognito = Boolean(options?.incognito);
   const onMessageSent = options?.onMessageSent;
 
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -64,13 +72,23 @@ export function useChat(options?: UseChatOptions) {
   }, []);
 
   // Load message history whenever active conversationId changes
-  const loadHistory = useCallback(async (id: string) => {
+  const loadHistory = useCallback(async (id: string, force = false) => {
+    const cacheKey = `chat:messages:${id}`;
+    const cached = getCacheEntry<ChatMessageItem[]>(cacheKey);
+    if (cached && Array.isArray(cached.data)) {
+      setMessages(cached.data);
+      if (!force && cached.isFresh) {
+        setIsLoadingHistory(false);
+        return;
+      }
+    }
+
     historyAbortRef.current?.abort();
     const historyController = new AbortController();
     historyAbortRef.current = historyController;
 
     try {
-      setIsLoadingHistory(true);
+      if (!cached) setIsLoadingHistory(true);
       const res = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
         signal: historyController.signal,
       });
@@ -96,6 +114,10 @@ export function useChat(options?: UseChatOptions) {
         taskCard: m.taskCard,
       }));
       setMessages(history);
+      setCacheEntry(cacheKey, history, {
+        ...CACHE_TTLS.conversations,
+        tags: ["conversations"],
+      });
     } catch (err: any) {
       if (err?.name !== "AbortError") {
         console.warn("[USE_CHAT] Error loading history for conversation:", id, err);
@@ -108,6 +130,18 @@ export function useChat(options?: UseChatOptions) {
     }
   }, []);
 
+  const useIsomorphicLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!conversationId) return;
+    const cached = getCacheEntry<ChatMessageItem[]>(`chat:messages:${conversationId}`);
+    if (cached && Array.isArray(cached.data)) {
+      setMessages(cached.data);
+      setIsLoadingHistory(false);
+    }
+  }, [conversationId]);
+
   useEffect(() => {
     // Cancel any active stream when switching conversations so stale chunks never leak
     abortControllerRef.current?.abort();
@@ -119,7 +153,7 @@ export function useChat(options?: UseChatOptions) {
       if (cancelled) return;
       setIsStreaming(false);
       if (conversationId) {
-        void loadHistory(conversationId);
+        void loadHistory(conversationId, false);
       } else {
         setMessages([]);
       }
@@ -207,6 +241,7 @@ export function useChat(options?: UseChatOptions) {
             message: trimmed,
             model: selectedModel,
             mode: "general",
+            incognito,
             streamFormat: "events",
             timezone: localTz,
           }),
@@ -254,8 +289,20 @@ export function useChat(options?: UseChatOptions) {
           streamState = { ...streamState, turnStatus: "completed", statusPhase: "completed" };
         }
         updateBubble();
+        if (!incognito && conversationId) {
+          setMessages((prev) => {
+            setCacheEntry(`chat:messages:${conversationId}`, prev, {
+              ...CACHE_TTLS.conversations,
+              tags: ["conversations"],
+            });
+            return prev;
+          });
+        }
+        if (streamState.toolActivities.length > 0) {
+          invalidateCacheByTags(["tasks", "calendar", "goals", "memory", "dashboard", "surface"]);
+        }
         if (hadPendingTaskCard && conversationId) {
-          await loadHistory(activeId);
+          await loadHistory(activeId, true);
         }
         onMessageSent?.();
       } catch (err: any) {
@@ -316,28 +363,38 @@ export function useChat(options?: UseChatOptions) {
         throw new Error(data?.error || "Failed to update task draft");
       }
 
-      setMessages((prev) =>
-        prev.map((m) => {
+      setMessages((prev) => {
+        const next = prev.map((m) => {
           if (m.taskCard?.actionId !== actionId) return m;
           if (decision === "cancel") {
             return {
               ...m,
-              taskCard: { ...m.taskCard, status: "cancelled" },
+              taskCard: { ...m.taskCard, status: "cancelled" as const },
             };
           }
           return {
             ...m,
             taskCard: data.taskCard || {
               ...m.taskCard,
-              status: "created",
+              status: "created" as const,
               taskId: data.taskId,
             },
           };
-        })
-      );
+        });
+        if (!incognito && conversationId) {
+          setCacheEntry(`chat:messages:${conversationId}`, next, {
+            ...CACHE_TTLS.conversations,
+            tags: ["conversations"],
+          });
+        }
+        return next;
+      });
+      if (decision === "confirm") {
+        invalidateCacheByTags(["tasks", "calendar", "dashboard", "surface"]);
+      }
       onMessageSent?.();
     },
-    [conversationId, onMessageSent]
+    [conversationId, incognito, onMessageSent]
   );
 
   return {
@@ -351,7 +408,7 @@ export function useChat(options?: UseChatOptions) {
     stopGeneration,
     submitTaskDraft,
     reload: () => {
-      if (conversationId) loadHistory(conversationId);
+      if (conversationId) loadHistory(conversationId, true);
     },
   };
 }

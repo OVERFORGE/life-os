@@ -44,9 +44,13 @@ export class DashboardDTOMapper implements IKernelProjectionMapper<DashboardDTO>
     // Global load score = mean pressure across all engine-computed goals.
     // Previous formula (readyCount*10 + blockedCount*20) saturated at 100 with just 10 ready nodes.
     // Mean pressure correctly reflects actual goal execution burden from GoalPressureEngineV2.
-    const globalLoadScore = goalPressures.length > 0
-      ? Math.round(goalPressures.reduce((sum, gp) => sum + gp.pressureScore, 0) / goalPressures.length)
-      : 0;
+    const canonicalGlobal = snapshot.subsystems.globalGoalPressure?.globalPressureScore;
+    const globalLoadScore =
+      typeof canonicalGlobal === "number"
+        ? Math.round(canonicalGlobal)
+        : goalPressures.length > 0
+          ? Math.round(goalPressures.reduce((sum, gp) => sum + gp.pressureScore, 0) / goalPressures.length)
+          : 0;
 
     let mode: "stable" | "underutilized" | "overloaded" = "stable";
     if (globalLoadScore > 65) mode = "overloaded";

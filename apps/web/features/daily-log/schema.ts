@@ -57,16 +57,22 @@ export const DailyLogSchema = z.object({
     })
     .optional(),
 
-  planning: z.object({
-    plannedTasks: z.number().optional(),
-    completedTasks: z.number().optional(),
-    reasonNotCompleted: z.string().optional(),
-  }),
+  planning: z
+    .object({
+      plannedTasks: z.number().optional(),
+      completedTasks: z.number().optional(),
+      reasonNotCompleted: z.string().optional(),
+    })
+    .optional(),
 
-  reflection: z.object({
-    win: z.string().optional(),
-    mistake: z.string().optional(),
-    learned: z.string().optional(),
-    bothering: z.string().optional(),
-  }),
+  reflection: z
+    .object({
+      win: z.string().optional(),
+      mistake: z.string().optional(),
+      learned: z.string().optional(),
+      bothering: z.string().optional(),
+    })
+    .optional(),
+}).refine((d) => Object.keys(d).length > 0, {
+  message: "At least one log section is required",
 });

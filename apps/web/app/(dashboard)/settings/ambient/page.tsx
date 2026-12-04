@@ -147,7 +147,7 @@ export default function AmbientSettingsPage() {
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-          <Sparkles className="w-6 h-6 text-[#E8414A]" />
+          <Sparkles className="w-6 h-6 text-[#D98B2B]" />
           Aven & Ambient Interaction
         </h1>
         <p className="text-sm text-gray-400 mt-1">
@@ -159,7 +159,7 @@ export default function AmbientSettingsPage() {
       <div className="bg-[#161618] border border-[#2A2B2F] rounded-2xl p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#E8414A] border border-[#2A2B2F]">
+            <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#D98B2B] border border-[#2A2B2F]">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
@@ -187,7 +187,7 @@ export default function AmbientSettingsPage() {
               onChange={(e) => handleHudToggle(e.target.checked)}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-[#2A2B2F] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#E8414A]"></div>
+            <div className="w-11 h-6 bg-[#2A2B2F] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#D98B2B]"></div>
           </label>
         </div>
 
@@ -211,7 +211,7 @@ export default function AmbientSettingsPage() {
       <div className="bg-[#161618] border border-[#2A2B2F] rounded-2xl p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#E8414A] border border-[#2A2B2F]">
+            <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#D98B2B] border border-[#2A2B2F]">
               <Bell className="w-5 h-5" />
             </div>
             <div>
@@ -228,7 +228,7 @@ export default function AmbientSettingsPage() {
               onChange={(e) => toggleNotifications(e.target.checked)}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-[#2A2B2F] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#E8414A]"></div>
+            <div className="w-11 h-6 bg-[#2A2B2F] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#D98B2B]"></div>
           </label>
         </div>
       </div>
@@ -236,11 +236,11 @@ export default function AmbientSettingsPage() {
       {/* Surface 2: Desktop Integration */}
       <div className="bg-[#161618] border border-[#2A2B2F] rounded-2xl p-5 space-y-5">
         <div className="flex items-center space-x-3">
-          <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#E8414A] border border-[#2A2B2F]">
+          <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#D98B2B] border border-[#2A2B2F]">
             <Laptop className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-white">Desktop Presence (Tauri)</h2>
+            <h2 className="text-sm font-semibold text-white">Desktop Presence</h2>
             <p className="text-xs text-gray-400">
               Native system tray and universal hotkey for instant access from any application.
             </p>
@@ -258,7 +258,7 @@ export default function AmbientSettingsPage() {
               type="checkbox"
               checked={desktopTrayEnabled}
               onChange={(e) => saveSetting("lifeos_ambient_tray", e.target.checked, setDesktopTrayEnabled)}
-              className="w-4 h-4 accent-[#E8414A] rounded"
+              className="w-4 h-4 accent-[#D98B2B] rounded"
             />
           </div>
 
@@ -272,7 +272,7 @@ export default function AmbientSettingsPage() {
               type="checkbox"
               checked={globalShortcutEnabled}
               onChange={(e) => saveSetting("lifeos_ambient_hotkeys", e.target.checked, setGlobalShortcutEnabled)}
-              className="w-4 h-4 accent-[#E8414A] rounded"
+              className="w-4 h-4 accent-[#D98B2B] rounded"
             />
           </div>
         </div>
@@ -282,7 +282,7 @@ export default function AmbientSettingsPage() {
       <div className="bg-[#161618] border border-[#2A2B2F] rounded-2xl p-5 space-y-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#E8414A] border border-[#2A2B2F]">
+            <div className="p-2.5 rounded-xl bg-[#1F2023] text-[#D98B2B] border border-[#2A2B2F]">
               <Mic className="w-5 h-5" />
             </div>
             <div>
@@ -299,7 +299,7 @@ export default function AmbientSettingsPage() {
               onChange={(e) => handleWakeWordToggle(e.target.checked)}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-[#2A2B2F] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#E8414A]"></div>
+            <div className="w-11 h-6 bg-[#2A2B2F] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#D98B2B]"></div>
           </label>
         </div>
 
@@ -311,27 +311,27 @@ export default function AmbientSettingsPage() {
               <div 
                 onClick={() => setHeyAvenEnabled(!heyAvenEnabled)}
                 className={`p-3 rounded-xl border cursor-pointer transition flex items-center justify-between ${
-                  heyAvenEnabled ? "bg-[#1F2023] border-[#E8414A]/60 text-white" : "border-[#2A2B2F] text-gray-500"
+                  heyAvenEnabled ? "bg-[#1F2023] border-[#D98B2B]/60 text-white" : "border-[#2A2B2F] text-gray-500"
                 }`}
               >
                 <div>
                   <div className="text-xs font-semibold">"Hey Aven"</div>
                   <div className="text-[10px] text-gray-400">Recommended • High noise resistance</div>
                 </div>
-                {heyAvenEnabled && <Check className="w-4 h-4 text-[#E8414A]" />}
+                {heyAvenEnabled && <Check className="w-4 h-4 text-[#D98B2B]" />}
               </div>
 
               <div 
                 onClick={() => setAvenEnabled(!avenEnabled)}
                 className={`p-3 rounded-xl border cursor-pointer transition flex items-center justify-between ${
-                  avenEnabled ? "bg-[#1F2023] border-[#E8414A]/60 text-white" : "border-[#2A2B2F] text-gray-500"
+                  avenEnabled ? "bg-[#1F2023] border-[#D98B2B]/60 text-white" : "border-[#2A2B2F] text-gray-500"
                 }`}
               >
                 <div>
                   <div className="text-xs font-semibold">"Aven"</div>
                   <div className="text-[10px] text-gray-400">Fast single word • Desk environments</div>
                 </div>
-                {avenEnabled && <Check className="w-4 h-4 text-[#E8414A]" />}
+                {avenEnabled && <Check className="w-4 h-4 text-[#D98B2B]" />}
               </div>
             </div>
           </div>
@@ -341,7 +341,7 @@ export default function AmbientSettingsPage() {
         <div className="p-4 rounded-xl bg-[#1A1A1D] border border-[#2A2B2F] space-y-3">
           <div className="flex items-center justify-between">
             <div className="text-xs font-medium text-gray-300 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#E8414A]" />
+              <ShieldCheck className="w-4 h-4 text-[#D98B2B]" />
               Local Privacy Guarantee
             </div>
             <button
@@ -361,7 +361,7 @@ export default function AmbientSettingsPage() {
           {micStatus === "TESTING" && (
             <div className="w-full bg-[#2A2B2F] h-2 rounded-full overflow-hidden">
               <div 
-                className="bg-[#E8414A] h-full transition-all duration-100"
+                className="bg-[#D98B2B] h-full transition-all duration-100"
                 style={{ width: `${micVolume}%` }}
               />
             </div>
@@ -375,7 +375,7 @@ export default function AmbientSettingsPage() {
           )}
 
           {micStatus === "DENIED" && (
-            <div className="text-[11px] text-[#E8414A] flex items-center gap-1.5 font-medium">
+            <div className="text-[11px] text-[#D98B2B] flex items-center gap-1.5 font-medium">
               <AlertCircle className="w-3.5 h-3.5" />
               Microphone access denied. Please grant permission in browser settings.
             </div>

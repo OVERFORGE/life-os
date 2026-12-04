@@ -48,11 +48,12 @@ export interface TelemetryPayload {
 
 function inferScale(log: DailyLogData): 5 | 10 {
   if (log.mental?.scaleVersion === 10) return 10;
-  if (log.mental?.scaleVersion === 5) return 5;
   const vals = [log.mental?.mood, log.mental?.energy, log.mental?.stress].filter(
     (v): v is number => typeof v === "number" && Number.isFinite(v)
   );
-  return vals.some((v) => v > 5) ? 10 : 5;
+  if (vals.some((v) => v > 5)) return 10;
+  if (log.mental?.scaleVersion === 5) return 5;
+  return 5;
 }
 
 function computeFieldCompleteness(logs: DailyLogData[]): number {
@@ -140,8 +141,29 @@ function buildBaselineAndSleep(
   return { personalBaseline, sleepRecovery };
 }
 
+export interface TelemetryIngestionServiceDependencies {
+  dailyLogRepo?: DailyLogRepository;
+  taskRepo?: TaskRepository;
+  goalRepo?: GoalRepository;
+  eraRepo?: EraRepository;
+  observationPipeline?: ObservationPipeline;
+}
+
 export class TelemetryIngestionService {
   private static instance: TelemetryIngestionService;
+  private dailyLogRepo?: DailyLogRepository;
+  private taskRepo?: TaskRepository;
+  private goalRepo?: GoalRepository;
+  private eraRepo?: EraRepository;
+  private observationPipeline?: ObservationPipeline;
+
+  constructor(deps?: TelemetryIngestionServiceDependencies) {
+    this.dailyLogRepo = deps?.dailyLogRepo;
+    this.taskRepo = deps?.taskRepo;
+    this.goalRepo = deps?.goalRepo;
+    this.eraRepo = deps?.eraRepo;
+    this.observationPipeline = deps?.observationPipeline;
+  }
 
   static getInstance(): TelemetryIngestionService {
     if (!TelemetryIngestionService.instance) {
@@ -155,19 +177,24 @@ export class TelemetryIngestionService {
     const initialNow = targetTimestamp ?? Date.now();
     const windowStartMs = initialNow - windowDays * 24 * 60 * 60 * 1000;
 
+    const dailyLogRepo = this.dailyLogRepo || DailyLogRepository.getInstance();
+    const taskRepo = this.taskRepo || TaskRepository.getInstance();
+    const goalRepo = this.goalRepo || GoalRepository.getInstance();
+    const eraRepo = this.eraRepo || EraRepository.getInstance();
+    const observationPipeline = this.observationPipeline || ObservationPipeline.getInstance();
+
     const [raw14DayLogs, baselineLogs, activeTasks, activeGoals, activeEra, passiveObservations] =
       await Promise.all([
-        DailyLogRepository.getInstance().findLogsForWindow(userId, windowDays, targetTimestamp),
-        DailyLogRepository.getInstance().findLogsForBaseline(userId, 120, targetTimestamp),
-        TaskRepository.getInstance().findAllActiveTasks(userId),
-        GoalRepository.getInstance().findAllActiveGoals(userId),
-        EraRepository.getInstance().findActiveEra(userId),
-        ObservationPipeline.getInstance().getObservationsForWindow(userId, windowStartMs, initialNow),
+        dailyLogRepo.findLogsForWindow(userId, windowDays, targetTimestamp),
+        dailyLogRepo.findLogsForBaseline(userId, 120, targetTimestamp),
+        taskRepo.findAllActiveTasks(userId),
+        goalRepo.findAllActiveGoals(userId),
+        eraRepo.findActiveEra(userId),
+        observationPipeline.getObservationsForWindow(userId, windowStartMs, initialNow),
       ]);
 
     const logDates = raw14DayLogs.filter((l) => Boolean(l.date)).map((l) => new Date(l.date));
-    const latestLogTime = logDates.length > 0 ? Math.max(...logDates.map((d) => d.getTime())) : initialNow;
-    const generationTimestamp = targetTimestamp ?? (latestLogTime > 0 ? latestLogTime : initialNow);
+    const generationTimestamp = targetTimestamp ?? initialNow;
 
     const completeness = computeFieldCompleteness(raw14DayLogs);
     const telemetryQuality = calculateTelemetryQuality(logDates, windowDays, completeness, generationTimestamp);

@@ -2,6 +2,8 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { SseStreamParser } from "../chat/sseStreamParser";
+import { encodeAudioBlobToWav16k } from "./audioWav";
+import { getCacheEntry } from "@/lib/clientCache";
 
 export type VoiceStatus =
   | "idle"
@@ -114,11 +116,15 @@ function getBestRecordingMimeType(): string {
 
 interface UseRealtimeVoiceProps {
   conversationId?: string | null;
+  enginePreference?: "auto" | "local" | "cloud";
+  localVoice?: string;
   onTurnComplete?: (userMsg: string, assistantReply: string) => void;
 }
 
 export function useRealtimeVoice({
   conversationId,
+  enginePreference = "auto",
+  localVoice = "bm_george",
   onTurnComplete,
 }: UseRealtimeVoiceProps = {}) {
   const [status, setStatus] = useState<VoiceStatus>("idle");
@@ -129,12 +135,23 @@ export function useRealtimeVoice({
   const [userTranscript, setUserTranscript] = useState<string>("");
   const [assistantTranscript, setAssistantTranscript] = useState<string>("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [activeEngine, setActiveEngine] = useState<"local" | "cloud" | null>(null);
 
   // Stable prop & state mirrors
   const isMutedRef = useRef<boolean>(false);
   const selectedVoiceRef = useRef<string>("en-GB-RyanNeural");
+  const enginePreferenceRef = useRef<"auto" | "local" | "cloud">(enginePreference);
+  const localVoiceRef = useRef<string>(localVoice);
   const conversationIdRef = useRef<string | null | undefined>(conversationId);
   const onTurnCompleteRef = useRef<typeof onTurnComplete>(onTurnComplete);
+
+  useEffect(() => {
+    enginePreferenceRef.current = enginePreference;
+  }, [enginePreference]);
+
+  useEffect(() => {
+    localVoiceRef.current = localVoice;
+  }, [localVoice]);
 
   useEffect(() => {
     isMutedRef.current = isMuted;
@@ -461,10 +478,25 @@ export function useRealtimeVoice({
       inFlightTTSCountRef.current++;
       try {
         console.log(`[VOICE_TTS] Synthesizing [${index}]: "${clean}"`);
-        const res = await fetch(
-          `/api/voice/tts?text=${encodeURIComponent(clean)}&voice=${encodeURIComponent(voice)}`,
-          { signal }
-        );
+        const cachedProfile = getCacheEntry<{ name?: string; preferences?: { phoneticName?: string } }>("settings:profile")?.data;
+        const params = new URLSearchParams({
+          text: clean,
+          voice,
+          engine: enginePreferenceRef.current,
+          localVoice: localVoiceRef.current,
+        });
+        if (cachedProfile?.preferences?.phoneticName) {
+          params.set("phoneticName", cachedProfile.preferences.phoneticName);
+        }
+        if (cachedProfile?.name) {
+          params.set("userName", cachedProfile.name);
+        }
+        const res = await fetch(`/api/voice/tts?${params.toString()}`, { signal });
+
+        const responseEngine = res.headers.get("x-lifeos-voice-engine");
+        if (responseEngine === "local" || responseEngine === "cloud") {
+          setActiveEngine(responseEngine);
+        }
 
         if (!res.ok) {
           console.warn("[VOICE_TTS] TTS fetch returned status:", res.status);
@@ -801,9 +833,18 @@ export function useRealtimeVoice({
       }
 
       try {
+        let uploadBlob: Blob = audioBlob;
+        let filename = mimeType.includes("mp4") ? "user_speech.mp4" : "user_speech.webm";
+        try {
+          uploadBlob = await encodeAudioBlobToWav16k(audioBlob);
+          filename = "user_speech.wav";
+        } catch (wavErr) {
+          console.warn("[VOICE] WAV conversion skipped, using original blob:", wavErr);
+        }
+
         const formData = new FormData();
-        const ext = mimeType.includes("mp4") ? "mp4" : "webm";
-        formData.append("file", audioBlob, `user_speech.${ext}`);
+        formData.append("file", uploadBlob, filename);
+        formData.append("engine", enginePreferenceRef.current);
 
         const res = await fetch("/api/voice/transcribe", {
           method: "POST",
@@ -820,8 +861,11 @@ export function useRealtimeVoice({
         }
 
         const data = await res.json();
+        if (data.engine === "local" || data.engine === "cloud") {
+          setActiveEngine(data.engine);
+        }
         const rawTranscript = (data.text || "").trim();
-        console.log(`[VOICE] Whisper transcribed in ${data.durationMs}ms: "${rawTranscript}"`);
+        console.log(`[VOICE] Whisper (${data.engine || "cloud"}) transcribed in ${data.durationMs}ms: "${rawTranscript}"`);
 
         if (rawTranscript.length > 0) {
           await processUserSpeech(rawTranscript);
@@ -1182,6 +1226,7 @@ export function useRealtimeVoice({
     userTranscript,
     assistantTranscript,
     errorMessage,
+    activeEngine,
     startSession,
     endSession,
     toggleMute,

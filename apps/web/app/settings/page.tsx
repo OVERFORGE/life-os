@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plug,
@@ -50,20 +50,42 @@ import {
   Flame,
   RotateCcw,
   X,
+  Code2,
+  Cpu,
 } from "lucide-react";
 import { signOut, useSession } from "next-auth/react";
-import { startWakeWord, stopWakeWord, setHudEnabled, toggleHudWindow } from "@/lib/desktopBridge";
+import {
+  startWakeWord,
+  stopWakeWord,
+  setHudEnabled,
+  toggleHudWindow,
+  broadcastStateChange,
+  subscribeStateChanged,
+  openExternalUrl,
+} from "@/lib/desktopBridge";
+import {
+  CACHE_TTLS,
+  clearAllClientCache,
+  getCacheEntry,
+  getClientCacheStats,
+  invalidateCacheByTags,
+  setCacheEntry,
+} from "@/lib/clientCache";
+import { ProviderBrandIcon } from "@/features/settings/ProviderBrandIcon";
+import { VoiceModelsPanel } from "@/features/settings/VoiceModelsPanel";
 
 type SettingsCategory =
   | "connections"
   | "personalization"
+  | "models"
   | "ambient"
   | "locations"
   | "signals"
   | "devices"
   | "weights"
   | "categories"
-  | "privacy";
+  | "privacy"
+  | "developer";
 
 interface UserProfile {
   name?: string;
@@ -164,6 +186,171 @@ export default function SettingsWorkspace() {
   const [loadingUser, setLoadingUser] = useState(true);
   const [savingGlobal, setSavingGlobal] = useState(false);
   const [notification, setNotification] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [memoryStats, setMemoryStats] = useState<{
+    totalMemories: number;
+    activeMemories: number;
+    quarantinedMemories: number;
+    entitiesCount: number;
+    edgesCount: number;
+    sourcesCount: number;
+    estimatedBytes: number;
+  } | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [purgingMemory, setPurgingMemory] = useState(false);
+  const [devPreviewKind, setDevPreviewKind] = useState<
+    "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN" | null
+  >(null);
+
+  useEffect(() => {
+    const unsub = subscribeStateChanged((payload) => {
+      if (payload?.event === "lifeos:dev-tray-preview-cleared") {
+        setDevPreviewKind(null);
+      }
+    });
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+        bc = new BroadcastChannel("lifeos_dev_preview");
+        bc.onmessage = (event) => {
+          if (event.data?.type === "lifeos:dev-tray-preview-cleared") {
+            setDevPreviewKind(null);
+          }
+        };
+      }
+    } catch {}
+    return () => {
+      unsub();
+      bc?.close();
+    };
+  }, []);
+
+  const toggleDevTrayPreview = (
+    target: "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN"
+  ) => {
+    const next = devPreviewKind === target ? null : target;
+    setDevPreviewKind(next);
+    void broadcastStateChange({
+      tags: [],
+      deliverySeq: Date.now(),
+      event: "lifeos:dev-tray-preview",
+      data: { kind: next },
+    });
+    try {
+      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+        const ch = new BroadcastChannel("lifeos_dev_preview");
+        ch.postMessage({ type: "lifeos:dev-tray-preview", kind: next });
+        ch.close();
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tab = new URLSearchParams(window.location.search).get("tab") as SettingsCategory | null;
+    if (
+      tab &&
+      [
+        "connections",
+        "personalization",
+        "models",
+        "ambient",
+        "locations",
+        "signals",
+        "devices",
+        "weights",
+        "categories",
+        "privacy",
+        "developer",
+      ].includes(tab)
+    ) {
+      setActiveTab(tab);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "privacy") return;
+    setCacheStats(getClientCacheStats());
+    const cachedStats = getCacheEntry<any>("settings:memory-stats");
+    if (cachedStats?.data) {
+      setMemoryStats(cachedStats.data);
+      if (cachedStats.isFresh) return;
+    }
+    let active = true;
+    fetch("/api/memory/stats")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (active && res?.data) {
+          setMemoryStats(res.data);
+          setCacheEntry("settings:memory-stats", res.data, {
+            ...CACHE_TTLS.settings,
+            tags: ["settings", "memory"],
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
+
+  const handleExportMemory = async (format: "json" | "markdown") => {
+    setExportingFormat(format);
+    try {
+      const res = await fetch(`/api/memory/export?format=${format}`);
+      if (!res.ok) throw new Error("Export failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download =
+        format === "markdown"
+          ? `lifeos-memory-archive-${new Date().toISOString().slice(0, 10)}.md`
+          : `lifeos-memory-export-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNotification({ type: "success", message: `Personal memory ${format.toUpperCase()} export downloaded.` });
+    } catch {
+      setNotification({ type: "error", message: "Could not export personal memories." });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handlePurgeMemories = async () => {
+    setPurgingMemory(true);
+    try {
+      const res = await fetch("/api/memory/purge", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, includeConversations: false }),
+      });
+      if (!res.ok) throw new Error("Purge failed");
+      setConfirmPurge(false);
+      const emptyStats = {
+        totalMemories: 0,
+        activeMemories: 0,
+        quarantinedMemories: 0,
+        entitiesCount: 0,
+        edgesCount: 0,
+        sourcesCount: 0,
+        estimatedBytes: 0,
+      };
+      setMemoryStats(emptyStats);
+      setCacheEntry("settings:memory-stats", emptyStats, {
+        ...CACHE_TTLS.settings,
+        tags: ["settings", "memory"],
+      });
+      invalidateCacheByTags(["memory"]);
+      setNotification({ type: "success", message: "All saved memories permanently deleted." });
+    } catch {
+      setNotification({ type: "error", message: "Failed to delete saved memories." });
+    } finally {
+      setPurgingMemory(false);
+    }
+  };
 
   // -------------------------------------------------------------
   // TAB 1: CONNECTIONS STATE
@@ -171,19 +358,19 @@ export default function SettingsWorkspace() {
   const [connectedProviders, setConnectedProviders] = useState<ConnectedProvider[]>([]);
   const [availableProviders, setAvailableProviders] = useState<AvailableProvider[]>([]);
   const [loadingConnections, setLoadingConnections] = useState(false);
-  const [selectedProviderModal, setSelectedProviderModal] = useState<ConnectedProvider | null>(null);
-  const [tokenInput, setTokenInput] = useState("");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
-
-  // Calendar Destination & Conflict Rules
-  const [defaultCalendar, setDefaultCalendar] = useState("native");
-  const [conflictStrategy, setConflictStrategy] = useState("non-destructive");
+  const [waitingOAuthProvider, setWaitingOAuthProvider] = useState<string | null>(null);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const [cacheStats, setCacheStats] = useState<{ entryCount: number; estimatedBytes: number }>({
+    entryCount: 0,
+    estimatedBytes: 0,
+  });
 
   // -------------------------------------------------------------
   // TAB 2: PERSONALIZATION & VOICE STATE
   // -------------------------------------------------------------
-  const [displayName, setDisplayName] = useState("Arjun Mehta");
-  const [phoneticName, setPhoneticName] = useState("/ɑːrˈdʒuːn/");
+  const [displayName, setDisplayName] = useState("");
+  const [phoneticName, setPhoneticName] = useState("");
   const [pronunciationPreference, setPronunciationPreference] = useState<"auto" | "custom" | "voice_sample">("auto");
   const [rolloverHour, setRolloverHour] = useState(4);
   const [reminderEnabled, setReminderEnabled] = useState(true);
@@ -265,47 +452,130 @@ export default function SettingsWorkspace() {
   // DATA LOADERS & SYNC LIFECYCLE
   // =============================================================
 
-  // 1. Load User Profile
-  const loadUserProfile = useCallback(async () => {
-    try {
-      setLoadingUser(true);
-      const res = await fetch("/api/user");
-      if (res.ok) {
-        const data = await res.json();
-        setUser(data);
-        if (data.name) setDisplayName(data.name);
-        if (data.dietMode) setDietMode(data.dietMode);
-        if (data.maintenanceCalories) setMaintenanceCals(data.maintenanceCalories);
+  const applyUserProfile = useCallback((data: UserProfile) => {
+    setUser(data);
+    if (data.name) setDisplayName(data.name);
+    if (data.dietMode) setDietMode(data.dietMode);
+    if (data.maintenanceCalories) setMaintenanceCals(data.maintenanceCalories);
 
-        const prefs = data.preferences || {};
-        if (prefs.phoneticName) setPhoneticName(prefs.phoneticName);
-        if (prefs.pronunciationPreference) setPronunciationPreference(prefs.pronunciationPreference);
-        if (prefs.dayRolloverHour !== undefined) setRolloverHour(prefs.dayRolloverHour);
-        if (prefs.weightReminderEnabled !== undefined) setReminderEnabled(prefs.weightReminderEnabled);
-        if (prefs.weightReminderDay !== undefined) setReminderDay(prefs.weightReminderDay);
-        if (prefs.weightReminderHour !== undefined) setReminderHour(prefs.weightReminderHour);
-        if (prefs.savedLocations) setLocations(prefs.savedLocations);
+    const prefs = data.preferences || {};
+    if (prefs.phoneticName !== undefined) setPhoneticName(prefs.phoneticName || "");
+    if (prefs.pronunciationPreference) setPronunciationPreference(prefs.pronunciationPreference);
+    if (prefs.dayRolloverHour !== undefined) setRolloverHour(prefs.dayRolloverHour);
+    if (prefs.weightReminderEnabled !== undefined) setReminderEnabled(prefs.weightReminderEnabled);
+    if (prefs.weightReminderDay !== undefined) setReminderDay(prefs.weightReminderDay);
+    if (prefs.weightReminderHour !== undefined) setReminderHour(prefs.weightReminderHour);
+    if (prefs.savedLocations) setLocations(prefs.savedLocations);
 
-        const tz = data.settings?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-        setCurrentTimezone(tz);
-      }
-    } catch (err) {
-      console.error("Failed to load user profile:", err);
-    } finally {
-      setLoadingUser(false);
-    }
+    const tz =
+      data.settings?.timezone ||
+      Intl.DateTimeFormat().resolvedOptions().timeZone ||
+      "UTC";
+    setCurrentTimezone(tz);
   }, []);
 
+  const useIsomorphicLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    const cachedUser = getCacheEntry<UserProfile>("settings:user");
+    if (cachedUser?.data) {
+      applyUserProfile(cachedUser.data);
+      setLoadingUser(false);
+    }
+
+    const cachedConns = getCacheEntry<{
+      connected: ConnectedProvider[];
+      available: AvailableProvider[];
+    }>("settings:connections");
+    if (cachedConns?.data) {
+      setConnectedProviders(cachedConns.data.connected || []);
+      setAvailableProviders(cachedConns.data.available || []);
+    }
+
+    const cachedSessions = getCacheEntry<SessionEntry[]>("settings:sessions");
+    if (cachedSessions?.data) {
+      setSessions(cachedSessions.data);
+    }
+
+    const cachedCats = getCacheEntry<any[]>("settings:categories");
+    if (cachedCats?.data) {
+      setCategoriesList(cachedCats.data);
+    }
+    const cachedSigs = getCacheEntry<any[]>("settings:signals");
+    if (cachedSigs?.data) {
+      setSignalsList(cachedSigs.data);
+    }
+
+    const cachedWeights = getCacheEntry<any>("settings:weights");
+    if (cachedWeights?.data) {
+      setWeightsData(cachedWeights.data);
+      setWeightOverrides(cachedWeights.data.overrides || {});
+    }
+
+    const cachedMemStats = getCacheEntry<any>("settings:memory-stats");
+    if (cachedMemStats?.data) {
+      setMemoryStats(cachedMemStats.data);
+    }
+
+    setCacheStats(getClientCacheStats());
+  }, [applyUserProfile]);
+
+  // 1. Load User Profile
+  const loadUserProfile = useCallback(
+    async (force = false) => {
+      const cached = getCacheEntry<UserProfile>("settings:user");
+      if (!force && cached?.isFresh) {
+        applyUserProfile(cached.data);
+        setLoadingUser(false);
+        return;
+      }
+      try {
+        if (!cached) setLoadingUser(true);
+        const res = await fetch("/api/user");
+        if (res.ok) {
+          const data: UserProfile = await res.json();
+          applyUserProfile(data);
+          setCacheEntry("settings:user", data, {
+            ...CACHE_TTLS.settings,
+            tags: ["settings"],
+          });
+        }
+      } catch (err) {
+        console.error("Failed to load user profile:", err);
+      } finally {
+        setLoadingUser(false);
+      }
+    },
+    [applyUserProfile]
+  );
+
   // 2. Load Connections
-  const loadConnections = useCallback(async () => {
+  const loadConnections = useCallback(async (force = false) => {
+    const cached = getCacheEntry<{
+      connected: ConnectedProvider[];
+      available: AvailableProvider[];
+    }>("settings:connections");
+    if (!force && cached?.isFresh) {
+      setConnectedProviders(cached.data.connected || []);
+      setAvailableProviders(cached.data.available || []);
+      return;
+    }
     try {
-      setLoadingConnections(true);
+      if (!cached) setLoadingConnections(true);
       const res = await fetch("/api/connections");
       if (res.ok) {
         const json = await res.json();
         const data = json.data || json;
-        setConnectedProviders(data.connected || []);
-        setAvailableProviders(data.available || []);
+        const connected = data.connected || [];
+        const available = data.available || [];
+        setConnectedProviders(connected);
+        setAvailableProviders(available);
+        setCacheEntry(
+          "settings:connections",
+          { connected, available },
+          { ...CACHE_TTLS.settings, tags: ["settings", "connections"] }
+        );
       }
     } catch (err) {
       console.error("Failed to load connections:", err);
@@ -315,13 +585,24 @@ export default function SettingsWorkspace() {
   }, []);
 
   // 3. Load Sessions
-  const loadSessions = useCallback(async (silent = false) => {
-    if (!silent) setLoadingSessions(true);
+  const loadSessions = useCallback(async (silent = false, force = false) => {
+    const cached = getCacheEntry<SessionEntry[]>("settings:sessions");
+    if (!force && cached?.isFresh) {
+      setSessions(cached.data);
+      return;
+    }
+    if (!silent && !cached) setLoadingSessions(true);
     try {
       const res = await fetch("/api/sessions");
       if (res.ok) {
         const data = await res.json();
-        if (data.sessions) setSessions(data.sessions);
+        if (data.sessions) {
+          setSessions(data.sessions);
+          setCacheEntry("settings:sessions", data.sessions, {
+            ...CACHE_TTLS.sessions,
+            tags: ["settings"],
+          });
+        }
       }
     } catch (err) {
       console.error("Failed to load sessions:", err);
@@ -331,43 +612,72 @@ export default function SettingsWorkspace() {
   }, []);
 
   // 4. Load Signals & Categories
-  const loadSignalsAndCategories = useCallback(async () => {
-    try {
-      setLoadingSignals(true);
-      const [catRes, sigRes] = await Promise.all([
-        fetch("/api/categories"),
-        fetch("/api/signals"),
-      ]);
+  const loadSignalsAndCategories = useCallback(
+    async (force = false) => {
+      const cachedCats = getCacheEntry<any[]>("settings:categories");
+      const cachedSigs = getCacheEntry<any[]>("settings:signals");
+      if (!force && cachedCats?.isFresh && cachedSigs?.isFresh) {
+        setCategoriesList(cachedCats.data);
+        setSignalsList(cachedSigs.data);
+        return;
+      }
+      try {
+        if (!cachedCats || !cachedSigs) setLoadingSignals(true);
+        const [catRes, sigRes] = await Promise.all([
+          fetch("/api/categories"),
+          fetch("/api/signals"),
+        ]);
 
-      if (catRes.ok) {
-        const catData = await catRes.json();
-        const cats = catData.categories || [];
-        setCategoriesList(cats);
-        if (cats.length > 0 && !newSignalForm.categoryKey) {
-          setNewSignalForm((f) => ({ ...f, categoryKey: cats[0].key }));
+        if (catRes.ok) {
+          const catData = await catRes.json();
+          const cats = catData.categories || [];
+          setCategoriesList(cats);
+          setCacheEntry("settings:categories", cats, {
+            ...CACHE_TTLS.settings,
+            tags: ["settings", "daily-log"],
+          });
+          if (cats.length > 0 && !newSignalForm.categoryKey) {
+            setNewSignalForm((f) => ({ ...f, categoryKey: cats[0].key }));
+          }
         }
-      }
 
-      if (sigRes.ok) {
-        const sigData = await sigRes.json();
-        setSignalsList(sigData.signals || []);
+        if (sigRes.ok) {
+          const sigData = await sigRes.json();
+          const sigs = sigData.signals || [];
+          setSignalsList(sigs);
+          setCacheEntry("settings:signals", sigs, {
+            ...CACHE_TTLS.settings,
+            tags: ["settings", "daily-log"],
+          });
+        }
+      } catch (err) {
+        console.error("Failed to load signals/categories:", err);
+      } finally {
+        setLoadingSignals(false);
       }
-    } catch (err) {
-      console.error("Failed to load signals/categories:", err);
-    } finally {
-      setLoadingSignals(false);
-    }
-  }, [newSignalForm.categoryKey]);
+    },
+    [newSignalForm.categoryKey]
+  );
 
   // 5. Load Weights Settings
-  const loadWeights = useCallback(async () => {
+  const loadWeights = useCallback(async (force = false) => {
+    const cached = getCacheEntry<any>("settings:weights");
+    if (!force && cached?.isFresh) {
+      setWeightsData(cached.data);
+      setWeightOverrides(cached.data.overrides || {});
+      return;
+    }
     try {
-      setLoadingWeights(true);
+      if (!cached) setLoadingWeights(true);
       const res = await fetch("/api/settings");
       if (res.ok) {
         const d = await res.json();
         setWeightsData(d);
         setWeightOverrides(d.overrides || {});
+        setCacheEntry("settings:weights", d, {
+          ...CACHE_TTLS.settings,
+          tags: ["settings", "goals"],
+        });
       }
     } catch (err) {
       console.error("Failed to load weights:", err);
@@ -377,11 +687,11 @@ export default function SettingsWorkspace() {
   }, []);
 
   useEffect(() => {
-    loadUserProfile();
-    loadConnections();
-    loadSessions();
-    loadSignalsAndCategories();
-    loadWeights();
+    void loadUserProfile(false);
+    void loadConnections(false);
+    void loadSessions(false, false);
+    void loadSignalsAndCategories(false);
+    void loadWeights(false);
 
     // Restore ambient voice preferences from localStorage
     try {
@@ -400,11 +710,59 @@ export default function SettingsWorkspace() {
     } catch {}
   }, [loadUserProfile, loadConnections, loadSessions, loadSignalsAndCategories, loadWeights]);
 
+  // Refresh connections on window focus (after browser OAuth)
+  useEffect(() => {
+    const onFocus = () => {
+      if (activeTab === "connections" || waitingOAuthProvider) {
+        void loadConnections(true);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [activeTab, waitingOAuthProvider, loadConnections]);
+
+  // Poll connections briefly while waiting for external browser OAuth
+  useEffect(() => {
+    if (!waitingOAuthProvider) return;
+    let attempts = 0;
+    const interval = setInterval(async () => {
+      attempts++;
+      if (attempts > 30) {
+        setWaitingOAuthProvider(null);
+        return;
+      }
+      try {
+        const res = await fetch("/api/connections");
+        if (!res.ok) return;
+        const json = await res.json();
+        const data = json.data || json;
+        const connected: ConnectedProvider[] = data.connected || [];
+        const available: AvailableProvider[] = data.available || [];
+        const matched = connected.find(
+          (c) => c.providerId === waitingOAuthProvider && c.hasToken !== false
+        );
+        if (matched) {
+          setConnectedProviders(connected);
+          setAvailableProviders(available);
+          setCacheEntry(
+            "settings:connections",
+            { connected, available },
+            { ...CACHE_TTLS.settings, tags: ["settings", "connections"] }
+          );
+          setWaitingOAuthProvider(null);
+          setNotification({ type: "success", message: `${matched.displayName} connected.` });
+          setTimeout(() => setNotification(null), 3000);
+        }
+      } catch {}
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [waitingOAuthProvider]);
+
   // Real-time auto-poll for sessions when devices tab is active
   useEffect(() => {
     if (activeTab !== "devices") return;
     const interval = setInterval(() => {
-      loadSessions(true);
+      void loadSessions(true, true);
     }, 5000);
     return () => clearInterval(interval);
   }, [activeTab, loadSessions]);
@@ -436,8 +794,9 @@ export default function SettingsWorkspace() {
       });
 
       if (res.ok) {
-        setNotification({ type: "success", message: "Personalization preferences updated successfully!" });
-        loadUserProfile();
+        setNotification({ type: "success", message: "Preferences updated." });
+        invalidateCacheByTags(["settings", "dashboard"]);
+        void loadUserProfile(true);
       } else {
         throw new Error("Failed to save preferences");
       }
@@ -461,7 +820,8 @@ export default function SettingsWorkspace() {
         }),
       });
       setNotification({ type: "success", message: `Timezone updated to ${tz}` });
-      loadUserProfile();
+      invalidateCacheByTags(["settings", "calendar", "dashboard"]);
+      void loadUserProfile(true);
     } catch {
       setNotification({ type: "error", message: "Failed to update timezone" });
     } finally {
@@ -570,7 +930,9 @@ export default function SettingsWorkspace() {
         setIsAddingLocation(false);
         setNewLocationName("");
         setNewLocationCoord(null);
-        setNotification({ type: "success", message: "Location saved successfully!" });
+        invalidateCacheByTags(["settings"]);
+        void loadUserProfile(true);
+        setNotification({ type: "success", message: "Location saved." });
       }
     } catch {
       setNotification({ type: "error", message: "Failed to save location" });
@@ -588,6 +950,8 @@ export default function SettingsWorkspace() {
         body: JSON.stringify({ preferences: { savedLocations: updated } }),
       });
       setLocations(updated);
+      invalidateCacheByTags(["settings"]);
+      void loadUserProfile(true);
     } catch {
       setNotification({ type: "error", message: "Failed to delete location" });
     }
@@ -598,8 +962,15 @@ export default function SettingsWorkspace() {
     setRevokingSessionId(id);
     try {
       await fetch(`/api/sessions/${id}`, { method: "DELETE" });
-      setSessions((prev) => prev.filter((s) => s.id !== id));
-      setNotification({ type: "success", message: "Device session revoked." });
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        setCacheEntry("settings:sessions", next, {
+          ...CACHE_TTLS.sessions,
+          tags: ["settings"],
+        });
+        return next;
+      });
+      setNotification({ type: "success", message: "Device session signed out." });
     } catch {
       setNotification({ type: "error", message: "Failed to revoke session." });
     } finally {
@@ -617,7 +988,7 @@ export default function SettingsWorkspace() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ revokeAll: true }),
       });
-      await loadSessions();
+      await loadSessions(false, true);
       setNotification({ type: "success", message: "All other sessions signed out." });
     } catch {
       setNotification({ type: "error", message: "Failed to revoke all sessions." });
@@ -660,8 +1031,9 @@ export default function SettingsWorkspace() {
           step: "",
           dependsOn: "",
         });
-        loadSignalsAndCategories();
-        setNotification({ type: "success", message: "New signal created successfully!" });
+        invalidateCacheByTags(["settings", "daily-log"]);
+        void loadSignalsAndCategories(true);
+        setNotification({ type: "success", message: "Signal created." });
       }
     } catch {
       setNotification({ type: "error", message: "Failed to add signal" });
@@ -674,7 +1046,8 @@ export default function SettingsWorkspace() {
     if (!confirm(`Delete signal "${key}"?`)) return;
     try {
       await fetch(`/api/signals?key=${encodeURIComponent(key)}`, { method: "DELETE" });
-      loadSignalsAndCategories();
+      invalidateCacheByTags(["settings", "daily-log"]);
+      void loadSignalsAndCategories(true);
     } catch {
       setNotification({ type: "error", message: "Failed to delete signal" });
     }
@@ -694,8 +1067,9 @@ export default function SettingsWorkspace() {
       });
       if (res.ok) {
         setNewCategoryForm({ key: "", label: "", order: 0 });
-        loadSignalsAndCategories();
-        setNotification({ type: "success", message: "Custom category created!" });
+        invalidateCacheByTags(["settings", "daily-log"]);
+        void loadSignalsAndCategories(true);
+        setNotification({ type: "success", message: "Category added." });
       }
     } catch {
       setNotification({ type: "error", message: "Failed to create category" });
@@ -708,7 +1082,8 @@ export default function SettingsWorkspace() {
     if (!confirm(`Delete category "${key}"? Signals under this category will need re-assignment.`)) return;
     try {
       await fetch(`/api/categories?key=${encodeURIComponent(key)}`, { method: "DELETE" });
-      loadSignalsAndCategories();
+      invalidateCacheByTags(["settings", "daily-log"]);
+      void loadSignalsAndCategories(true);
     } catch {
       setNotification({ type: "error", message: "Failed to delete category" });
     }
@@ -722,8 +1097,9 @@ export default function SettingsWorkspace() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(weightOverrides),
       });
-      setNotification({ type: "success", message: "Weight overrides saved successfully!" });
-      loadWeights();
+      setNotification({ type: "success", message: "Weights saved." });
+      invalidateCacheByTags(["settings", "goals", "dashboard"]);
+      void loadWeights(true);
     } catch {
       setNotification({ type: "error", message: "Failed to save weight overrides" });
     } finally {
@@ -735,8 +1111,9 @@ export default function SettingsWorkspace() {
     if (!confirm("Reset all weights and thresholds to default factory state?")) return;
     try {
       await fetch("/api/settings", { method: "DELETE" });
-      loadWeights();
-      setNotification({ type: "success", message: "Weights reset to factory defaults." });
+      invalidateCacheByTags(["settings", "goals", "dashboard"]);
+      void loadWeights(true);
+      setNotification({ type: "success", message: "Weights reset to defaults." });
     } catch {
       setNotification({ type: "error", message: "Failed to reset weights" });
     } finally {
@@ -744,29 +1121,102 @@ export default function SettingsWorkspace() {
     }
   };
 
+  // Connect a provider directly from the unified grid
+  const handleConnectProvider = async (providerId: string) => {
+    setActionLoading(providerId);
+    try {
+      if (providerId === "spotify") {
+        const origin =
+          typeof window !== "undefined" && window.location.origin.startsWith("http")
+            ? window.location.origin.includes("localhost")
+              ? window.location.origin.replace("localhost", "127.0.0.1")
+              : window.location.origin
+            : "http://127.0.0.1:3456";
+        await openExternalUrl(`${origin}/api/connections/spotify/authorize`);
+        setWaitingOAuthProvider("spotify");
+        setNotification({
+          type: "success",
+          message: "Complete Spotify sign-in in your browser.",
+        });
+        return;
+      }
+
+      const res = await fetch(`/api/connections/${encodeURIComponent(providerId)}/connect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || "Failed to connect");
+      }
+
+      invalidateCacheByTags(["settings", "connections"]);
+      await loadConnections(true);
+
+      const isGoogleProvider = providerId.startsWith("google_") || providerId === "gmail";
+      if (isGoogleProvider) {
+        const latest = getCacheEntry<{ connected: ConnectedProvider[] }>("settings:connections");
+        const matched = latest?.data?.connected?.find((c) => c.providerId === providerId);
+        if (matched && matched.hasToken === false) {
+          const origin =
+            typeof window !== "undefined" && window.location.origin.startsWith("http")
+              ? window.location.origin
+              : "http://localhost:3456";
+          await openExternalUrl(`${origin}/api/connections/google/authorize`);
+          setWaitingOAuthProvider(providerId);
+          setNotification({
+            type: "success",
+            message: "Complete Google sign-in in your browser.",
+          });
+          return;
+        }
+      }
+
+      setNotification({ type: "success", message: "Service connected." });
+    } catch (err: any) {
+      setNotification({
+        type: "error",
+        message: err?.message || "Failed to connect service.",
+      });
+    } finally {
+      setActionLoading(null);
+      setTimeout(() => setNotification(null), 3500);
+    }
+  };
+
   // Disconnect a connection
   const handleDisconnectProvider = async (providerId: string) => {
-    if (!confirm(`Disconnect ${providerId}? You can reconnect anytime.`)) return;
     setActionLoading(providerId);
     try {
       await fetch(`/api/connections/${encodeURIComponent(providerId)}`, {
         method: "DELETE",
       });
-      setNotification({ type: "success", message: `Disconnected ${providerId}` });
-      await loadConnections();
+      setConnectedProviders((prev) => {
+        const nextConnected = prev.filter((c) => c.providerId !== providerId);
+        setCacheEntry(
+          "settings:connections",
+          { connected: nextConnected, available: availableProviders },
+          { ...CACHE_TTLS.settings, tags: ["settings", "connections"] }
+        );
+        return nextConnected;
+      });
+      invalidateCacheByTags(["settings", "connections"]);
+      await loadConnections(true);
+      setNotification({ type: "success", message: "Service disconnected." });
     } catch {
-      setNotification({ type: "error", message: `Failed to disconnect ${providerId}` });
+      setNotification({ type: "error", message: "Failed to disconnect service." });
     } finally {
       setActionLoading(null);
       setTimeout(() => setNotification(null), 3000);
     }
   };
 
-  // Sovereign Sign Out
-  const handleSovereignSignOut = async () => {
-    if (confirm("Sign out and purge local offline cache from this device?")) {
+  // Sign out and clear local cache
+  const handleSignOut = async () => {
+    if (confirm("Sign out and clear local cache from this device?")) {
+      clearAllClientCache();
       try {
-        localStorage.clear();
         sessionStorage.clear();
       } catch {}
       await signOut({ callbackUrl: "/login" });
@@ -777,16 +1227,66 @@ export default function SettingsWorkspace() {
   // UI RENDER HELPERS
   // =============================================================
 
+  const avatarUrl = user?.avatar || session?.user?.image || null;
+  const resolvedName = displayName || user?.name || session?.user?.name || "";
+  const resolvedEmail = user?.email || session?.user?.email || "";
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [avatarUrl]);
+
+  const unifiedProviders = useMemo(() => {
+    const byId = new Map<
+      string,
+      {
+        providerId: string;
+        displayName: string;
+        category: string;
+        iconName: string;
+        connectedAccount?: string;
+        isConnected: boolean;
+      }
+    >();
+
+    for (const ap of availableProviders) {
+      byId.set(ap.providerId, {
+        providerId: ap.providerId,
+        displayName: ap.displayName,
+        category: ap.category,
+        iconName: ap.iconName,
+        isConnected: false,
+      });
+    }
+
+    for (const cp of connectedProviders) {
+      byId.set(cp.providerId, {
+        providerId: cp.providerId,
+        displayName: cp.displayName,
+        category: cp.category,
+        iconName: cp.iconName,
+        connectedAccount: cp.connectedAccount,
+        isConnected: true,
+      });
+    }
+
+    return Array.from(byId.values()).sort((a, b) => {
+      if (a.isConnected !== b.isConnected) return a.isConnected ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [connectedProviders, availableProviders]);
+
   const categories: { id: SettingsCategory; label: string; icon: any }[] = [
     { id: "connections", label: "Connections", icon: Plug },
-    { id: "personalization", label: "Personalization & Voice", icon: Sparkles },
-    { id: "ambient", label: "Ambient & Voice Surfaces", icon: Sliders },
-    { id: "locations", label: "Locations & Timezones", icon: MapPin },
-    { id: "signals", label: "Signals & Automations", icon: Radio },
-    { id: "devices", label: "Connected Devices", icon: Laptop },
-    { id: "weights", label: "Weight & Health Hub", icon: Scale },
-    { id: "categories", label: "Custom Categories", icon: Tags },
-    { id: "privacy", label: "Privacy & Local Cache", icon: ShieldCheck },
+    { id: "personalization", label: "Profile & Voice", icon: Sparkles },
+    { id: "models", label: "Voice Models", icon: Cpu },
+    { id: "ambient", label: "Ambient & HUD", icon: Sliders },
+    { id: "locations", label: "Locations & Time", icon: MapPin },
+    { id: "signals", label: "Signals", icon: Radio },
+    { id: "devices", label: "Devices", icon: Laptop },
+    { id: "weights", label: "Weights", icon: Scale },
+    { id: "categories", label: "Categories", icon: Tags },
+    { id: "privacy", label: "Data & Privacy", icon: ShieldCheck },
+    { id: "developer", label: "Developer", icon: Code2 },
   ];
 
   const effectiveWeights = weightsData?.effective || {};
@@ -815,16 +1315,32 @@ export default function SettingsWorkspace() {
           {/* User Profile Card Header */}
           <div className="px-2 pt-2">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#D98B2B] to-[#8C5212] flex items-center justify-center font-bold text-base text-[#111113] border border-[#ffb86c]/30 font-mono shrink-0">
-                {displayName.charAt(0).toUpperCase()}
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[#F7F5F0] truncate flex items-center gap-1.5">
-                  <span>{displayName}</span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              {avatarUrl && !avatarLoadError ? (
+                <img
+                  src={avatarUrl}
+                  alt={resolvedName || "Profile"}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarLoadError(true)}
+                  className="w-10 h-10 rounded-full object-cover border border-[#2A2B33] shrink-0 bg-[#1B1C22]"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-full bg-[#22232A] border border-[#2E303A] flex items-center justify-center font-semibold text-sm text-[#F7F5F0] shrink-0">
+                  {resolvedName ? resolvedName.charAt(0).toUpperCase() : "U"}
                 </div>
-                <div className="text-[11px] text-[#85827A] truncate font-mono">
-                  {user?.email || "Synced Account"}
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-[#F7F5F0] truncate flex items-center gap-1.5">
+                  {resolvedName ? (
+                    <>
+                      <span className="truncate">{resolvedName}</span>
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                    </>
+                  ) : (
+                    <span className="h-3.5 w-24 rounded bg-[#23242A] animate-pulse inline-block" />
+                  )}
+                </div>
+                <div className="text-[11px] text-[#85827A] truncate">
+                  {resolvedEmail || (loadingUser ? "Loading…" : "Account")}
                 </div>
               </div>
             </div>
@@ -832,8 +1348,8 @@ export default function SettingsWorkspace() {
 
           {/* Nav Categories */}
           <nav className="space-y-1">
-            <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#85827A] font-semibold px-3 mb-2">
-              Preferences & Subsystems
+            <div className="text-[11px] font-medium text-[#85827A] px-3 mb-2">
+              Settings
             </div>
             {categories.map((cat) => {
               const Icon = cat.icon;
@@ -865,145 +1381,148 @@ export default function SettingsWorkspace() {
           </nav>
         </div>
 
-        {/* Footer Vault Indicator */}
+        {/* Footer Status */}
         <div className="px-2 pt-4 border-t border-[#23242A]/60">
-          <div className="flex items-center gap-2 text-[11px] font-mono text-[#85827A]">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span>Local Vault Synchronized</span>
+          <div className="flex items-center gap-2 text-[11px] text-[#85827A]">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            <span>Synced</span>
           </div>
         </div>
       </aside>
 
       {/* Main Configuration Content Canvas */}
-      <section className="flex-1 overflow-y-auto px-8 py-6 max-w-4xl custom-h-scrollbar">
+      <section className="flex-1 overflow-y-auto px-8 py-6 max-w-5xl custom-h-scrollbar">
         {/* Header */}
         <div className="mb-6 pb-4 border-b border-[#23242A] flex items-center justify-between">
           <div>
-            <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#D98B2B] font-semibold block mb-1">
-              External Providers & Local Runtime
-            </span>
-            <h1 className="text-2xl font-bold tracking-tight text-[#F7F5F0]">
+            <h1 className="text-xl font-semibold tracking-tight text-[#F7F5F0]">
               {categories.find((c) => c.id === activeTab)?.label}
             </h1>
           </div>
 
           <button
             type="button"
-            onClick={handleSovereignSignOut}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 text-xs font-mono font-bold tracking-wider uppercase transition-colors cursor-pointer"
-            title="Sign out of LifeOS"
+            onClick={handleSignOut}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#2A2B33] bg-[#17171A] text-[#C5C2BA] hover:text-rose-400 hover:border-rose-500/30 hover:bg-rose-500/10 text-xs font-medium transition-colors cursor-pointer"
+            title="Sign out"
           >
             <Power size={13} />
-            <span>Logout</span>
+            <span>Sign out</span>
           </button>
         </div>
 
         {/* ========================================================================= */}
-        {/* TAB 1: CONNECTIONS (ALL 20+ PROVIDERS)                                    */}
+        {/* TAB 1: CONNECTIONS (UNIFIED 3-COLUMN GRID)                                */}
         {/* ========================================================================= */}
         {activeTab === "connections" && (
-          <div className="space-y-6 animate-in fade-in duration-200">
-            {/* Active Connections */}
+          <div className="space-y-5 animate-in fade-in duration-200">
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-[#23242A]">
                 <div>
                   <h2 className="text-sm font-semibold text-[#F7F5F0]">
-                    Active Connected Services ({connectedProviders.length})
+                    Services
                   </h2>
                   <p className="text-xs text-[#85827A] mt-0.5">
-                    Authorized external data sources feeding Aven intelligence.
+                    {connectedProviders.length} connected · {unifiedProviders.length} total
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={loadConnections}
-                  className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs text-[#C5C2BA] hover:text-[#F7F5F0] transition flex items-center gap-1.5 cursor-pointer font-mono"
-                >
-                  <RefreshCw size={12} className={loadingConnections ? "animate-spin" : ""} /> Refresh
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => router.push("/settings/connections")}
+                    className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs text-[#C5C2BA] hover:text-[#F7F5F0] transition cursor-pointer"
+                  >
+                    Advanced setup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadConnections(true)}
+                    className="p-2 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-[#C5C2BA] hover:text-[#F7F5F0] transition cursor-pointer"
+                    title="Refresh services"
+                  >
+                    <RefreshCw size={13} className={loadingConnections ? "animate-spin" : ""} />
+                  </button>
+                </div>
               </div>
 
-              {connectedProviders.length === 0 ? (
-                <div className="py-6 text-center text-xs text-[#85827A] font-mono">
-                  No services currently connected. Connect a provider below.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {connectedProviders.map((cp) => (
+              {unifiedProviders.length === 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
                     <div
-                      key={cp.providerId}
-                      className="flex items-center justify-between p-3.5 rounded-xl bg-[#111113] border border-[#23242A] hover:border-[#32343D] transition"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-[#D98B2B]/10 border border-[#D98B2B]/20 flex items-center justify-center text-[#ffb86c]">
-                          <Plug size={16} />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#F7F5F0]">{cp.displayName}</span>
-                            <span className="px-2 py-0.2 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[9px] font-mono font-medium">
-                              ● Connected
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#85827A] font-mono mt-0.5">
-                            {cp.connectedAccount || cp.description}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleDisconnectProvider(cp.providerId)}
-                          disabled={actionLoading === cp.providerId}
-                          className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs text-rose-400 font-mono transition cursor-pointer"
-                        >
-                          Disconnect
-                        </button>
-                      </div>
-                    </div>
+                      key={i}
+                      className="h-28 rounded-xl bg-[#111113] border border-[#23242A] animate-pulse"
+                    />
                   ))}
                 </div>
-              )}
-            </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {unifiedProviders.map((item) => {
+                    const isBusy = actionLoading === item.providerId;
+                    return (
+                      <div
+                        key={item.providerId}
+                        className={`p-3.5 rounded-xl bg-[#111113] border flex flex-col justify-between gap-3 transition ${
+                          item.isConnected
+                            ? "border-[#2D332F] hover:border-[#3A443D]"
+                            : "border-[#23242A] hover:border-[#32343D]"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-lg bg-[#1A1B20] border border-[#26272F] flex items-center justify-center shrink-0">
+                              <ProviderBrandIcon
+                                providerId={item.providerId}
+                                iconName={item.iconName}
+                                size={20}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-[#F7F5F0] truncate">
+                                {item.displayName}
+                              </div>
+                              <div className="text-[11px] text-[#85827A] truncate">
+                                {item.isConnected
+                                  ? item.connectedAccount || "Connected"
+                                  : item.category}
+                              </div>
+                            </div>
+                          </div>
 
-            {/* Available Integrations Hub (20+ providers) */}
-            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold text-[#F7F5F0]">
-                  Available Providers Hub ({availableProviders.length} Integrations)
-                </h2>
-                <p className="text-xs text-[#85827A] mt-0.5 font-mono">
-                  Google Workspace, Spotify, GitHub, Notion, Linear, Health, Smart Home, and Mobility.
-                </p>
-              </div>
+                          {item.isConnected && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 mt-1.5"
+                              title="Connected"
+                            />
+                          )}
+                        </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {availableProviders.map((ap) => (
-                  <div
-                    key={ap.providerId}
-                    className="p-3.5 rounded-xl bg-[#111113] border border-[#23242A] hover:border-[#383A42] flex flex-col justify-between gap-3 transition"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-[#F7F5F0]">{ap.displayName}</span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#1E1F24] text-[#85827A] border border-[#282930]">
-                          {ap.category}
-                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            item.isConnected
+                              ? void handleDisconnectProvider(item.providerId)
+                              : void handleConnectProvider(item.providerId)
+                          }
+                          className={`w-full py-1.5 px-3 rounded-lg text-xs font-medium transition cursor-pointer disabled:opacity-50 ${
+                            item.isConnected
+                              ? "bg-[#191A1F] hover:bg-rose-500/15 text-[#A3A098] hover:text-rose-300 border border-[#282930] hover:border-rose-500/30"
+                              : "bg-[#1E1F25] hover:bg-[#D98B2B] text-[#F7F5F0] hover:text-[#111113] border border-[#2C2D36] hover:border-[#D98B2B]"
+                          }`}
+                        >
+                          {isBusy
+                            ? item.isConnected
+                              ? "Disconnecting..."
+                              : "Connecting..."
+                            : item.isConnected
+                            ? "Disconnect"
+                            : "Connect"}
+                        </button>
                       </div>
-                      <p className="text-[11px] text-[#85827A] mt-1 leading-relaxed">{ap.description}</p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => router.push("/settings/connections")}
-                      className="self-start px-3 py-1 rounded-lg bg-[#1E1F24] hover:bg-[#282930] text-[#ffb86c] border border-[#23242A] hover:border-[#ffb86c]/40 text-xs font-mono transition cursor-pointer"
-                    >
-                      Configure & Connect &rarr;
-                    </button>
-                  </div>
-                ))}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1011,43 +1530,51 @@ export default function SettingsWorkspace() {
         {/* ========================================================================= */}
         {/* TAB 2: PERSONALIZATION & VOICE                                            */}
         {/* ========================================================================= */}
+        {activeTab === "models" && (
+          <div className="animate-in fade-in duration-200">
+            <VoiceModelsPanel />
+          </div>
+        )}
+
         {activeTab === "personalization" && (
           <div className="space-y-6 animate-in fade-in duration-200">
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
               <h2 className="text-sm font-semibold text-[#F7F5F0] pb-2 border-b border-[#23242A]">
-                Identity, Pronunciation & Rollover
+                Profile &amp; Schedule
               </h2>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#85827A] mb-1.5">
-                    User Display Name
+                  <label className="block text-xs text-[#85827A] mb-1.5">
+                    Display Name
                   </label>
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    className="w-full bg-[#111113] border border-[#23242A] focus:border-[#D98B2B] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] outline-none font-mono"
+                    placeholder="Your name"
+                    className="w-full bg-[#111113] border border-[#23242A] focus:border-[#D98B2B] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#85827A] mb-1.5">
-                    Phonetic Name (IPA or phonetic spelling)
+                  <label className="block text-xs text-[#85827A] mb-1.5">
+                    Pronunciation (optional)
                   </label>
                   <input
                     type="text"
                     value={phoneticName}
                     onChange={(e) => setPhoneticName(e.target.value)}
-                    className="w-full bg-[#111113] border border-[#23242A] focus:border-[#D98B2B] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] outline-none font-mono"
+                    placeholder="How Aven should pronounce your name"
+                    className="w-full bg-[#111113] border border-[#23242A] focus:border-[#D98B2B] rounded-xl px-3.5 py-2 text-xs text-[#F7F5F0] outline-none"
                   />
                 </div>
               </div>
 
               {/* Day Rollover Hour */}
               <div className="pt-2">
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#85827A] mb-2">
-                  Daily Rollover Anchor ({rolloverHour}:00 AM)
+                <label className="block text-xs text-[#85827A] mb-2">
+                  Day Reset Hour ({rolloverHour}:00 AM)
                 </label>
                 <div className="grid grid-cols-6 sm:grid-cols-12 gap-1 bg-[#111113] p-1.5 rounded-xl border border-[#23242A]">
                   {Array.from({ length: 13 }).map((_, h) => (
@@ -1065,15 +1592,15 @@ export default function SettingsWorkspace() {
                     </button>
                   ))}
                 </div>
-                <p className="text-[11px] text-[#85827A] mt-1 font-mono">
-                  Determines when yesterday's tasks rollover and the new day timeline initializes.
+                <p className="text-[11px] text-[#85827A] mt-1">
+                  Sets when incomplete tasks roll over to the next day.
                 </p>
               </div>
 
               {/* Diet Mode & Calorie Baseline */}
               <div className="pt-2">
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#85827A] mb-2">
-                  Dietary Baseline Mode
+                <label className="block text-xs text-[#85827A] mb-2">
+                  Nutrition Goal
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {DIET_MODES.map((dm) => (
@@ -1097,9 +1624,9 @@ export default function SettingsWorkspace() {
               {/* Maintenance Calories */}
               <div className="pt-2 flex items-center justify-between">
                 <div>
-                  <div className="text-xs font-medium text-[#F7F5F0]">Maintenance Caloric Intake</div>
-                  <div className="text-[11px] text-[#85827A] font-mono">
-                    Used to gauge metabolic equilibrium across meals
+                  <div className="text-xs font-medium text-[#F7F5F0]">Daily Calorie Target</div>
+                  <div className="text-[11px] text-[#85827A]">
+                    Baseline used for meal tracking
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1134,15 +1661,15 @@ export default function SettingsWorkspace() {
           <div className="space-y-6 animate-in fade-in duration-200">
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
               <h2 className="text-sm font-semibold text-[#F7F5F0] pb-2 border-b border-[#23242A]">
-                Desktop System Surfaces & Wake Engine
+                Voice &amp; Floating HUD
               </h2>
 
               {/* Wake Word */}
               <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#111113] border border-[#23242A]">
                 <div>
-                  <div className="text-xs font-semibold text-[#F7F5F0]">Wake Word Engine ("Hey Aven")</div>
-                  <div className="text-[11px] text-[#85827A] font-mono">
-                    Runs in local audio thread without transmitting voice data externally.
+                  <div className="text-xs font-semibold text-[#F7F5F0]">Wake Word ("Hey Aven")</div>
+                  <div className="text-[11px] text-[#85827A]">
+                    Listens locally on your device.
                   </div>
                 </div>
                 <button
@@ -1161,9 +1688,9 @@ export default function SettingsWorkspace() {
               {/* Aven Dynamic HUD */}
               <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#111113] border border-[#23242A]">
                 <div>
-                  <div className="text-xs font-semibold text-[#F7F5F0]">Aven Floating HUD Window</div>
-                  <div className="text-[11px] text-[#85827A] font-mono">
-                    Minimal floating dynamic pill for quick boundary notes & voice dictation.
+                  <div className="text-xs font-semibold text-[#F7F5F0]">Floating HUD</div>
+                  <div className="text-[11px] text-[#85827A]">
+                    Quick voice &amp; capture pill on your desktop.
                   </div>
                 </div>
                 <button
@@ -1215,9 +1742,9 @@ export default function SettingsWorkspace() {
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
                 <div>
-                  <h2 className="text-sm font-semibold text-[#F7F5F0]">Temporal Coordinates & Timezone</h2>
-                  <p className="text-xs text-[#85827A] font-mono mt-0.5">
-                    Aligns all your calendar events, tasks, and daily schedule with your circadian day.
+                  <h2 className="text-sm font-semibold text-[#F7F5F0]">Timezone</h2>
+                  <p className="text-xs text-[#85827A] mt-0.5">
+                    Used for your calendar, tasks, and daily check-ins.
                   </p>
                 </div>
                 <button
@@ -1268,9 +1795,9 @@ export default function SettingsWorkspace() {
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
                 <div>
-                  <h2 className="text-sm font-semibold text-[#F7F5F0]">Geofencing & Ambient Quiet Zones</h2>
-                  <p className="text-xs text-[#85827A] font-mono mt-0.5">
-                    Suppress voice responses automatically when entering designated quiet or office zones.
+                  <h2 className="text-sm font-semibold text-[#F7F5F0]">Quiet Zones</h2>
+                  <p className="text-xs text-[#85827A] mt-0.5">
+                    Mute voice prompts automatically in selected places.
                   </p>
                 </div>
                 <button
@@ -1362,15 +1889,15 @@ export default function SettingsWorkspace() {
               <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
                 <div>
                   <h2 className="text-sm font-semibold text-[#F7F5F0]">
-                    Configured Telemetry Signals ({signalsList.length})
+                    Signals ({signalsList.length})
                   </h2>
-                  <p className="text-xs text-[#85827A] font-mono mt-0.5">
-                    Context inputs feeding daily check-in observations and goal pressures.
+                  <p className="text-xs text-[#85827A] mt-0.5">
+                    Custom metrics tracked in your daily check-ins.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={loadSignalsAndCategories}
+                  onClick={() => void loadSignalsAndCategories(true)}
                   className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] text-xs font-mono text-[#ffb86c] border border-[#23242A] transition cursor-pointer"
                 >
                   <RefreshCw size={12} className={loadingSignals ? "animate-spin" : ""} />
@@ -1462,10 +1989,10 @@ export default function SettingsWorkspace() {
               <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
                 <div>
                   <h2 className="text-sm font-semibold text-[#F7F5F0]">
-                    Active Machine & Client Sessions ({sessions.length})
+                    Signed-in Devices ({sessions.length})
                   </h2>
-                  <p className="text-xs text-[#85827A] font-mono mt-0.5">
-                    Real-time session detection across Desktop, Mobile, and Web companions.
+                  <p className="text-xs text-[#85827A] mt-0.5">
+                    Manage active sessions across desktop, mobile, and web.
                   </p>
                 </div>
                 {sessions.filter((s) => !s.isCurrent).length > 0 && (
@@ -1540,9 +2067,9 @@ export default function SettingsWorkspace() {
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
                 <div>
-                  <h2 className="text-sm font-semibold text-[#F7F5F0]">Goal Pressure & Sensitivity Weights</h2>
-                  <p className="text-xs text-[#85827A] font-mono mt-0.5">
-                    Tune mathematical sensitivity and threshold weights for cognitive load calculation.
+                  <h2 className="text-sm font-semibold text-[#F7F5F0]">Goal Weights</h2>
+                  <p className="text-xs text-[#85827A] mt-0.5">
+                    Adjust how strongly each goal type affects daily priority.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1608,10 +2135,10 @@ export default function SettingsWorkspace() {
               <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
                 <div>
                   <h2 className="text-sm font-semibold text-[#F7F5F0]">
-                    Daily Log Life Categories ({categoriesList.length})
+                    Categories ({categoriesList.length})
                   </h2>
-                  <p className="text-xs text-[#85827A] font-mono mt-0.5">
-                    Structure the organizational taxonomy of daily check-ins and signals.
+                  <p className="text-xs text-[#85827A] mt-0.5">
+                    Organize your daily check-in signals into groups.
                   </p>
                 </div>
               </div>
@@ -1683,57 +2210,216 @@ export default function SettingsWorkspace() {
         )}
 
         {/* ========================================================================= */}
-        {/* TAB 9: PRIVACY & LOCAL CACHE (THE ONE ADDED STAYS)                         */}
+        {/* TAB 9: DATA & PRIVACY                                                     */}
         {/* ========================================================================= */}
         {activeTab === "privacy" && (
           <div className="space-y-6 animate-in fade-in duration-200">
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-5">
               <h2 className="text-sm font-semibold text-[#F7F5F0] pb-2 border-b border-[#23242A]">
-                Offline Cache & Data Sovereignty
+                Storage &amp; Data
               </h2>
 
-              <div className="p-4 rounded-xl bg-[#111113] border border-[#23242A] space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-medium text-[#F7F5F0]">Local Vault Storage</div>
-                  <span className="text-xs font-mono text-[#D98B2B]">14.2 MB IndexedDB</span>
-                </div>
-                <div className="w-full bg-[#1E1F24] h-1.5 rounded-full overflow-hidden">
-                  <div className="bg-[#D98B2B] h-full w-[18%]" />
-                </div>
-                <p className="text-[11px] text-[#85827A] font-mono">
-                  Encrypted local cache covering Cockpit, Timeline, Execute, Trajectory, and Vitals.
-                </p>
-              </div>
-
-              <div className="pt-2 flex items-center justify-between">
+              {/* Local Client Cache */}
+              <div className="p-4 rounded-xl bg-[#111113] border border-[#23242A] flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs font-medium text-[#F7F5F0]">Export Personal Data</div>
-                  <div className="text-[11px] text-[#85827A] font-mono">
-                    Download complete JSON archive of tasks and logs.
+                  <div className="text-xs font-medium text-[#F7F5F0]">Local App Cache</div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    {cacheStats.entryCount} cached entries · {(cacheStats.estimatedBytes / 1024).toFixed(1)} KB on this device
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => alert("LifeOS personal archive generated.")}
-                  className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs font-mono text-[#F7F5F0] transition cursor-pointer"
+                  onClick={() => {
+                    clearAllClientCache();
+                    setCacheStats(getClientCacheStats());
+                    setNotification({ type: "success", message: "Local cache cleared." });
+                    setTimeout(() => setNotification(null), 2500);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs text-[#F7F5F0] transition cursor-pointer"
                 >
-                  Export JSON
+                  Clear cache
                 </button>
+              </div>
+
+              {/* Personal Memory Storage */}
+              <div className="p-4 rounded-xl bg-[#111113] border border-[#23242A] space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-medium text-[#F7F5F0]">Personal Memory</div>
+                  <span className="text-xs font-mono text-[#D98B2B]">
+                    {memoryStats
+                      ? `${memoryStats.activeMemories} active · ${(memoryStats.estimatedBytes / 1024).toFixed(1)} KB`
+                      : "Loading..."}
+                  </span>
+                </div>
+                <div className="w-full bg-[#1E1F24] h-1.5 rounded-full overflow-hidden">
+                  <div
+                    className="bg-[#D98B2B] h-full transition-all"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, memoryStats ? Math.round((memoryStats.activeMemories / 200) * 100) : 8))}%`,
+                    }}
+                  />
+                </div>
+                <p className="text-[11px] text-[#85827A]">
+                  {memoryStats
+                    ? `${memoryStats.entitiesCount} people & projects · ${memoryStats.edgesCount} connections · ${memoryStats.sourcesCount} saved sources`
+                    : "Loading memory summary..."}
+                </p>
+              </div>
+
+              <div className="pt-2 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">Export Personal Data</div>
+                  <div className="text-[11px] text-[#85827A]">
+                    Download your saved memories, people, connections, and sources.
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={exportingFormat !== null}
+                    onClick={() => handleExportMemory("markdown")}
+                    className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs text-[#F7F5F0] transition cursor-pointer disabled:opacity-50"
+                  >
+                    {exportingFormat === "markdown" ? "Exporting..." : "Export Markdown"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingFormat !== null}
+                    onClick={() => handleExportMemory("json")}
+                    className="px-3 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs text-[#F7F5F0] transition cursor-pointer disabled:opacity-50"
+                  >
+                    {exportingFormat === "json" ? "Exporting..." : "Export JSON"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-[#23242A] flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-rose-400">Delete All Saved Memories</div>
+                  <div className="text-[11px] text-[#85827A]">
+                    Permanently erases saved memories, connections, and sources (chat history stays intact).
+                  </div>
+                </div>
+                {confirmPurge ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={purgingMemory}
+                      onClick={handlePurgeMemories}
+                      className="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs text-rose-300 rounded-xl transition cursor-pointer"
+                    >
+                      {purgingMemory ? "Deleting..." : "Confirm Delete"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmPurge(false)}
+                      className="px-3 py-1.5 bg-[#1E1F24] border border-[#23242A] text-xs text-[#9BA1A6] rounded-xl transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPurge(true)}
+                    className="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs text-rose-400 rounded-xl transition cursor-pointer"
+                  >
+                    Delete Memories
+                  </button>
+                )}
               </div>
 
               <div className="pt-4 border-t border-[#23242A] flex items-center justify-between">
                 <div>
-                  <div className="text-xs font-medium text-rose-400">Sovereign Session Termination</div>
-                  <div className="text-[11px] text-[#85827A] font-mono">
-                    Signs out and immediately wipes all local decrypted cache from this device.
+                  <div className="text-xs font-medium text-rose-400">Sign Out</div>
+                  <div className="text-[11px] text-[#85827A]">
+                    Signs out and clears local cached data from this device.
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={handleSovereignSignOut}
-                  className="px-4 py-2 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs font-mono font-medium text-rose-400 rounded-xl transition cursor-pointer"
+                  onClick={handleSignOut}
+                  className="px-4 py-2 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs font-medium text-rose-400 rounded-xl transition cursor-pointer"
                 >
-                  Sign Out & Wipe Local Machine
+                  Sign Out &amp; Clear Cache
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 10: DEVELOPER OPTIONS                                                 */}
+        {/* ========================================================================= */}
+        {activeTab === "developer" && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-5">
+              <div className="pb-2 border-b border-[#23242A]">
+                <h2 className="text-sm font-semibold text-[#F7F5F0]">
+                  Developer Options
+                </h2>
+                <p className="text-[11px] text-[#85827A] mt-1">
+                  Preview right-edge desktop tray cards on demand without writing test check-ins to your database.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">
+                    Energy &amp; Stress Pulse Card
+                  </div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    Summon the side-tray energy and stress check-in card immediately.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={devPreviewKind === "ENERGY_STRESS_PULSE"}
+                  onClick={() => toggleDevTrayPreview("ENERGY_STRESS_PULSE")}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    devPreviewKind === "ENERGY_STRESS_PULSE"
+                      ? "bg-[#E29D52] border-[#E29D52]"
+                      : "bg-[#111113] border-[#2A2B33]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                      devPreviewKind === "ENERGY_STRESS_PULSE"
+                        ? "translate-x-5 bg-[#111113]"
+                        : "translate-x-1 bg-stone-400"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="pt-4 border-t border-[#23242A] flex items-center justify-between gap-4 py-2">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">
+                    Morning Sleep Check-in Card
+                  </div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    Summon the side-tray morning sleep duration, quality, and energy card.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={devPreviewKind === "MORNING_WAKE_CHECKIN"}
+                  onClick={() => toggleDevTrayPreview("MORNING_WAKE_CHECKIN")}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    devPreviewKind === "MORNING_WAKE_CHECKIN"
+                      ? "bg-[#E29D52] border-[#E29D52]"
+                      : "bg-[#111113] border-[#2A2B33]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                      devPreviewKind === "MORNING_WAKE_CHECKIN"
+                        ? "translate-x-5 bg-[#111113]"
+                        : "translate-x-1 bg-stone-400"
+                    }`}
+                  />
                 </button>
               </div>
             </div>

@@ -3,6 +3,9 @@ import {
   EpistemicSource,
   MemoryType,
   MemoryDomain,
+  MemoryEpistemicKind,
+  MemoryPrivacyTier,
+  MemoryTimePrecision,
 } from "./PersonalMemoryContracts";
 
 export interface CandidateMemory {
@@ -20,10 +23,33 @@ export interface CandidateMemory {
   relatedEntityIds?: string[];
   provenance?: Record<string, any>;
   isTransient?: boolean;
+  epistemicKind?: MemoryEpistemicKind;
+  privacyTier?: MemoryPrivacyTier;
+  occurredStart?: number;
+  occurredEnd?: number | null;
+  timePrecision?: MemoryTimePrecision;
+  sourceQuote?: string;
+  topicTags?: string[];
+  entityIds?: string[];
+  entities?: Array<{
+    name: string;
+    kind: "person" | "project" | "goal" | "place" | "topic" | "skill" | "org";
+    relationLabel?: string;
+    aliases?: string[];
+  }>;
+  relationships?: Array<{
+    from: string;
+    to: string;
+    label: string;
+    relationType?: string;
+  }>;
+  suggestedSensitivity?: "normal" | "sensitive";
 }
 
 export interface VerificationAssessment {
   shouldStore: boolean;
+  decision: "ACCEPT" | "DEFER_UNVERIFIED" | "REJECT";
+  recommendedLifecycleStatus?: "verified" | "provisional" | "quarantined";
   confidence: number;
   importance: number;
   rejectionReason?: string;
@@ -64,6 +90,7 @@ export class EpistemicVerificationEngine {
     if (!text || text.length < 5) {
       return {
         shouldStore: false,
+        decision: "REJECT",
         confidence: 0.0,
         importance: 0.0,
         rejectionReason: "Content too brief or empty",
@@ -75,6 +102,7 @@ export class EpistemicVerificationEngine {
     if (candidate.isTransient === true) {
       return {
         shouldStore: false,
+        decision: "REJECT",
         confidence: 0.4,
         importance: 0.2,
         rejectionReason: "Explicitly marked as transient observation",
@@ -129,9 +157,32 @@ export class EpistemicVerificationEngine {
       candidate.source === "explicit_user_statement" ||
       candidate.source === "user_reflection" ||
       (confidence >= 0.70 && importance >= 0.50);
+    // 4. Storage & quarantine gate:
+    // - Explicit/telemetry/reflection facts are accepted unless marked sensitive
+    // - Uncorroborated system_inference or sensitive items are quarantined (DEFER_UNVERIFIED)
+    const isUncorroboratedInference =
+      candidate.source === "system_inference" && (confidence < 0.70 || importance < 0.50);
+    const isSensitiveDeferred =
+      candidate.suggestedSensitivity === "sensitive" || candidate.privacyTier === "sensitive";
+
+    if (isUncorroboratedInference || isSensitiveDeferred) {
+      return {
+        shouldStore: true,
+        decision: "DEFER_UNVERIFIED",
+        recommendedLifecycleStatus: "quarantined",
+        confidence: Number(confidence.toFixed(2)),
+        importance: Number(importance.toFixed(2)),
+        isTransient: false,
+        rejectionReason: isSensitiveDeferred
+          ? "Sensitive memory deferred to Review Inbox"
+          : "Uncorroborated system inference quarantined for review",
+      };
+    }
 
     return {
       shouldStore,
+      decision: "ACCEPT",
+      recommendedLifecycleStatus: "verified",
       confidence: Number(confidence.toFixed(2)),
       importance: Number(importance.toFixed(2)),
       isTransient: false,

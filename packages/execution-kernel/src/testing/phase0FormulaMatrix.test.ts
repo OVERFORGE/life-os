@@ -15,6 +15,10 @@ import {
   GLOBAL_PRESSURE_CONSTANTS,
   TELEMETRY_QUALITY_CONSTANTS,
 } from "../pipeline/PipelineConstants";
+import { calculateCanonicalTelemetryQuality, calculateTelemetryQuality } from "../telemetry/TelemetryQuality";
+import { unifiedGlobalGoalPressureEngine } from "../worldv2/UnifiedGlobalGoalPressureEngine";
+import { demandAggregator } from "../worldv2/DemandAggregator";
+import { capacityEstimator } from "../worldv2/CapacityEstimator";
 
 describe("Phase 0: Frozen Canonical Pipeline Contracts & Reference Formulas", () => {
   it("normalizes 1-5, legacy 1-10, wearable 0-100, sleep bounds, and flags INVALID without zero coercion", () => {
@@ -62,18 +66,35 @@ describe("Phase 0: Frozen Canonical Pipeline Contracts & Reference Formulas", ()
   });
 
   it("computes orthogonal TelemetryQuality without double-penalizing missed days", () => {
-    const cDays = 7 / TELEMETRY_QUALITY_CONSTANTS.WINDOW_DAYS; // 0.50
-    const cFields = 3 / TELEMETRY_QUALITY_CONSTANTS.CORE_FIELDS_PER_DAY; // 0.75
-    const rFresh = 1.0; // deltaDays = 1 <= grace
-    const rProv = 1.0;
-    const q = clamp01(
-      cDays *
-        (TELEMETRY_QUALITY_CONSTANTS.DAY_COVERAGE_BASE_WEIGHT +
-          TELEMETRY_QUALITY_CONSTANTS.FIELD_COMPLETENESS_WEIGHT * cFields) *
-        rFresh *
-        rProv
+    const refTs = Date.UTC(2026, 10, 20, 12, 0, 0);
+    const logDates = Array.from({ length: 7 }, (_, i) => new Date(refTs - i * 86_400_000));
+    const report = calculateCanonicalTelemetryQuality({
+      logDates,
+      fieldCompletenessRatio: 3 / TELEMETRY_QUALITY_CONSTANTS.CORE_FIELDS_PER_DAY,
+      referenceTimestamp: refTs,
+      requiredWindowDays: TELEMETRY_QUALITY_CONSTANTS.WINDOW_DAYS,
+      provenanceWeights: [1.0],
+    });
+    assert.ok(Math.abs(report.overallConfidence - 0.44375) < 1e-4);
+
+    // Parity check on legacy wrapper calculateTelemetryQuality (rounded to 2dp)
+    const legacy = calculateTelemetryQuality(
+      logDates,
+      TELEMETRY_QUALITY_CONSTANTS.WINDOW_DAYS,
+      3 / TELEMETRY_QUALITY_CONSTANTS.CORE_FIELDS_PER_DAY,
+      refTs
     );
-    assert.ok(Math.abs(q - 0.44375) < 1e-4);
+    assert.ok(Math.abs(legacy.overallConfidence - 0.44) < 1e-6);
+
+    // 1/14 days @ 4/4 fields must NOT inflate to ~0.49; multiplicative formula yields 1/14 * 1.0 = 0.0714
+    const sparse = calculateCanonicalTelemetryQuality({
+      logDates: [new Date(refTs)],
+      fieldCompletenessRatio: 1.0,
+      referenceTimestamp: refTs,
+      requiredWindowDays: TELEMETRY_QUALITY_CONSTANTS.WINDOW_DAYS,
+      provenanceWeights: [1.0],
+    });
+    assert.ok(Math.abs(sparse.overallConfidence - 1 / 14) < 1e-4);
   });
 
   it("verifies Personal Baseline shrinkage maturity curve at n=21 and n=60", () => {
@@ -111,5 +132,53 @@ describe("Phase 0: Frozen Canonical Pipeline Contracts & Reference Formulas", ()
       GLOBAL_PRESSURE_CONSTANTS.GOAL_PEAK_WEIGHT * peak;
 
     assert.ok(Math.abs(gGoals - 0.627) < 0.01);
+
+    // Verify real UnifiedGlobalGoalPressureEngine preserves toxic goal signal
+    const cap = capacityEstimator.compute({ referenceTimestampMs: Date.UTC(2026, 10, 20, 12, 0, 0) });
+    const dem = demandAggregator.compute([], cap, "2026-11-20");
+    const engineRes = unifiedGlobalGoalPressureEngine.compute(
+      [
+        {
+          goalId: "toxic",
+          goalTitle: "Toxic Goal",
+          nature: "finite_deliverable",
+          priority: "critical",
+          eligibility: "ACTIVE",
+          pressureScore: 90,
+          normalizedPressure: 0.9,
+          status: "strained",
+          trend: "rising",
+          remainingEffortPoints: 20,
+          progressPercent: 10,
+          confidence: 0.9,
+          axes: { urgencyOrCadence: 0.9, frictionOrSignalStrain: 0.8, capacityMismatch: 0.8, demandLoad: 0.5, strategicConflict: 0, momentum: 0.2 },
+          factors: [],
+          adaptations: [],
+          explanation: "",
+        },
+        ...Array.from({ length: 4 }, (_, i) => ({
+          goalId: `calm-${i}`,
+          goalTitle: `Calm Goal ${i}`,
+          nature: "habitual_cadence" as const,
+          priority: "low" as const,
+          eligibility: "ACTIVE" as const,
+          pressureScore: 12,
+          normalizedPressure: 0.12,
+          status: "aligned" as const,
+          trend: "stable" as const,
+          remainingEffortPoints: 0,
+          progressPercent: 80,
+          confidence: 0.9,
+          axes: { urgencyOrCadence: 0.1, frictionOrSignalStrain: 0.1, capacityMismatch: 0.1, demandLoad: 0.2, strategicConflict: 0, momentum: 0.8 },
+          factors: [],
+          adaptations: [],
+          explanation: "",
+        })),
+      ],
+      dem
+    );
+    assert.equal(engineRes.highPressureGoalCount, 1);
+    assert.equal(engineRes.peakPressure, 0.9);
+    assert.ok(engineRes.normalizedGlobalPressure > 0.35);
   });
 });

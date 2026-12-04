@@ -107,7 +107,9 @@ export function SystemInsightCard() {
 
       {/* System State */}
       <Text style={{ fontSize: 11, color: 'rgba(236, 231, 227, 0.5)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 }}>System State</Text>
-      <Text style={{ fontSize: 18, fontWeight: '800', color: '#FFFDFC', marginBottom: 14 }}>{insight.systemState}</Text>
+      <Text style={{ fontSize: 18, fontWeight: '800', color: '#FFFDFC', marginBottom: 14 }}>
+        {insight.systemState || insight.phase || 'Insufficient Data'}
+      </Text>
 
       {/* Risks */}
       {insight.risks?.length > 0 && (

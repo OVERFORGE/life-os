@@ -242,6 +242,26 @@ export function buildExecutionEvidencePackage(input: {
       if (memItems.some((m: any) => m?.isStale)) {
         limitations.push("lifeos.memory.search: Some remembered items are marked stale and may be outdated.");
       }
+      if (sanitized && typeof sanitized === "object" && !sanitized.omittedForBudget && !sanitized.truncated) {
+        const activeFacts = memItems.filter(
+          (m: any) =>
+            m?.lifecycleStatus !== "quarantined" &&
+            m?.lifecycleStatus !== "superseded" &&
+            !m?.validTo
+        );
+        const historicalMemories = memItems.filter(
+          (m: any) => m?.lifecycleStatus === "superseded" || Boolean(m?.validTo)
+        );
+        const quarantinedMemories = memItems.filter(
+          (m: any) => m?.lifecycleStatus === "quarantined"
+        );
+        sanitized = {
+          ...sanitized,
+          activeFacts,
+          historicalMemories,
+          quarantinedMemories,
+        };
+      }
     }
 
     items.push({

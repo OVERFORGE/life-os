@@ -132,9 +132,24 @@ function step(state: State) {
 
 async function main() {
   await mongoose.connect(process.env.MONGODB_URI!);
+  if (process.env.ALLOW_DESTRUCTIVE_SEED !== "true") {
+    throw new Error("Refusing destructive seed: set ALLOW_DESTRUCTIVE_SEED=true to run.");
+  }
+  const targetArg = process.argv.find((a) => a.startsWith("--target-email="));
+  const targetEmail = targetArg ? targetArg.split("=")[1]?.trim() : "";
+  if (!targetEmail) {
+    throw new Error("Refusing destructive seed: --target-email=<email> is required.");
+  }
+  const uri = process.env.MONGODB_URI || "";
+  const dbName = uri.split("/").pop()?.split("?")[0]?.toLowerCase() || "";
+  if (["life-os", "life_os", "prod", "production", "admin", "local", "config"].includes(dbName)) {
+    throw new Error(`Refusing destructive seed against protected database '${dbName}'.`);
+  }
 
-  const user = await User.findOne();
-  if (!user) throw new Error("No user found");
+  await mongoose.connect(uri);
+
+  const user = await User.findOne({ email: targetEmail });
+  if (!user) throw new Error(`No user found for email ${targetEmail}`);
 
   console.log("Seeding realistic life for:", user.email);
 
@@ -166,11 +181,13 @@ async function main() {
         stress: day.stress,
         anxiety: day.anxiety,
         focus: day.focus,
+        scaleVersion: 10,
       },
 
       sleep: {
         hours: Math.round(day.sleep * 10) / 10,
         quality: clamp(Math.round(day.sleep + rand(-1, 1)), 3, 9),
+        morningQualityScale: 10,
         sleepTime: "01:00",
         wakeTime: "08:00",
       },

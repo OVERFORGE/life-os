@@ -2,7 +2,14 @@ import { Card } from "../ui/Card";
 
 export function PlanningReadOnlyCard({ data }: { data: any }) {
   const p = data.planning;
-  if (!p) return null;
+  if (
+    !p ||
+    (p.plannedTasks === undefined &&
+      p.completedTasks === undefined &&
+      !p.reasonNotCompleted)
+  ) {
+    return null;
+  }
 
   return (
     <Card title="Planning vs Reality">

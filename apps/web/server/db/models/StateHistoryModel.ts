@@ -16,6 +16,7 @@ export interface IStateHistoryDoc extends Document {
   pendingCandidateState?: string | null;
   pendingDays: number;
   lastCommittedScore: number;
+  lastCommittedDate?: string | null;
   reason?: string | null;
   lastEventId?: string | null;
   createdAt: Date;
@@ -39,6 +40,7 @@ const StateHistorySchema = new Schema<IStateHistoryDoc>(
     pendingCandidateState: { type: String, default: null },
     pendingDays: { type: Number, default: 0 },
     lastCommittedScore: { type: Number, default: 0 },
+    lastCommittedDate: { type: String, default: null },
     reason: { type: String, default: null },
     lastEventId: { type: String, default: null },
   },

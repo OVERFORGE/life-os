@@ -23,6 +23,17 @@ export const queryKeys = {
   tasks: () => [...queryKeys.all, "tasks"] as const,
   taskList: (filter?: Record<string, any>) => [...queryKeys.tasks(), "list", filter] as const,
   taskDetail: (id: string) => [...queryKeys.tasks(), "detail", id] as const,
+  todayFocus: () => ["tasks", "today-focus"] as const,
+
+  // Calendar & Timeline
+  calendar: () => [...queryKeys.all, "calendar"] as const,
+
+  // Telemetry
+  telemetry: () => [...queryKeys.all, "telemetry"] as const,
+  energyHistory: (range: string) => ["telemetry", "energy-history", range] as const,
+
+  // Memory
+  memory: () => [...queryKeys.all, "memory"] as const,
 
   // Goals
   goals: () => [...queryKeys.all, "goals"] as const,
@@ -36,6 +47,8 @@ export const queryKeys = {
 
   // System & Settings
   settings: () => [...queryKeys.all, "settings"] as const,
+  connections: () => [...queryKeys.all, "connections"] as const,
+  profile: () => [...queryKeys.all, "profile"] as const,
   diagnostics: () => [...queryKeys.all, "diagnostics"] as const,
   governance: () => [...queryKeys.all, "governance"] as const,
 
@@ -63,7 +76,11 @@ export type CanonicalTag =
   | "assistant"
   | "daily-log"
   | "nutrition"
-  | "health";
+  | "health"
+  | "calendar"
+  | "telemetry"
+  | "memory"
+  | "connections";
 
 /**
  * Compile-time exhaustive mapping from canonical delivery invalidation tags
@@ -84,5 +101,9 @@ export const CanonicalTagToQueryMap: Record<CanonicalTag, readonly string[]> = {
   "daily-log": queryKeys.dailyLog(),
   nutrition: queryKeys.nutrition(),
   health: queryKeys.health(),
+  calendar: queryKeys.calendar(),
+  telemetry: queryKeys.telemetry(),
+  memory: queryKeys.memory(),
+  connections: queryKeys.connections(),
 };
 

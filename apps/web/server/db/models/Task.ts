@@ -7,8 +7,11 @@ const RecurringSchema = new mongoose.Schema(
       enum: ["daily", "weekly", "custom"],
       required: true,
     },
-    interval: { type: Number, default: 1 }, // every N days (for "custom")
+    interval: { type: Number, default: 1 }, // every N days or weeks
+    unit: { type: String, enum: ["day", "week"], default: "day" },
     daysOfWeek: [Number],                   // 0=Sun … 6=Sat (for "weekly")
+    timesPerDay: { type: Number, default: 1 },
+    timesOfDay: [String],
   },
   { _id: false }
 );
@@ -36,11 +39,13 @@ const TaskSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["pending", "completed", "skipped", "in_progress", "waiting", "blocked"],
+      enum: ["pending", "completed", "skipped", "in_progress", "waiting", "blocked", "deleted", "archived"],
       default: "pending",
     },
 
     completedAt: { type: Date, default: null },
+    deletedAt: { type: Date, default: null },
+    archivedAt: { type: Date, default: null },
 
     // Recurring rule — null means one-off task
     recurring: { type: RecurringSchema, default: null },

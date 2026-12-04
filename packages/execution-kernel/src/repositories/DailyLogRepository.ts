@@ -81,6 +81,11 @@ export interface DailyLogData {
 
 export class DailyLogRepository {
   private static instance: DailyLogRepository;
+  private dailyLogModel: any;
+
+  constructor(deps?: { dailyLogModel?: any }) {
+    this.dailyLogModel = deps?.dailyLogModel || DailyLog;
+  }
 
   static getInstance(): DailyLogRepository {
     if (!DailyLogRepository.instance) {
@@ -102,17 +107,19 @@ export class DailyLogRepository {
       const refMs = referenceTimestampMs ?? Date.now();
       const startDate = new Date(refMs - days * 86_400_000);
       const startDateStr = startDate.toISOString().split("T")[0];
-      const endDateStr = new Date(refMs).toISOString().split("T")[0];
+      // Add +1 calendar day UTC buffer so UTC+ users' local-today logs are never excluded
+      const endDateStr = new Date(refMs + 86_400_000).toISOString().split("T")[0];
 
       const dateFilter: Record<string, string> = { $gte: startDateStr };
       if (referenceTimestampMs !== undefined) {
         dateFilter.$lte = endDateStr;
       }
 
-      const docs = await DailyLog.find({
-        ...buildUserIdMatcher(userId),
-        date: dateFilter,
-      })
+      const docs = await this.dailyLogModel
+        .find({
+          userId: buildUserIdMatcher(userId, "OBJECT_ID"),
+          date: dateFilter,
+        })
         .sort({ date: 1 })
         .lean();
 
@@ -139,7 +146,7 @@ export class DailyLogRepository {
    */
   async findLatestLog(userId: string): Promise<DailyLogData | null> {
     try {
-      const doc = await DailyLog.findOne({ userId }).sort({ date: -1 }).lean();
+      const doc = await this.dailyLogModel.findOne({ userId }).sort({ date: -1 }).lean();
       return (doc as unknown as DailyLogData) || null;
     } catch (error) {
       console.warn("[DailyLogRepository] findLatestLog query failed.", error);
@@ -155,7 +162,7 @@ export class DailyLogRepository {
     userId: string,
     filter: QueryDailyLogsRangePayload
   ): Promise<DailyLogsRangeQueryResult> {
-    assertReadDbReady("lifeos.daily_logs.query_range");
+    assertReadDbReady("lifeos.daily_logs.query_range", this.dailyLogModel);
 
     const dayCount = calculateInclusiveDayCount(filter.startDate, filter.endDate);
     if (dayCount > MAX_DAILY_LOG_QUERY_DAYS) {
@@ -206,8 +213,9 @@ export class DailyLogRepository {
     const { limit, offset } = clampPagination(filter.limit, filter.offset, 30, 90, 1000);
 
     const [totalCount, docs] = await Promise.all([
-      DailyLog.countDocuments(mongoFilter).maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS),
-      DailyLog.find(mongoFilter)
+      this.dailyLogModel.countDocuments(mongoFilter).maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS),
+      this.dailyLogModel
+        .find(mongoFilter)
         .select(projection)
         .sort({ date: 1, _id: 1 })
         .skip(offset)

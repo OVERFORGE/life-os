@@ -10,6 +10,7 @@ import {
   Zap,
   Target,
   Activity,
+  BookOpen,
   SlidersHorizontal,
   ChevronsRight,
 } from "lucide-react";
@@ -78,6 +79,14 @@ const PRIMARY_WORKSPACES: WorkspaceItem[] = [
       p === "/gym" ||
       p === "/nutrition",
   },
+  {
+    id: "memory",
+    href: "/memory",
+    label: "Memory",
+    shortcut: "7",
+    icon: BookOpen,
+    matches: (p) => p === "/memory" || p.startsWith("/memory/"),
+  },
 ];
 
 interface SidebarProps {
@@ -122,15 +131,25 @@ export function Sidebar({
         } else if (e.key === "2") {
           e.preventDefault();
           router.push("/calendar");
+          router.push("/aven");
         } else if (e.key === "3") {
           e.preventDefault();
           router.push("/tasks");
+          router.push("/calendar");
         } else if (e.key === "4") {
           e.preventDefault();
           router.push("/trajectory");
+          router.push("/tasks");
         } else if (e.key === "5") {
           e.preventDefault();
           router.push("/checkin");
+          router.push("/trajectory");
+        } else if (e.key === "6") {
+          e.preventDefault();
+          router.push("/vitals");
+        } else if (e.key === "7") {
+          e.preventDefault();
+          router.push("/memory");
         }
       }
     };

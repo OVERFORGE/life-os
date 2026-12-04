@@ -30,6 +30,7 @@ import { LearnedArchetypeStats } from "../../pipeline/CanonicalPipelineContracts
 
 export interface BehavioralIntelligenceConsumerDependencies {
   profileRepository?: BehavioralProfileRepository;
+  profileModel?: any;
 }
 
 export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
@@ -49,9 +50,11 @@ export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
   ];
 
   private repository: BehavioralProfileRepository;
+  private profileModel?: any;
 
   constructor(deps?: BehavioralIntelligenceConsumerDependencies) {
     this.repository = deps?.profileRepository || BehavioralProfileRepository.getInstance();
+    this.profileModel = deps?.profileModel;
   }
 
   public async process(
@@ -142,18 +145,19 @@ export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
     payload: Record<string, any>,
     observedAtMs: number
   ): Promise<void> {
-    const actualCost = payload.actualEnergyCost ?? payload.energyCost;
+    const actualCost = payload.actualEnergyCost ?? payload.energyCost ?? payload.taskDifficulty;
     if (actualCost === undefined || actualCost === null) return;
 
     try {
-      const { BehavioralProfile } = await import(
-        "../../../../apps/web/server/db/models/BehavioralProfile"
-      );
+      const BehavioralProfile =
+        this.profileModel ||
+        (await import("../../../../../apps/web/server/db/models/BehavioralProfile")).BehavioralProfile;
       const profile = (await BehavioralProfile.findOne({ userId })
         .select("learnedTaskArchetypes")
         .lean()) as { learnedTaskArchetypes?: LearnedArchetypeStats[] } | null;
 
-      const duration = Number(payload.estimatedDuration ?? payload.actualDuration ?? 30) || 30;
+      const duration =
+        Number(payload.estimatedDuration ?? payload.actualDuration ?? payload.actualDurationMinutes ?? 30) || 30;
       const categoryKey = String(payload.categoryKey || payload.goalCategory || "general");
       const list = Array.isArray(profile?.learnedTaskArchetypes)
         ? [...profile!.learnedTaskArchetypes]

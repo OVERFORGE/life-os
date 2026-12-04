@@ -14,9 +14,14 @@ export type ObservationListener = (observations: Observation[]) => void;
 export class ObservationPipeline {
   private static instance: ObservationPipeline;
   private listeners: Set<ObservationListener> = new Set();
+  private observationModel: any;
 
   // In-memory cache for fast lookups and resilient offline/test execution
   private inMemoryObservations: Map<string, Observation> = new Map();
+
+  constructor(deps?: { observationModel?: any }) {
+    this.observationModel = deps?.observationModel || ObservationModel;
+  }
 
   static getInstance(): ObservationPipeline {
     if (!ObservationPipeline.instance) {
@@ -78,7 +83,7 @@ export class ObservationPipeline {
     let failedCount = 0;
 
     // 2. Persist to MongoDB if connection is ready
-    const isDbConnected = mongoose.connection.readyState === 1;
+    const isDbConnected = (this.observationModel?.db?.readyState ?? mongoose.connection.readyState) === 1;
 
     if (isDbConnected) {
       try {
@@ -109,7 +114,7 @@ export class ObservationPipeline {
           },
         }));
 
-        const result = await ObservationModel.bulkWrite(operations, { ordered: false });
+        const result = await this.observationModel.bulkWrite(operations, { ordered: false });
         insertedCount = result.upsertedCount;
         duplicateCount += result.matchedCount;
       } catch (err: any) {
@@ -172,7 +177,7 @@ export class ObservationPipeline {
     types?: ObservationType[],
     options?: { limit?: number; maxTimeMS?: number }
   ): Promise<Observation[]> {
-    const isDbConnected = mongoose.connection.readyState === 1;
+    const isDbConnected = (this.observationModel?.db?.readyState ?? mongoose.connection.readyState) === 1;
     const boundedLimit = Math.min(100, Math.max(1, options?.limit ?? 100));
     const boundedTimeoutMs = Math.min(2500, Math.max(10, options?.maxTimeMS ?? 75));
 
@@ -185,7 +190,8 @@ export class ObservationPipeline {
         query.type = { $in: types };
       }
 
-      const docs = await ObservationModel.find(query)
+      const docs = await this.observationModel
+        .find(query)
         .sort({ timestamp: -1 })
         .limit(boundedLimit)
         .maxTimeMS(boundedTimeoutMs)

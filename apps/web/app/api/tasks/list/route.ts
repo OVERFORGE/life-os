@@ -31,7 +31,11 @@ export async function GET(req: Request) {
     ? { $in: [userId, userObjId, String(userId)] }
     : userId;
 
-  const query: any = { userId: userMatcher };
+  const query: any = {
+    userId: userMatcher,
+    status: { $nin: ["deleted", "archived"] },
+    deletedAt: null,
+  };
 
   if (filter === "today") {
     query.dueDate = today;
@@ -39,10 +43,10 @@ export async function GET(req: Request) {
     const future = new Date(today);
     future.setDate(future.getDate() + 7);
     query.dueDate = { $gt: today, $lte: future.toISOString().slice(0, 10) };
-    query.status = { $ne: "completed" };
+    query.status = { $nin: ["completed", "deleted", "archived"] };
   } else if (filter === "overdue") {
     query.dueDate = { $lt: today };
-    query.status = { $ne: "completed" };
+    query.status = { $nin: ["completed", "deleted", "archived"] };
   }
   // "all" → no extra filter
 

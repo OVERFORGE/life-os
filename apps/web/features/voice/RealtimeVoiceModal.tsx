@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Mic,
@@ -14,9 +14,13 @@ import {
   Send,
   RotateCcw,
   ShieldCheck,
+  Download,
+  Loader2,
 } from "lucide-react";
 import { useRealtimeVoice } from "./useRealtimeVoice";
 import { AvenBlob } from "@/components/ai/AvenBlob";
+import { CACHE_TTLS, getCacheEntry, invalidateCacheByTags, setCacheEntry } from "@/lib/clientCache";
+import type { VoiceModelsStatusSnapshot } from "@/features/settings/VoiceModelsPanel";
 
 interface RealtimeVoiceModalProps {
   isOpen: boolean;
@@ -25,12 +29,82 @@ interface RealtimeVoiceModalProps {
   onMessageSent?: () => void;
 }
 
+function formatMB(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
+
 export default function RealtimeVoiceModal({
   isOpen,
   onClose,
   conversationId,
   onMessageSent,
 }: RealtimeVoiceModalProps) {
+  const [modelStatus, setModelStatus] = useState<VoiceModelsStatusSnapshot | null>(() => {
+    return getCacheEntry<VoiceModelsStatusSnapshot>("settings:voice-models")?.data || null;
+  });
+  const [statusChecked, setStatusChecked] = useState<boolean>(false);
+  const [useCloudForSession, setUseCloudForSession] = useState<boolean>(false);
+  const [preferLocal, setPreferLocal] = useState<boolean>(true);
+  const [localVoice, setLocalVoice] = useState<string>("bm_george");
+  const [startingDownload, setStartingDownload] = useState<boolean>(false);
+
+  const checkModelStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/voice/models/status", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as VoiceModelsStatusSnapshot;
+        setModelStatus(data);
+        setCacheEntry("settings:voice-models", data, {
+          ...CACHE_TTLS.settings,
+          tags: ["settings", "voice-models"],
+        });
+      }
+    } finally {
+      setStatusChecked(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setUseCloudForSession(false);
+      setStatusChecked(false);
+      return;
+    }
+    try {
+      const savedPrefer = localStorage.getItem("lifeos_voice_prefer_local");
+      setPreferLocal(savedPrefer !== "false");
+      const savedVoice = localStorage.getItem("lifeos_voice_kokoro_id");
+      if (savedVoice) setLocalVoice(savedVoice);
+    } catch {
+      // Ignore storage access errors
+    }
+    void checkModelStatus();
+  }, [isOpen, checkModelStatus]);
+
+  useEffect(() => {
+    if (!isOpen || !modelStatus?.anyDownloading) return;
+    const timer = setInterval(() => {
+      void checkModelStatus();
+    }, 600);
+    return () => clearInterval(timer);
+  }, [isOpen, modelStatus?.anyDownloading, checkModelStatus]);
+
+  const needsSetupPrompt =
+    isOpen &&
+    statusChecked &&
+    preferLocal &&
+    Boolean(modelStatus && !modelStatus.allReady) &&
+    !useCloudForSession;
+
+  const enginePreference: "auto" | "local" | "cloud" =
+    !preferLocal || useCloudForSession
+      ? "cloud"
+      : modelStatus?.allReady
+      ? "local"
+      : "auto";
+
   const {
     status,
     audioLevel,
@@ -39,6 +113,7 @@ export default function RealtimeVoiceModal({
     userTranscript,
     assistantTranscript,
     errorMessage,
+    activeEngine,
     startSession,
     endSession,
     toggleMute,
@@ -46,23 +121,55 @@ export default function RealtimeVoiceModal({
     finishSpeakingAndSend,
   } = useRealtimeVoice({
     conversationId,
+    enginePreference,
+    localVoice,
     onTurnComplete: () => {
       onMessageSent?.();
     },
   });
 
-  // Start voice session smoothly after the 250ms entrance animation completes
-  // This prevents browser main thread / audio driver locking during the visual spring
+  // Start voice session smoothly once modal is open and models are ready (or cloud selected)
   useEffect(() => {
-    if (isOpen) {
-      const timer = setTimeout(() => {
-        startSession();
-      }, 250);
-      return () => clearTimeout(timer);
-    } else {
+    if (!isOpen) {
       endSession();
+      return;
     }
-  }, [isOpen, startSession, endSession]);
+    if (!statusChecked || needsSetupPrompt) return;
+    const timer = setTimeout(() => {
+      startSession();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isOpen, statusChecked, needsSetupPrompt, startSession, endSession]);
+
+  const handleStartDownload = async () => {
+    setStartingDownload(true);
+    try {
+      const res = await fetch("/api/voice/models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: "all" }),
+      });
+      if (res.ok) {
+        const next = (await res.json()) as VoiceModelsStatusSnapshot;
+        setModelStatus(next);
+        invalidateCacheByTags(["settings", "voice-models"]);
+      }
+    } finally {
+      setStartingDownload(false);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    const res = await fetch("/api/voice/models/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "all" }),
+    });
+    if (res.ok) {
+      const next = (await res.json()) as VoiceModelsStatusSnapshot;
+      setModelStatus(next);
+    }
+  };
 
   // Handle escape key
   useEffect(() => {
@@ -127,11 +234,27 @@ export default function RealtimeVoiceModal({
               <div>
                 <div className="text-sm font-bold font-mono text-[#F7F5F0] tracking-wide flex items-center gap-2">
                   Aven Voice
-                  <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-[#ffb86c]/15 text-[#ffb86c] border border-[#ffb86c]/30">
-                    Voice Assistant
-                  </span>
+                  {(() => {
+                    const effectiveEngine =
+                      activeEngine || (enginePreference === "local" ? "local" : "cloud");
+                    return (
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[10px] uppercase font-mono px-2 py-0.5 rounded-full border ${
+                          effectiveEngine === "local"
+                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+                            : "bg-[#ffb86c]/10 text-[#ffb86c] border-[#ffb86c]/25"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            effectiveEngine === "local" ? "bg-emerald-400" : "bg-[#ffb86c]"
+                          }`}
+                        />
+                        {effectiveEngine === "local" ? "Local" : "Cloud"}
+                      </span>
+                    );
+                  })()}
                 </div>
-                <p className="text-xs text-[#85827A] font-mono">Real-Time Voice Conversation</p>
               </div>
             </div>
 
@@ -176,6 +299,98 @@ export default function RealtimeVoiceModal({
             </div>
           </motion.div>
 
+          {/* Missing Local Models Prompt */}
+          {needsSetupPrompt && modelStatus ? (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              className="relative z-20 w-full max-w-md rounded-2xl bg-[#17171A] border border-[#23242A] p-6 shadow-2xl space-y-5"
+            >
+              <div>
+                <h2 className="text-base font-semibold text-[#F7F5F0]">
+                  Local voice models not installed
+                </h2>
+                <p className="text-xs text-[#85827A] mt-1">
+                  Download Whisper (574 MB) and Kokoro (92 MB) to run voice locally.
+                </p>
+              </div>
+
+              {(modelStatus.anyDownloading || modelStatus.stt.state === "error" || modelStatus.tts.state === "error") && (
+                <div className="space-y-3 pt-1">
+                  {[modelStatus.stt, modelStatus.tts].map((item) => {
+                    const isWorking =
+                      item.state === "downloading" ||
+                      item.state === "extracting" ||
+                      item.state === "warming";
+                    return (
+                      <div key={item.id} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs font-mono">
+                          <span className="text-[#F7F5F0]">{item.name}</span>
+                          <span className="text-[#85827A]">
+                            {item.state === "ready"
+                              ? "Ready"
+                              : item.state === "extracting"
+                              ? "Extracting"
+                              : item.state === "warming"
+                              ? "Warming"
+                              : item.state === "error"
+                              ? "Failed"
+                              : `${item.percent}% · ${formatMB(item.downloadedBytes)}`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#111113] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-200 ${
+                              item.state === "ready" ? "bg-emerald-400" : "bg-[#D98B2B]"
+                            }`}
+                            style={{ width: `${item.state === "ready" ? 100 : Math.max(3, item.percent)}%` }}
+                          />
+                        </div>
+                        {isWorking ? null : item.error ? (
+                          <p className="text-[11px] text-[#ffb86c]">{item.error}</p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                {modelStatus.anyDownloading ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelDownload}
+                    className="px-3.5 py-2 rounded-lg bg-[#111113] hover:bg-[#1E1F24] border border-[#23242A] text-xs text-[#C5C2BA] transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setUseCloudForSession(true)}
+                  className="px-3.5 py-2 rounded-lg bg-[#1E1F24] hover:bg-[#25262C] border border-[#2E3038] text-xs font-medium text-[#F7F5F0] transition cursor-pointer"
+                >
+                  {modelStatus.anyDownloading ? "Use cloud meanwhile" : "Use cloud for now"}
+                </button>
+                {!modelStatus.anyDownloading && (
+                  <button
+                    type="button"
+                    disabled={startingDownload}
+                    onClick={handleStartDownload}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D98B2B] hover:bg-[#eaa13f] disabled:opacity-50 text-[#111113] text-xs font-semibold transition cursor-pointer"
+                  >
+                    {startingDownload ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>Download models</span>
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          ) : (
+          <>
           {/* Main Center Hologram Stage */}
           <motion.div
             initial={{ opacity: 0, scale: 0.72, y: 15 }}
@@ -411,6 +626,8 @@ export default function RealtimeVoiceModal({
               <span>End Call</span>
             </button>
           </motion.div>
+          </>
+          )}
         </motion.div>
       )}
     </AnimatePresence>

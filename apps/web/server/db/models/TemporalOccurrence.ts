@@ -24,7 +24,7 @@ export interface ITemporalOccurrenceDoc extends Document {
     requiresPhysicalTransit?: boolean;
   };
   rigidity: "UNMOVABLE" | "ELASTIC" | "OPTIONAL";
-  status: "SCHEDULED" | "IN_PROGRESS" | "COMPLETED" | "SKIPPED" | "CANCELLED" | "RESCHEDULED";
+  status: "SCHEDULED" | "IN_PROGRESS" | "PAUSED" | "COMPLETED" | "SKIPPED" | "CANCELLED" | "RESCHEDULED";
   linkedEntity?: {
     entityType: "task" | "goal" | "workout" | "none";
     entityId?: string;
@@ -128,7 +128,7 @@ const TemporalOccurrenceSchema = new Schema<ITemporalOccurrenceDoc>(
     },
     status: {
       type: String,
-      enum: ["SCHEDULED", "IN_PROGRESS", "COMPLETED", "SKIPPED", "CANCELLED", "RESCHEDULED"],
+      enum: ["SCHEDULED", "IN_PROGRESS", "PAUSED", "COMPLETED", "SKIPPED", "CANCELLED", "RESCHEDULED"],
       default: "SCHEDULED",
       index: true,
     },

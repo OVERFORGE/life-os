@@ -1151,7 +1151,7 @@ export class CapabilityRegistry {
         includeSuperseded: { type: "boolean" },
         minConfidence: { type: "number", minimum: 0, maximum: 1 },
         referenceTime: { type: "string", maxLength: 64 },
-        limit: { type: "integer", minimum: 1, maximum: 25 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
         offset: { type: "integer", minimum: 0, maximum: 500 },
       },
     }, {
@@ -1176,6 +1176,62 @@ export class CapabilityRegistry {
         },
       },
       tags: ["lifeos", "memory", "preferences", "constraints", "recall", "read", "query", "stage4"],
+    });
+
+    seed("lifeos.memory.save_explicit", "INTERNAL_ADAPTER", "context", "Save Explicit Personal Memory", "Saves an explicit personal fact, preference, or constraint requested by the user", {
+      type: "object",
+      additionalProperties: false,
+      required: ["content"],
+      properties: {
+        content: { type: "string", minLength: 3, maxLength: 2000 },
+        summary: { type: "string", minLength: 2, maxLength: 300 },
+        domain: { type: "string", enum: ["productivity", "health", "wellness", "identity", "general"] },
+        memoryType: {
+          type: "string",
+          enum: [
+            "semantic_fact",
+            "episodic_event",
+            "behavioral_pattern",
+            "goal_intelligence",
+            "incident",
+            "intervention",
+          ],
+        },
+        slotKey: { type: "string", minLength: 2, maxLength: 80 },
+      },
+    }, {
+      operationKind: "CREATE",
+      contextDomain: "GENERAL",
+      isIdempotent: false,
+      isReversible: true,
+      requiresApproval: false,
+      verificationMethod: "NONE",
+      timeoutMs: 10000,
+      requiredResources: [{ type: "LIFEOS_MEMORY", accessMode: "EXCLUSIVE_LOCK" }],
+      tags: ["lifeos", "memory", "write", "ws3"],
+    });
+
+    seed("lifeos.memory.correct", "INTERNAL_ADAPTER", "context", "Correct Personal Memory", "Appends a corrected version of an existing personal memory while superseding the prior version", {
+      type: "object",
+      additionalProperties: false,
+      required: ["memoryId", "content"],
+      properties: {
+        memoryId: { type: "string", minLength: 2, maxLength: 120 },
+        content: { type: "string", minLength: 3, maxLength: 2000 },
+        summary: { type: "string", minLength: 2, maxLength: 300 },
+        domain: { type: "string", enum: ["productivity", "health", "wellness", "identity", "general"] },
+        reason: { type: "string", maxLength: 300 },
+      },
+    }, {
+      operationKind: "UPDATE",
+      contextDomain: "GENERAL",
+      isIdempotent: false,
+      isReversible: true,
+      requiresApproval: false,
+      verificationMethod: "NONE",
+      timeoutMs: 10000,
+      requiredResources: [{ type: "LIFEOS_MEMORY", accessMode: "EXCLUSIVE_LOCK" }],
+      tags: ["lifeos", "memory", "correct", "ws3"],
     });
   }
 }

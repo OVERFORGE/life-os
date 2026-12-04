@@ -38,7 +38,43 @@ export type MemoryLifecycleStatus =
   | "stale"
   | "archived"
   | "superseded"
-  | "disputed";
+  | "disputed"
+  | "quarantined";
+
+export type MemoryEpistemicKind =
+  | "fact"
+  | "preference"
+  | "episode"
+  | "pattern"
+  | "decision"
+  | "constraint"
+  | "goal_context";
+
+export type MemoryPrivacyTier = "normal" | "sensitive" | "private_local_only";
+
+export type MemoryTimePrecision =
+  | "exact"
+  | "day"
+  | "month"
+  | "year"
+  | "approximate"
+  | "timeless";
+
+export type MemorySourceStatus = "intact" | "user_deleted_source";
+
+export interface MemoryInferenceEnvelope {
+  eventId: string;
+  operation: "extract" | "classify_contradiction" | "consolidate";
+  provider: string;
+  modelId: string;
+  promptVersion: string;
+  temperature: number;
+  schemaVersion: number;
+  inputHash: string;
+  rawStructuredOutput: unknown;
+  invokedAt: number;
+  status: "COMPLETED" | "FAILED" | "REPLAYED";
+}
 
 export type MemoryRetrievalMode = "hybrid" | "lexical_only" | "empty";
 
@@ -61,33 +97,48 @@ export interface PersonalMemoryRecord {
   domain: MemoryDomain;
   content: string;
   summary: string;
-  
+
   // Epistemic Trust & Confidence
   source: EpistemicSource;
   confidence: number;       // 0.0 - 1.0
   importance: number;       // 0.0 - 1.0 (Permanence weight)
   evidenceCount: number;    // Number of observations corroborating this
-  
+
   // Temporal Anchors
   firstObservedAt: number;  // Epoch ms
   lastReinforcedAt: number; // Epoch ms
   validFrom?: number;       // Epoch ms
   validTo?: number | null;  // Epoch ms or null for indefinite
   isArchived: boolean;
-  
+
   // Provenance & Relations
   provenance: MemoryProvenance;
   relatedEntityIds: string[];
-  
+
   // Vector Representation
   embedding?: number[];
   embedding384?: number[];
   embeddingStatus?: MemoryEmbeddingStatus;
   embeddingModel: string;
   embeddingVersion: number;
-  
+
   // Lifecycle & Lineage
   lifecycleStatus: MemoryLifecycleStatus;
+  epistemicKind?: MemoryEpistemicKind;
+  privacyTier?: MemoryPrivacyTier;
+  occurredStart?: number;
+  occurredEnd?: number | null;
+  timePrecision?: MemoryTimePrecision;
+  learnedAt?: number;
+  txFrom?: number;
+  txTo?: number | null;
+  sourceRecordId?: string;
+  sourceQuote?: string;
+  sourceStatus?: MemorySourceStatus;
+  topicTags?: string[];
+  entityIds?: string[];
+  version?: number;
+  schemaVersion?: number;
   sourceJobId?: string;
   contentHash?: string;
   slotKey?: string;
@@ -106,6 +157,8 @@ export interface MemoryQuery {
   includeArchived?: boolean;
   includeStale?: boolean;
   includeSuperseded?: boolean;
+  includeQuarantined?: boolean;
+  excludePrivateCloudEgress?: boolean;
   limit?: number;
   referenceTime?: number;
 }

@@ -11,9 +11,9 @@ export interface DeviceInfo {
 export function parseUserAgent(ua: string = ""): DeviceInfo {
   const u = ua.toLowerCase();
 
-  // Platform detection — Tauri sets a specific UA marker
+  // Platform detection — Electron desktop shell sets the lifeos-desktop UA marker
   let platform: DeviceInfo["platform"] = "Web Browser";
-  if (u.includes("tauri") || u.includes("lifeos-desktop")) {
+  if (u.includes("lifeos-desktop")) {
     platform = "Desktop App";
   } else if (u.includes("lifeos-mobile") || u.includes("expo") || u.includes("react-native")) {
     platform = "Mobile App";

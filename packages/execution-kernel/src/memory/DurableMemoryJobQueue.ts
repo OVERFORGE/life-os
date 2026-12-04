@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import mongoose from "mongoose";
 import { MemoryFormationPipeline, ConversationTurnInput, MemoryFormationResult } from "./MemoryFormationPipeline";
 import { MemoryRepository } from "./MemoryRepository";
+import { scrubSecrets } from "./SecretScrubber";
 import { generateId } from "../shared/ids";
 
 export type MemoryJobStatus = "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED" | "DEAD_LETTER";
@@ -10,6 +11,9 @@ export interface MemoryTurnJob {
   jobId: string;
   userId: string;
   conversationId?: string;
+  causalSeq?: number;
+  occurredAt?: number;
+  completedAt?: number;
   turn: ConversationTurnInput;
   workerId?: string;
   status: MemoryJobStatus;
@@ -51,6 +55,7 @@ export class DurableMemoryJobQueue {
   private pipeline: MemoryFormationPipeline;
   private eventDispatcher?: MemoryJobEventDispatcher;
   private inFlightPromises: Set<Promise<unknown>> = new Set();
+  private inMemoryCausalSeq: Map<string, number> = new Map();
   private workerId: string = generateId("mem_worker");
 
   constructor(pipeline?: MemoryFormationPipeline, eventDispatcher?: MemoryJobEventDispatcher) {
@@ -75,11 +80,100 @@ export class DurableMemoryJobQueue {
 
   clear(): void {
     this.jobs.clear();
+    this.inMemoryCausalSeq.clear();
+  }
+
+  private async allocateCausalSeq(userId: string): Promise<number> {
+    if (this.isDbConnected()) {
+      const { MemoryCausalCounter } = await import("@/server/db/models/MemoryCausalCounter");
+      const counter = await MemoryCausalCounter.findOneAndUpdate(
+        { userId, scope: "memory_ledger" },
+        { $inc: { nextSeq: 1 } },
+        { upsert: true, new: true }
+      ).lean();
+      if (counter && typeof counter.nextSeq === "number") {
+        return counter.nextSeq;
+      }
+    }
+    const next = (this.inMemoryCausalSeq.get(userId) ?? 0) + 1;
+    this.inMemoryCausalSeq.set(userId, next);
+    return next;
+  }
+
+  private async acquireUserPartitionLease(
+    userId: string,
+    ttlMs: number = 30000
+  ): Promise<{ partitionKey: string; leaseGeneration: number } | null> {
+    if (!this.isDbConnected()) {
+      return { partitionKey: `${userId}:memory_ledger:primary`, leaseGeneration: 1 };
+    }
+    const { PartitionLeaseModel } = await import("@/server/db/models/PartitionLeaseModel");
+    const partitionKey = `${userId}:memory_ledger:primary`;
+    const nowDate = new Date();
+    const leaseExpiresAt = new Date(nowDate.getTime() + ttlMs);
+    try {
+      const doc = await PartitionLeaseModel.findOneAndUpdate(
+        {
+          partitionKey,
+          $or: [
+            { status: "RELEASED" },
+            { leaseExpiresAt: { $lte: nowDate } },
+            { leaseExpiresAt: null },
+          ],
+        },
+        {
+          $set: {
+            userId,
+            aggregateType: "memory_ledger",
+            aggregateId: "primary",
+            leasedByWorkerId: this.workerId,
+            status: "ACTIVE",
+            leaseExpiresAt,
+          },
+          $inc: { leaseGeneration: 1 },
+        },
+        { upsert: true, new: true }
+      ).lean();
+      if (!doc) return null;
+      return { partitionKey, leaseGeneration: doc.leaseGeneration };
+    } catch (err: any) {
+      if (err?.code === 11000) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  private async releaseUserPartitionLease(
+    partitionKey: string,
+    leaseGeneration: number
+  ): Promise<void> {
+    if (!this.isDbConnected()) return;
+    try {
+      const { PartitionLeaseModel } = await import("@/server/db/models/PartitionLeaseModel");
+      await PartitionLeaseModel.updateOne(
+        {
+          partitionKey,
+          leasedByWorkerId: this.workerId,
+          leaseGeneration,
+        },
+        {
+          $set: {
+            status: "RELEASED",
+            leasedByWorkerId: null,
+            leaseExpiresAt: null,
+          },
+        }
+      );
+    } catch (err) {
+      console.warn("[MEMORY_QUEUE] PartitionLease release warning:", err);
+    }
   }
 
   async drainInFlight(): Promise<void> {
-    if (this.inFlightPromises.size === 0) return;
-    await Promise.allSettled(Array.from(this.inFlightPromises));
+    while (this.inFlightPromises.size > 0) {
+      await Promise.allSettled(Array.from(this.inFlightPromises));
+    }
   }
 
   private trackBackgroundWork(promise: Promise<unknown>): void {
@@ -94,10 +188,61 @@ export class DurableMemoryJobQueue {
    * Persists to MongoDB synchronously first (source of truth), then dispatches
    * via Inngest event (or local dev fallback when Inngest is unavailable).
    */
-  async enqueueTurn(
+  enqueueTurn(
     turn: ConversationTurnInput,
     options: { maxAttempts?: number; immediateProcess?: boolean } = {}
   ): Promise<MemoryTurnJob> {
+    const promise = this.enqueueTurnInternal(turn, options);
+    this.trackBackgroundWork(promise);
+    return promise;
+  }
+
+  private async enqueueTurnInternal(
+    turn: ConversationTurnInput,
+    options: { maxAttempts?: number; immediateProcess?: boolean } = {}
+  ): Promise<MemoryTurnJob> {
+    const now = Date.now();
+    if (turn.incognito === true) {
+      return {
+        jobId: "skipped_incognito",
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        turn,
+        status: "COMPLETED",
+        attempts: 0,
+        maxAttempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+
+    if (this.isDbConnected() && turn.conversationId) {
+      try {
+        const { Conversation } = await import("@/server/db/models/Conversation");
+        const conv = await Conversation.findOne({
+          conversationId: turn.conversationId,
+          userId: turn.userId,
+        })
+          .select({ incognito: 1 })
+          .lean();
+        if (conv?.incognito === true) {
+          return {
+            jobId: "skipped_incognito",
+            userId: turn.userId,
+            conversationId: turn.conversationId,
+            turn,
+            status: "COMPLETED",
+            attempts: 0,
+            maxAttempts: 0,
+            createdAt: now,
+            updatedAt: now,
+          };
+        }
+      } catch {
+        // Non-blocking check
+      }
+    }
+
     const identityMaterial = [
       turn.userId,
       turn.conversationId || "conv",
@@ -139,9 +284,29 @@ export class DurableMemoryJobQueue {
       }
     }
 
-    const now = Date.now();
+    const nowMs = Date.now();
+    const occurredAtMs = turn.occurredAt ?? nowMs;
+    const causalSeq = await this.allocateCausalSeq(turn.userId);
+    const scrubbedUserMessage = scrubSecrets(turn.userMessage).scrubbed;
+    const scrubbedAssistantResponse = turn.assistantResponse
+      ? scrubSecrets(turn.assistantResponse).scrubbed
+      : turn.assistantResponse;
+    const scrubbedExplicitMemory = turn.explicitMemory
+      ? {
+        ...turn.explicitMemory,
+        content: scrubSecrets(turn.explicitMemory.content).scrubbed,
+        summary: turn.explicitMemory.summary
+          ? scrubSecrets(turn.explicitMemory.summary).scrubbed
+          : undefined,
+      }
+      : undefined;
+
     const enrichedTurn: ConversationTurnInput = {
       ...turn,
+      userMessage: scrubbedUserMessage,
+      assistantResponse: scrubbedAssistantResponse,
+      explicitMemory: scrubbedExplicitMemory,
+      occurredAt: occurredAtMs,
       sourceJobId: jobId,
     };
 
@@ -149,6 +314,8 @@ export class DurableMemoryJobQueue {
       jobId,
       userId: turn.userId,
       conversationId: turn.conversationId,
+      causalSeq,
+      occurredAt: occurredAtMs,
       turn: enrichedTurn,
       status: "PENDING",
       attempts: 0,
@@ -177,6 +344,8 @@ export class DurableMemoryJobQueue {
               ? new mongoose.Types.ObjectId(job.userId)
               : job.userId,
             conversationId: job.conversationId || "default",
+            causalSeq: job.causalSeq,
+            occurredAt: new Date(occurredAtMs),
             turn: enrichedTurn,
             status: "PENDING",
             attempts: 0,
@@ -303,16 +472,40 @@ export class DurableMemoryJobQueue {
       job.updatedAt = now;
     }
 
+    const lease = await this.acquireUserPartitionLease(job.userId, staleTimeoutMs);
+    if (!lease) {
+      if (this.isDbConnected()) {
+        const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+        await MemoryJob.updateOne(
+          { jobId, workerId: this.workerId },
+          {
+            $set: {
+              status: "PENDING",
+              workerId: null,
+              updatedAt: new Date(),
+            },
+            $inc: { attempts: -1 },
+          }
+        );
+      }
+      job.status = "PENDING";
+      job.attempts = Math.max(0, job.attempts - 1);
+      return job;
+    }
+
     try {
       const turnInput: ConversationTurnInput = {
         ...job.turn,
         sourceJobId: job.jobId,
       };
       const result = await this.pipeline.processConversationTurn(turnInput);
+      const completedAtMs = Date.now();
 
       job.status = "COMPLETED";
       job.result = result;
       job.updatedAt = Date.now();
+      job.completedAt = completedAtMs;
+      job.updatedAt = completedAtMs;
       job.lastError = undefined;
       job.nextRetryTimestamp = undefined;
 
@@ -324,9 +517,11 @@ export class DurableMemoryJobQueue {
             $set: {
               status: "COMPLETED",
               result,
+              completedAt: new Date(completedAtMs),
+              ...(result.inferenceLog?.length ? { inferenceLog: result.inferenceLog } : {}),
               lastError: null,
               nextRetryTimestamp: null,
-              updatedAt: new Date(),
+              updatedAt: new Date(completedAtMs),
             },
           }
         );
@@ -335,14 +530,18 @@ export class DurableMemoryJobQueue {
       return job;
     } catch (err: any) {
       job.updatedAt = Date.now();
+      const errAtMs = Date.now();
+      job.updatedAt = errAtMs;
       job.lastError = err.message || String(err);
 
       if (job.attempts >= job.maxAttempts) {
         job.status = "DEAD_LETTER";
+        job.completedAt = errAtMs;
         job.nextRetryTimestamp = undefined;
       } else {
         job.status = "FAILED";
         job.nextRetryTimestamp = Date.now() + Math.pow(2, job.attempts) * 1000;
+        job.nextRetryTimestamp = errAtMs + Math.pow(2, job.attempts) * 1000;
       }
 
       if (this.isDbConnected()) {
@@ -353,14 +552,17 @@ export class DurableMemoryJobQueue {
             $set: {
               status: job.status,
               lastError: job.lastError,
+              ...(job.status === "DEAD_LETTER" ? { completedAt: new Date(errAtMs) } : {}),
               nextRetryTimestamp: job.nextRetryTimestamp ? new Date(job.nextRetryTimestamp) : null,
-              updatedAt: new Date(),
+              updatedAt: new Date(errAtMs),
             },
           }
         );
       }
 
       throw err;
+    } finally {
+      await this.releaseUserPartitionLease(lease.partitionKey, lease.leaseGeneration);
     }
   }
 
@@ -403,6 +605,7 @@ export class DurableMemoryJobQueue {
     maxJobs?: number;
     staleTimeoutMs?: number;
     backfillEmbeddings?: boolean;
+    maxAgeMs?: number;
   } = {}): Promise<{
     reapedCount: number;
     claimedCount: number;
@@ -420,11 +623,13 @@ export class DurableMemoryJobQueue {
     let completedCount = 0;
     let failedCount = 0;
     const now = Date.now();
+    const minCreatedAtMs =
+      options.maxAgeMs && options.maxAgeMs > 0 ? now - options.maxAgeMs : undefined;
 
     if (this.isDbConnected()) {
       const { MemoryJob } = await import("@/server/db/models/MemoryJob");
       const nowDate = new Date(now);
-      const dueDocs = await MemoryJob.find({
+      const dueQuery: Record<string, any> = {
         $or: [
           { status: "PENDING" },
           {
@@ -436,8 +641,12 @@ export class DurableMemoryJobQueue {
             ],
           },
         ],
-      })
-        .sort({ createdAt: 1 })
+      };
+      if (minCreatedAtMs !== undefined) {
+        dueQuery.createdAt = { $gte: new Date(minCreatedAtMs) };
+      }
+      const dueDocs = await MemoryJob.find(dueQuery)
+        .sort({ causalSeq: 1, occurredAt: 1, jobId: 1 })
         .limit(maxJobs)
         .select({ jobId: 1 })
         .lean();
@@ -452,8 +661,15 @@ export class DurableMemoryJobQueue {
         }
       }
     } else {
-      for (const job of this.jobs.values()) {
+      const sortedJobs = Array.from(this.jobs.values()).sort(
+        (a, b) =>
+          (a.causalSeq ?? 0) - (b.causalSeq ?? 0) ||
+          (a.occurredAt ?? a.createdAt) - (b.occurredAt ?? b.createdAt) ||
+          a.jobId.localeCompare(b.jobId)
+      );
+      for (const job of sortedJobs) {
         if (claimedCount >= maxJobs) break;
+        if (minCreatedAtMs !== undefined && job.createdAt < minCreatedAtMs) continue;
         const isDueFailed =
           job.status === "FAILED" && (!job.nextRetryTimestamp || job.nextRetryTimestamp <= now);
         if (job.status === "PENDING" || isDueFailed) {
@@ -529,12 +745,12 @@ export class DurableMemoryJobQueue {
       const { MemoryJob } = await import("@/server/db/models/MemoryJob");
       const threshold = new Date(now - timeoutMs);
 
-      // Reset stale PROCESSING jobs to PENDING
+      // Reset stale PROCESSING jobs to PENDING when attempts < maxAttempts
       const res = await MemoryJob.updateMany(
         {
           status: "PROCESSING",
           heartbeatAt: { $lt: threshold },
-          attempts: { $lt: 3 },
+          $expr: { $lt: ["$attempts", "$maxAttempts"] },
         },
         {
           $set: {
@@ -544,16 +760,17 @@ export class DurableMemoryJobQueue {
         }
       );
 
-      // Transition exhausted jobs to DEAD_LETTER
+      // Transition exhausted jobs to DEAD_LETTER when attempts >= maxAttempts
       await MemoryJob.updateMany(
         {
           status: "PROCESSING",
           heartbeatAt: { $lt: threshold },
-          attempts: { $gte: 3 },
+          $expr: { $gte: ["$attempts", "$maxAttempts"] },
         },
         {
           $set: {
             status: "DEAD_LETTER",
+            completedAt: new Date(),
             updatedAt: new Date(),
           },
         }
@@ -616,6 +833,9 @@ export class DurableMemoryJobQueue {
       jobId: doc.jobId,
       userId: doc.userId?.toString() || doc.userId,
       conversationId: doc.conversationId,
+      causalSeq: typeof doc.causalSeq === "number" ? doc.causalSeq : undefined,
+      occurredAt: doc.occurredAt ? new Date(doc.occurredAt).getTime() : undefined,
+      completedAt: doc.completedAt ? new Date(doc.completedAt).getTime() : undefined,
       turn: doc.turn,
       status: doc.status,
       attempts: doc.attempts || 0,

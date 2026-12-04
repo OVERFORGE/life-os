@@ -7,6 +7,7 @@ export interface DailyLogMutationOptions {
   clientMutationId?: string;
   expectedVersion?: number;
   source?: string;
+  occurredAt?: Date;
   dailyLogModel?: any;
   outboxService?: OutboxStorageService;
 }
@@ -233,7 +234,7 @@ export async function upsertDailyLogWithOutbox(input: UpsertDailyLogInput): Prom
         ...(calories !== undefined ? { calories } : {}),
         updatedAt: occurredAt.toISOString(),
       },
-      occurredAt,
+      occurredAt: options?.occurredAt || occurredAt,
     };
 
     try {
@@ -250,6 +251,26 @@ export async function upsertDailyLogWithOutbox(input: UpsertDailyLogInput): Prom
       });
 
       const updatedLog = await dailyLogModel.findById(aggregateId);
+      const src = String(options?.source || "");
+      if (
+        typeof mentalEnergy === "number" &&
+        !src.startsWith("web.checkins") &&
+        !src.startsWith("web.daily_session")
+      ) {
+        try {
+          const { suppressNearbyCheckinsForVoluntaryEnergy } = await import(
+            "@/features/checkins/services/suppressNearbyCheckins"
+          );
+          await suppressNearbyCheckinsForVoluntaryEnergy(
+            String(userId),
+            date,
+            occurredAt.getTime(),
+            clientMutationId
+          );
+        } catch {
+          // Non-fatal suppression check
+        }
+      }
       return {
         success: true,
         log: updatedLog,

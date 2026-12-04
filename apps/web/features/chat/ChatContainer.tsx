@@ -6,14 +6,12 @@ import {
   ArrowLeft,
   History,
   Plus,
-  Radio,
   Sparkles,
-  ChevronDown,
   Trash2,
   Edit2,
   Check,
   X,
-  MessageSquare,
+  EyeOff,
 } from "lucide-react";
 
 import ChatInput from "./ChatInput";
@@ -45,6 +43,12 @@ export default function ChatContainer({
     refreshConversations,
   } = useConversations();
 
+  const [isPrivateMode, setIsPrivateMode] = useState(false);
+  const activeConversation = conversations.find(
+    (c) => c.conversationId === activeConversationId
+  );
+  const isPrivateChat = Boolean(activeConversation?.incognito) || isPrivateMode;
+
   const {
     messages,
     sendMessage,
@@ -57,6 +61,7 @@ export default function ChatContainer({
     reload,
   } = useChat({
     conversationId: activeConversationId,
+    incognito: isPrivateChat,
     onMessageSent: refreshConversations,
   });
 
@@ -68,13 +73,12 @@ export default function ChatContainer({
     }
   }, [initialMessage, sendMessage]);
 
-  const GROQ_MODELS = [
-    { id: "openai/gpt-oss-120b", name: "GPT OSS 120B (Aven Flagship)" },
-    { id: "qwen/qwen3.8-27b", name: "Qwen 3.8 27B (Fast & Intelligent)" },
-    { id: "openai/gpt-oss-20b", name: "GPT OSS 20B (Instant)" },
+  const AVEN_MODELS = [
+    { id: "openai/gpt-oss-120b", label: "GPT OSS 120B", shortLabel: "GPT OSS 120B", hint: "Flagship reasoning" },
+    { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", shortLabel: "Qwen 3.8 27B", hint: "Fast & balanced" },
+    { id: "openai/gpt-oss-20b", label: "GPT OSS 20B", shortLabel: "GPT OSS 20B", hint: "Instant replies" },
   ];
 
-  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
   const [isHistoryPopoverOpen, setIsHistoryPopoverOpen] = useState(false);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [isVoiceOpen, setIsVoiceOpen] = useState(false);
@@ -84,7 +88,6 @@ export default function ChatContainer({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const historyPopoverRef = useRef<HTMLDivElement>(null);
-  const modelDropdownRef = useRef<HTMLDivElement>(null);
 
   // Close popovers on click outside
   useEffect(() => {
@@ -94,12 +97,6 @@ export default function ChatContainer({
         !historyPopoverRef.current.contains(e.target as Node)
       ) {
         setIsHistoryPopoverOpen(false);
-      }
-      if (
-        modelDropdownRef.current &&
-        !modelDropdownRef.current.contains(e.target as Node)
-      ) {
-        setIsModelDropdownOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -127,22 +124,19 @@ export default function ChatContainer({
     setShowScrollButton(isScrolledUp);
   };
 
-  const currentModelName =
-    GROQ_MODELS.find((m) => m.id === selectedModel)?.name || "GPT OSS 120B (Aven Flagship)";
-
   return (
     <div className="h-full w-full flex flex-col bg-[#111113] overflow-hidden relative text-[#F7F5F0]">
       {/* ========================================================================= */}
-      {/* MINIMAL QUIET HEADER (Stitch Design & Image 1)                            */}
+      {/* MINIMAL QUIET HEADER                                                      */}
       {/* ========================================================================= */}
-      <header className="px-5 py-3 border-b border-[#23242A]/80 flex items-center justify-between flex-shrink-0 relative z-30 bg-[#111113]">
-        {/* Left: Fluid Torus Identity & Name */}
+      <header className="px-5 py-2.5 border-b border-[#23242A]/70 flex items-center justify-between flex-shrink-0 relative z-30 bg-[#111113]">
+        {/* Left: Clean Brand Title (No Orb) */}
         <div className="flex items-center gap-2.5">
           {onBackToCockpit && (
             <button
               type="button"
               onClick={onBackToCockpit}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#17171A] hover:bg-[#1E1F24] border border-[#23242A] hover:border-[#ffb86c]/40 text-xs font-mono text-[#85827A] hover:text-[#F7F5F0] transition-all cursor-pointer mr-1 group shadow-sm"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-[#1E1F24] text-xs text-[#85827A] hover:text-[#F7F5F0] transition-colors cursor-pointer mr-0.5 group"
               title="Return to Cockpit overview"
             >
               <ArrowLeft size={13} className="text-[#85827A] group-hover:text-[#ffb86c] transition-colors" />
@@ -150,85 +144,33 @@ export default function ChatContainer({
             </button>
           )}
 
-          <div className="relative w-7 h-7 rounded-full flex items-center justify-center">
-            <div className="absolute inset-0 rounded-full bg-[#ffb86c]/20 blur-sm" />
-            <div className="relative w-6 h-6 rounded-full border-2 border-[#ffb86c]/80 bg-gradient-to-tr from-[#D98B2B]/40 via-[#ffb86c]/20 to-transparent shadow-[inset_0_0_8px_rgba(255,184,108,0.4)] flex items-center justify-center">
-              <div className="w-2 h-2 rounded-full bg-[#111113] border border-[#ffb86c]/60" />
-            </div>
-          </div>
-          <h1 className="text-sm font-bold font-mono tracking-tight text-[#F7F5F0]">Aven</h1>
+          <h1 className="text-[15px] font-semibold tracking-tight text-[#F7F5F0]">Aven</h1>
+          {isPrivateChat && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#D98B2B]/12 border border-[#D98B2B]/30 text-[11px] font-medium text-[#ffb86c]">
+              <EyeOff size={10} />
+              <span>Private</span>
+            </span>
+          )}
         </div>
 
-        {/* Right Actions: Voice Call, Model Switcher, History, New Chat */}
-        <div className="flex items-center gap-2">
-          {/* Full-Duplex Realtime Voice Call Launch */}
-          <button
-            type="button"
-            onClick={() => setIsVoiceOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#17171A] hover:bg-[#1E1F24] border border-[#23242A] text-xs font-mono text-[#C5C2BA] hover:text-[#ffb86c] transition-all cursor-pointer"
-            title="Start Realtime Voice Call"
-          >
-            <Radio size={13} className="text-[#ffb86c] animate-pulse" />
-            <span className="hidden sm:inline">Voice Call</span>
-          </button>
-
-          {/* Model Switcher Pill */}
-          <div ref={modelDropdownRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#17171A] hover:bg-[#1E1F24] border border-[#23242A] text-xs font-mono text-[#C5C2BA] hover:text-[#F7F5F0] transition-colors cursor-pointer max-w-[200px]"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#ffb86c] shrink-0" />
-              <span className="truncate">{currentModelName}</span>
-              <ChevronDown
-                size={12}
-                className={`text-[#85827A] transition-transform ${isModelDropdownOpen ? "rotate-180" : ""}`}
-              />
-            </button>
-
-            {isModelDropdownOpen && (
-              <div className="absolute right-0 top-10 w-64 rounded-2xl bg-[#17171A] border border-[#23242A] shadow-2xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150">
-                <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-[#85827A]">
-                  Assistant Model
-                </div>
-                {GROQ_MODELS.map((model) => (
-                  <button
-                    key={model.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedModel(model.id);
-                      setIsModelDropdownOpen(false);
-                    }}
-                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-mono transition-colors cursor-pointer ${
-                      selectedModel === model.id
-                        ? "bg-[#ffb86c]/15 text-[#ffb86c] font-bold"
-                        : "text-[#C5C2BA] hover:bg-[#1E1F24] hover:text-[#F7F5F0]"
-                    }`}
-                  >
-                    {model.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
+        {/* Right Actions: Minimal History, Private Chat, New Chat */}
+        <div className="flex items-center gap-1">
           {/* History Popover Button */}
           <div ref={historyPopoverRef} className="relative">
             <button
               type="button"
               onClick={() => setIsHistoryPopoverOpen(!isHistoryPopoverOpen)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+              className={`h-8 flex items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 isHistoryPopoverOpen
-                  ? "bg-[#1E1F24] border-[#ffb86c]/50 text-[#ffb86c]"
-                  : "bg-[#17171A] hover:bg-[#1E1F24] border-[#23242A] text-[#C5C2BA] hover:text-[#F7F5F0]"
+                  ? "bg-[#1E1F24] text-[#ffb86c]"
+                  : "text-[#A3A098] hover:text-[#F7F5F0] hover:bg-[#1E1F24]"
               }`}
             >
-              <History size={14} className="text-[#85827A]" />
+              <History size={14} className={isHistoryPopoverOpen ? "text-[#ffb86c]" : "text-[#85827A]"} />
               <span>History</span>
             </button>
 
-            {/* Collapsible History Popover (Matching Stitch Screen) */}
+            {/* Collapsible History Popover */}
             {isHistoryPopoverOpen && (
               <div className="absolute right-0 top-10 w-80 rounded-2xl bg-[#17171A] border border-[#23242A] shadow-2xl p-2 z-50 flex flex-col gap-1 animate-in fade-in zoom-in-95 duration-150">
                 <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[#23242A]">
@@ -284,7 +226,7 @@ export default function ChatContainer({
                                 renameConversation(conv.conversationId, editTitle);
                                 setEditingConvId(null);
                               }}
-                              className="text-emerald-400 hover:text-emerald-300 p-1"
+                              className="text-[#6B8E7B] hover:text-[#86ad98] p-1"
                             >
                               <Check size={13} />
                             </button>
@@ -341,7 +283,7 @@ export default function ChatContainer({
                                 e.stopPropagation();
                                 deleteConversation(conv.conversationId);
                               }}
-                              className="p-1 hover:text-rose-400 text-[#85827A] transition"
+                              className="p-1 hover:text-[#E85656] text-[#85827A] transition"
                             >
                               <Trash2 size={12} />
                             </button>
@@ -355,45 +297,73 @@ export default function ChatContainer({
             )}
           </div>
 
+          {/* Private Chat (Temporary / Incognito) Toggle */}
+          <button
+            type="button"
+            aria-pressed={isPrivateChat}
+            onClick={async () => {
+              if (isPrivateChat) {
+                setIsPrivateMode(false);
+                if (activeConversation?.incognito) {
+                  await createConversation("New Conversation", { incognito: false });
+                }
+              } else {
+                setIsPrivateMode(true);
+                await createConversation("Private Chat", { incognito: true });
+              }
+            }}
+            className={`h-8 flex items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              isPrivateChat
+                ? "bg-[#D98B2B]/15 border border-[#D98B2B]/35 text-[#ffb86c]"
+                : "text-[#A3A098] hover:text-[#F7F5F0] hover:bg-[#1E1F24]"
+            }`}
+            title="Private chat — nothing here is saved to your memory"
+          >
+            <EyeOff size={13} />
+            <span className="hidden sm:inline">Private</span>
+          </button>
+
+          <div className="h-4 w-px bg-[#23242A] mx-1 hidden sm:block" />
+
           {/* New Chat Button */}
           <button
             type="button"
-            onClick={() => createConversation()}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#17171A] hover:bg-[#1E1F24] border border-[#23242A] text-xs font-medium text-[#F7F5F0] hover:border-[#ffb86c]/40 transition-colors cursor-pointer"
+            onClick={() => {
+              setIsPrivateMode(false);
+              void createConversation("New Conversation", { incognito: false });
+            }}
+            className="h-8 flex items-center gap-1.5 px-3 rounded-lg bg-[#1A1A1E] hover:bg-[#23242A] border border-[#2B2C33] text-xs font-medium text-[#F7F5F0] transition-colors cursor-pointer"
           >
-            <Plus size={14} className="text-[#ffb86c]" />
+            <Plus size={13} className="text-[#ffb86c]" />
             <span>New chat</span>
           </button>
         </div>
       </header>
 
       {/* ========================================================================= */}
-      {/* CONVERSATION STREAM (Centered Calm Canvas)                                */}
+      {/* CONVERSATION STREAM (Centered Calm Canvas, +17% wider)                    */}
       {/* ========================================================================= */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 custom-h-scrollbar relative"
       >
-        <div className="max-w-3xl mx-auto flex flex-col gap-6 pb-6">
+        <div className="max-w-[900px] mx-auto flex flex-col gap-6 pb-6">
           {messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center text-center py-20 animate-in fade-in duration-300">
-              <div className="relative w-12 h-12 rounded-full flex items-center justify-center mb-4">
-                <div className="absolute inset-0 rounded-full bg-[#ffb86c]/20 blur-md" />
-                <div className="relative w-10 h-10 rounded-full border-2 border-[#ffb86c]/80 bg-gradient-to-tr from-[#D98B2B]/40 via-[#ffb86c]/20 to-transparent flex items-center justify-center shadow-lg">
-                  <Sparkles size={18} className="text-[#ffb86c]" />
-                </div>
+              <div className="w-10 h-10 rounded-2xl bg-[#17171A] border border-[#23242A] flex items-center justify-center mb-4">
+                <Sparkles size={17} className="text-[#ffb86c]" />
               </div>
 
-              <h2 className="text-base font-bold font-mono text-[#F7F5F0] mb-2">
-                Aven Executive Copilot
+              <h2 className="text-lg font-semibold tracking-tight text-[#F7F5F0] mb-1.5">
+                How can I help today?
               </h2>
-              <p className="text-xs text-[#85827A] max-w-md leading-relaxed mb-8">
-                Context-aware temporal reasoning across your active habits, deep work blocks, and priority trajectory.
+              <p className="text-sm text-[#85827A] max-w-md leading-relaxed mb-8">
+                Ask about your schedule, goals, habits, or anything you&apos;ve shared with Aven.
               </p>
 
               {/* Starter Prompt Suggestions */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-2xl">
                 {[
                   "What's my most critical focus priority today?",
                   "Protect my afternoon from calendar meeting spillover",
@@ -460,6 +430,26 @@ export default function ChatContainer({
       {/* ========================================================================= */}
       {/* DOCKED MESSAGE COMPOSER                                                   */}
       {/* ========================================================================= */}
+      {isPrivateChat && (
+        <div className="px-4 sm:px-6 pb-1.5">
+          <div className="max-w-[900px] mx-auto px-3.5 py-2 rounded-xl bg-[#D98B2B]/12 border border-[#D98B2B]/35 flex items-center justify-between gap-2 text-xs text-[#F7F5F0]">
+            <div className="flex items-center gap-2">
+              <EyeOff size={13} className="text-[#ffb86c] shrink-0" />
+              <span>Private chat — nothing here is saved to your memory.</span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                setIsPrivateMode(false);
+                await createConversation("New Conversation", { incognito: false });
+              }}
+              className="text-[11px] text-[#ffb86c] hover:underline cursor-pointer shrink-0"
+            >
+              Exit private chat
+            </button>
+          </div>
+        </div>
+      )}
       <ChatInput
         onSend={sendMessage}
         loading={loading}
@@ -469,6 +459,9 @@ export default function ChatContainer({
         layoutId="aven-command-box-shell"
         initialText=""
         autoFocus={autoFocusInput}
+        models={AVEN_MODELS}
+        selectedModel={selectedModel}
+        onSelectModel={setSelectedModel}
       />
 
       {/* Full-Duplex Realtime Voice Call Overlay Modal */}

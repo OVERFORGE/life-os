@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, nativeImage, screen } from "electron";
+import { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, nativeImage, screen, powerMonitor } from "electron";
 import path from "path";
 import http from "http";
 import { WakeSupervisor } from "./supervisor";
@@ -12,11 +12,13 @@ app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 let mainWindow: BrowserWindow | null = null;
 let hudWindow: BrowserWindow | null = null;
+let trayNudgeWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let supervisor: WakeSupervisor | null = null;
 let authServer: http.Server | null = null;
 let isQuitting: boolean = false;
 let isHudEnabled: boolean = true;
+let lastWakeCheckMs: number = 0;
 
 const WEB_URL = process.env.LIFEOS_WEB_URL || "http://localhost:3456";
 const START_URL = `${WEB_URL}/login`;
@@ -63,9 +65,9 @@ const OFFLINE_FALLBACK_HTML = `
     p { margin: 0 0 24px; font-size: 14px; color: #9ca3af; line-height: 1.5; }
     .badge {
       display: inline-block;
-      background: rgba(232, 65, 74, 0.15);
-      color: #e8414a;
-      border: 1px solid rgba(232, 65, 74, 0.3);
+      background: rgba(217, 139, 43, 0.15);
+      color: #d98b2b;
+      border: 1px solid rgba(217, 139, 43, 0.3);
       padding: 4px 10px;
       border-radius: 6px;
       font-size: 12px;
@@ -73,16 +75,16 @@ const OFFLINE_FALLBACK_HTML = `
       margin-bottom: 16px;
     }
     button {
-      background: #e8414a;
-      color: #fff;
+      background: #d98b2b;
+      color: #111113;
       border: none;
       border-radius: 8px;
       padding: 10px 20px;
       font-size: 14px;
-      font-weight: 500;
+      font-weight: 600;
       cursor: pointer;
     }
-    button:hover { background: #d62c35; }
+    button:hover { background: #eaa13f; }
   </style>
 </head>
 <body>
@@ -362,6 +364,100 @@ function createHudWindow(): BrowserWindow {
   return hud;
 }
 
+const TRAY_NUDGE_WIDTH = 384;
+const TRAY_NUDGE_DEFAULT_HEIGHT = 240;
+
+function positionTrayNudgeWindow(win: BrowserWindow, height: number): void {
+  const { workArea } = screen.getPrimaryDisplay();
+  const clampedH = Math.max(120, Math.min(440, Math.round(height)));
+  const x = workArea.x + workArea.width - TRAY_NUDGE_WIDTH;
+  const y = workArea.y + workArea.height - clampedH - 20;
+  win.setBounds({ x, y, width: TRAY_NUDGE_WIDTH, height: clampedH });
+}
+
+function triggerSystemWakeCheck(reason: "startup" | "resume" | "unlock"): void {
+  const now = Date.now();
+  if (now - lastWakeCheckMs < 5000) return;
+  lastWakeCheckMs = now;
+  if (trayNudgeWindow && !trayNudgeWindow.isDestroyed()) {
+    trayNudgeWindow.webContents.send("desktop:system-wake-check", {
+      reason,
+      timestampMs: now,
+    });
+  }
+}
+
+function createTrayNudgeWindow(): BrowserWindow {
+  const { workArea } = screen.getPrimaryDisplay();
+  const x = workArea.x + workArea.width - TRAY_NUDGE_WIDTH;
+  const y = workArea.y + workArea.height - TRAY_NUDGE_DEFAULT_HEIGHT - 20;
+
+  const nudge = new BrowserWindow({
+    width: TRAY_NUDGE_WIDTH,
+    height: TRAY_NUDGE_DEFAULT_HEIGHT,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    resizable: false,
+    movable: false,
+    hasShadow: false,
+    roundedCorners: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  nudge.removeMenu();
+  nudge.setMenu(null);
+
+  const defaultUA = nudge.webContents.userAgent;
+  nudge.webContents.setUserAgent(`${defaultUA} LifeOS-Desktop Windows TrayNudge`);
+
+  nudge.loadURL(`${WEB_URL}/tray`);
+
+  let retryTimer: NodeJS.Timeout | null = null;
+  nudge.webContents.on("did-fail-load", (_event, errorCode) => {
+    if (errorCode !== -3 && !retryTimer && !isQuitting) {
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!isQuitting && nudge && !nudge.isDestroyed()) {
+          nudge.loadURL(`${WEB_URL}/tray`);
+        }
+      }, 3000);
+    }
+  });
+
+  const injectTransparentStyles = () => {
+    nudge.webContents.insertCSS(`
+      html, body, #__next, [data-tray-root], #aven-tray-root {
+        background: transparent !important;
+        background-color: transparent !important;
+        overflow: hidden !important;
+      }
+    `).catch(() => {});
+  };
+
+  nudge.webContents.on("dom-ready", injectTransparentStyles);
+  nudge.webContents.on("did-finish-load", () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    injectTransparentStyles();
+    setTimeout(() => triggerSystemWakeCheck("startup"), 1200);
+  });
+
+  return nudge;
+}
+
 function createTray(): Tray {
   const icon = nativeImage.createEmpty();
   const t = new Tray(icon);
@@ -439,6 +535,7 @@ app.whenReady().then(() => {
             `style-src 'self' 'unsafe-inline' https:; ` +
             `font-src 'self' https: data:; ` +
             `img-src 'self' data: https: blob:; ` +
+            `media-src 'self' blob: data: ${origin} http://localhost:3456 http://localhost:3000 https:; ` +
             `connect-src 'self' ${origin} http://localhost:3456 http://localhost:3000 https: wss: ws:;`,
         ],
       },
@@ -449,7 +546,11 @@ app.whenReady().then(() => {
 
   mainWindow = createMainWindow();
   hudWindow = createHudWindow();
+  trayNudgeWindow = createTrayNudgeWindow();
   tray = createTray();
+
+  powerMonitor.on("resume", () => triggerSystemWakeCheck("resume"));
+  powerMonitor.on("unlock-screen", () => triggerSystemWakeCheck("unlock"));
 
   // Dynamic Ledge: Cursor hover trigger at the top-middle of the screen
   // Auto-dismiss: When cursor moves away from the HUD, seamlessly close (for hover summons only)
@@ -556,6 +657,43 @@ app.whenReady().then(() => {
   ipcMain.handle("desktop:is-hud-enabled", async () => {
     return isHudEnabled;
   });
+
+  ipcMain.handle(
+    "desktop:set-tray-nudge-visible",
+    async (_event, visible: boolean, height?: number) => {
+      if (!trayNudgeWindow || trayNudgeWindow.isDestroyed()) return;
+      if (visible) {
+        if (typeof height === "number" && Number.isFinite(height)) {
+          positionTrayNudgeWindow(trayNudgeWindow, height);
+        }
+        if (!trayNudgeWindow.isVisible()) {
+          trayNudgeWindow.showInactive();
+        }
+      } else if (trayNudgeWindow.isVisible()) {
+        trayNudgeWindow.hide();
+      }
+    }
+  );
+
+  ipcMain.handle("desktop:focus-main-window", async () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.handle(
+    "desktop:broadcast-state-change",
+    async (event, payload: { tags: string[]; deliverySeq?: number; event?: string; data?: unknown }) => {
+      const senderId = event.sender.id;
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed() && win.webContents.id !== senderId) {
+          win.webContents.send("desktop:state-changed", payload);
+        }
+      }
+    }
+  );
 
   ipcMain.handle(
     "desktop:update-tray",

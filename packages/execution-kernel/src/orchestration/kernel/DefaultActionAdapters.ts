@@ -126,34 +126,85 @@ export class CompleteTaskAdapter implements IKernelActionAdapter {
     const taskId = String(rawId).startsWith("task_occ_")
       ? String(rawId).replace("task_occ_", "")
       : String(rawId).startsWith("occ_")
-      ? String(rawId).replace("occ_", "")
-      : String(rawId);
+        ? String(rawId).replace("occ_", "")
+        : String(rawId);
 
     if (isDbConnected()) {
-      try {
-        const chronicleCollection = mongoose.connection.collection("executionchronicles");
-        const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
-        await chronicleCollection.updateMany(
-          { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
-          { $set: { endedAtMs: Date.now() } }
-        );
+      const chronicleCollection = mongoose.connection.collection("executionchronicles");
+      const occCollection = mongoose.connection.collection("temporaloccurrences");
+      const taskCollection = mongoose.connection.collection("tasks");
+      const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
 
-        const occCollection = mongoose.connection.collection("temporaloccurrences");
-        await occCollection.updateMany(
-          {
-            userId: { $in: [userId, userObjId] },
-            $or: [
-              { occurrenceId: rawId },
-              { occurrenceId: `task_occ_${taskId}` },
-              { "linkedEntity.entityId": taskId },
-            ],
-          },
-          { $set: { status: "COMPLETED", updatedAt: new Date() } }
-        );
-      } catch (err) {
-        console.warn("[CompleteTaskAdapter] Non-fatal chronicle/occurrence update error:", err);
+      const taskQuery: any = { userId: { $in: [userId, userObjId] } };
+      if (mongoose.isValidObjectId(taskId)) {
+        taskQuery._id = new mongoose.Types.ObjectId(taskId);
+      } else {
+        taskQuery._id = taskId;
       }
-      return await handleCompleteTask({ ...proposal.payload, taskId }, userId);
+      const existingTask = await taskCollection.findOne(taskQuery);
+
+      await chronicleCollection.updateMany(
+        { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
+        { $set: { endedAtMs: Date.now() } }
+      );
+
+      await occCollection.updateMany(
+        {
+          userId: { $in: [userId, userObjId] },
+          $or: [
+            { occurrenceId: rawId },
+            { occurrenceId: `task_occ_${taskId}` },
+            { "linkedEntity.entityId": taskId },
+          ],
+        },
+        { $set: { status: "COMPLETED", updatedAt: new Date() } }
+      );
+
+      if (!existingTask) {
+        return {
+          success: true,
+          entityId: rawId,
+          status: "COMPLETED",
+          qualifiesForEnergyFeedback: false,
+        };
+      }
+
+      const result = await handleCompleteTask({ ...proposal.payload, taskId }, userId);
+      const { TASK_LEARNING_CONSTANTS } = await import("../../pipeline/PipelineConstants");
+      const energyCost = Number(existingTask.metadata?.energyCost ?? 3);
+      const durationMinutes = Number(existingTask.metadata?.estimatedDuration ?? 30);
+      const qualifiesBase =
+        energyCost >= TASK_LEARNING_CONSTANTS.FEEDBACK_MIN_ENERGY_COST ||
+        durationMinutes >= TASK_LEARNING_CONSTANTS.FEEDBACK_MIN_DURATION_MINUTES;
+
+      let qualifiesForEnergyFeedback = false;
+      if (qualifiesBase) {
+        const cooldownCutoff = new Date(
+          Date.now() - TASK_LEARNING_CONSTANTS.FEEDBACK_COOLDOWN_MINUTES * 60_000
+        );
+        const startOfDayCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const [recentCooldownHit, dailyFeedbackCount] = await Promise.all([
+          taskCollection.findOne({
+            userId: { $in: [userId, userObjId] },
+            "metadata.actualEnergyCost": { $exists: true },
+            updatedAt: { $gte: cooldownCutoff },
+          }),
+          taskCollection.countDocuments({
+            userId: { $in: [userId, userObjId] },
+            "metadata.actualEnergyCost": { $exists: true },
+            updatedAt: { $gte: startOfDayCutoff },
+          }),
+        ]);
+        qualifiesForEnergyFeedback =
+          !recentCooldownHit &&
+          dailyFeedbackCount < TASK_LEARNING_CONSTANTS.FEEDBACK_MAX_DAILY_PROMPTS;
+      }
+
+      return {
+        ...result,
+        qualifiesForEnergyFeedback,
+        taskTitle: existingTask.title,
+      };
     }
     return {
       success: true,
@@ -167,8 +218,8 @@ export class CompleteTaskAdapter implements IKernelActionAdapter {
     const taskId = String(rawId).startsWith("task_occ_")
       ? String(rawId).replace("task_occ_", "")
       : String(rawId).startsWith("occ_")
-      ? String(rawId).replace("occ_", "")
-      : String(rawId);
+        ? String(rawId).replace("occ_", "")
+        : String(rawId);
 
     if (!taskId) {
       return { compensated: false, error: "No taskId available to revert completion" };
@@ -203,78 +254,86 @@ export class StartExecutionAdapter implements IKernelActionAdapter {
     const taskId = String(rawEntityId).startsWith("task_occ_")
       ? String(rawEntityId).replace("task_occ_", "")
       : String(rawEntityId).startsWith("occ_")
-      ? String(rawEntityId).replace("occ_", "")
-      : String(rawEntityId);
+        ? String(rawEntityId).replace("occ_", "")
+        : String(rawEntityId);
 
-    const startedAtMs = proposal.payload?.startedAtMs || Date.now();
+    const serverNow = Date.now();
+    const rawStartedAtMs =
+      typeof proposal.payload?.startedAtMs === "number" && Number.isFinite(proposal.payload.startedAtMs)
+        ? proposal.payload.startedAtMs
+        : serverNow;
+    const startedAtMs = Math.min(rawStartedAtMs, serverNow);
     let plannedDurationMinutes = proposal.payload?.plannedDurationMinutes || 30;
     let taskTitle = proposal.payload?.title || "Focus Execution";
 
     if (isDbConnected()) {
-      try {
-        const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
-        const taskCollection = mongoose.connection.collection("tasks");
-        let taskQuery: any = { userId: { $in: [userId, userObjId] } };
-        if (mongoose.isValidObjectId(taskId)) {
-          taskQuery._id = new mongoose.Types.ObjectId(taskId);
-        } else {
-          taskQuery._id = taskId;
-        }
-
-        const task = await taskCollection.findOne(taskQuery);
-        if (task) {
-          taskTitle = task.title || taskTitle;
-          if (task.metadata?.estimatedDuration) {
-            plannedDurationMinutes = task.metadata.estimatedDuration;
-          }
-        }
-
-        // 1. Update temporal occurrences to IN_PROGRESS
-        const occCollection = mongoose.connection.collection("temporaloccurrences");
-        await occCollection.updateMany(
-          {
-            userId: { $in: [userId, userObjId] },
-            $or: [
-              { occurrenceId: rawEntityId },
-              { occurrenceId: `task_occ_${taskId}` },
-              { "linkedEntity.entityId": taskId },
-            ],
-          },
-          {
-            $set: {
-              status: "IN_PROGRESS",
-              updatedAt: new Date(),
-            },
-          }
-        );
-
-        // 2. Close any lingering open chronicles
-        const chronicleCollection = mongoose.connection.collection("executionchronicles");
-        await chronicleCollection.updateMany(
-          { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
-          { $set: { endedAtMs: Date.now() } }
-        );
-
-        // 3. Insert active open chronicle (endedAtMs: 0)
-        const chronicleId = `chron_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await chronicleCollection.insertOne({
-          chronicleId,
-          userId: String(userId),
-          occurrenceId: String(rawEntityId),
-          entityType: "task",
-          entityId: taskId,
-          title: taskTitle,
-          startedAtMs,
-          endedAtMs: 0,
-          durationMinutes: plannedDurationMinutes,
-          interruptionsCount: 0,
-          completedWorkUnits: [],
-          source: proposal.payload?.source || "mobile_touch",
-          createdAt: new Date(),
-        });
-      } catch (dbErr) {
-        console.error("[StartExecutionAdapter] Non-fatal error persisting execution state:", dbErr);
+      const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
+      const taskCollection = mongoose.connection.collection("tasks");
+      const taskQuery: any = { userId: { $in: [userId, userObjId] } };
+      if (mongoose.isValidObjectId(taskId)) {
+        taskQuery._id = new mongoose.Types.ObjectId(taskId);
+      } else {
+        taskQuery._id = taskId;
       }
+
+      const task = await taskCollection.findOne(taskQuery);
+      if (task) {
+        taskTitle = task.title || taskTitle;
+        if (task.metadata?.estimatedDuration) {
+          plannedDurationMinutes = task.metadata.estimatedDuration;
+        }
+        if (task.status !== "in_progress") {
+          await taskCollection.updateOne(
+            { _id: task._id, userId: { $in: [userId, userObjId] } },
+            { $set: { status: "in_progress", updatedAt: new Date() } }
+          );
+        }
+      }
+
+      // 1. Update temporal occurrences to IN_PROGRESS
+      const occCollection = mongoose.connection.collection("temporaloccurrences");
+      await occCollection.updateMany(
+        {
+          userId: { $in: [userId, userObjId] },
+          $or: [
+            { occurrenceId: rawEntityId },
+            { occurrenceId: `task_occ_${taskId}` },
+            { "linkedEntity.entityId": taskId },
+          ],
+        },
+        {
+          $set: {
+            status: "IN_PROGRESS",
+            updatedAt: new Date(),
+          },
+        }
+      );
+
+      // 2. Close any lingering open chronicles
+      const chronicleCollection = mongoose.connection.collection("executionchronicles");
+      await chronicleCollection.updateMany(
+        { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
+        { $set: { endedAtMs: serverNow } }
+      );
+
+      // 3. Insert active open chronicle (endedAtMs: 0)
+      const chronicleId = `chron_${serverNow}_${Math.random().toString(36).slice(2, 7)}`;
+      await chronicleCollection.insertOne({
+        chronicleId,
+        userId: String(userId),
+        occurrenceId: String(rawEntityId),
+        entityType: "task",
+        entityId: taskId,
+        title: taskTitle,
+        startedAtMs,
+        endedAtMs: 0,
+        isPaused: false,
+        durationMinutes: plannedDurationMinutes,
+        interruptionsCount: 0,
+        completedWorkUnits: [],
+        source: proposal.payload?.source || "web_manual",
+        createdAt: new Date(serverNow),
+      });
     }
 
     return {
@@ -292,8 +351,8 @@ export class StartExecutionAdapter implements IKernelActionAdapter {
     const taskId = String(rawEntityId).startsWith("task_occ_")
       ? String(rawEntityId).replace("task_occ_", "")
       : String(rawEntityId).startsWith("occ_")
-      ? String(rawEntityId).replace("occ_", "")
-      : String(rawEntityId);
+        ? String(rawEntityId).replace("occ_", "")
+        : String(rawEntityId);
 
     if (isDbConnected()) {
       try {
@@ -316,7 +375,7 @@ export class StartExecutionAdapter implements IKernelActionAdapter {
           },
           { $set: { status: "SCHEDULED", updatedAt: new Date() } }
         );
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return {
@@ -343,33 +402,36 @@ export class PauseExecutionAdapter implements IKernelActionAdapter {
     const taskId = String(rawEntityId).startsWith("task_occ_")
       ? String(rawEntityId).replace("task_occ_", "")
       : String(rawEntityId).startsWith("occ_")
-      ? String(rawEntityId).replace("occ_", "")
-      : String(rawEntityId);
+        ? String(rawEntityId).replace("occ_", "")
+        : String(rawEntityId);
 
-    const pausedAtMs = proposal.payload?.pausedAtMs || Date.now();
+    const serverNow = Date.now();
+    const rawPaused =
+      typeof proposal.payload?.pausedAtMs === "number" && Number.isFinite(proposal.payload.pausedAtMs)
+        ? proposal.payload.pausedAtMs
+        : serverNow;
+    const pausedAtMs = Math.min(rawPaused, serverNow);
 
     if (isDbConnected()) {
-      try {
-        const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
-        const chronicleCollection = mongoose.connection.collection("executionchronicles");
-        await chronicleCollection.updateMany(
-          { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
-          { $set: { endedAtMs: pausedAtMs } }
-        );
+      const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
+      const chronicleCollection = mongoose.connection.collection("executionchronicles");
+      await chronicleCollection.updateMany(
+        { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
+        { $set: { endedAtMs: pausedAtMs, isPaused: true, pausedAtMs } }
+      );
 
-        const occCollection = mongoose.connection.collection("temporaloccurrences");
-        await occCollection.updateMany(
-          {
-            userId: { $in: [userId, userObjId] },
-            $or: [
-              { occurrenceId: rawEntityId },
-              { occurrenceId: `task_occ_${taskId}` },
-              { "linkedEntity.entityId": taskId },
-            ],
-          },
-          { $set: { status: "SCHEDULED", updatedAt: new Date() } }
-        );
-      } catch (_) {}
+      const occCollection = mongoose.connection.collection("temporaloccurrences");
+      await occCollection.updateMany(
+        {
+          userId: { $in: [userId, userObjId] },
+          $or: [
+            { occurrenceId: rawEntityId },
+            { occurrenceId: `task_occ_${taskId}` },
+            { "linkedEntity.entityId": taskId },
+          ],
+        },
+        { $set: { status: "PAUSED", updatedAt: new Date() } }
+      );
     }
 
     return {
@@ -403,53 +465,146 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
     assertDatabaseConnected("defer_execution");
     const rawEntityId = proposal.payload?.occurrenceId || proposal.payload?.taskId || proposal.targetEntityId;
-    const deferMinutes = proposal.payload?.deferMinutes || 15;
-    const taskId = String(rawEntityId).startsWith("task_occ_") ? String(rawEntityId).replace("task_occ_", "") : String(rawEntityId);
+    const deferMinutes = Number(proposal.payload?.deferMinutes) || 15;
+    const mode = proposal.payload?.mode as "extend" | "defer" | undefined;
+    const taskId = String(rawEntityId).startsWith("task_occ_")
+      ? String(rawEntityId).replace("task_occ_", "")
+      : String(rawEntityId).startsWith("occ_")
+        ? String(rawEntityId).replace("occ_", "")
+        : String(rawEntityId);
 
     if (isDbConnected()) {
-      try {
-        const taskIdStr = String(taskId);
-        const { updateTask } = await import("@/features/tasks/engine/taskEngine");
-        const { Task } = await import("@/server/db/models/Task");
-        const task = await Task.findOne({
-          $or: [
-            { _id: mongoose.isValidObjectId(taskIdStr) ? new mongoose.Types.ObjectId(taskIdStr) : taskIdStr },
-            { _id: taskIdStr }
-          ],
-          userId
-        });
-        if (task) {
-          const now = Date.now();
-          const newStartMs = now + deferMinutes * 60 * 1000;
-          const newStartDate = new Date(newStartMs);
-          const newDueTime = newStartDate.toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit" });
-          await updateTask(
-            userId,
-            String(task._id),
+      const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
+      const chronicleCollection = mongoose.connection.collection("executionchronicles");
+      const occCollection = mongoose.connection.collection("temporaloccurrences");
+      const serverNow = Date.now();
+
+      // If currently active, extend active chronicle duration when mode !== "defer"
+      const openChronicle = await chronicleCollection.findOne({
+        userId: { $in: [userId, userObjId] },
+        endedAtMs: 0,
+        $or: [{ occurrenceId: String(rawEntityId) }, { entityId: taskId }],
+      });
+
+      if (openChronicle && mode !== "defer") {
+        const nextDur = (Number(openChronicle.durationMinutes) || 30) + deferMinutes;
+        await chronicleCollection.updateOne(
+          { _id: openChronicle._id },
+          { $set: { durationMinutes: nextDur } }
+        );
+        await occCollection.updateMany(
+          {
+            userId: { $in: [userId, userObjId] },
+            $or: [
+              { occurrenceId: String(rawEntityId) },
+              { occurrenceId: `task_occ_${taskId}` },
+              { "linkedEntity.entityId": taskId },
+            ],
+          },
+          { $inc: { "plannedInterval.durationMinutes": deferMinutes }, $set: { updatedAt: new Date() } }
+        );
+        return {
+          success: true,
+          entityId: rawEntityId,
+          status: "EXTENDED",
+          deferMinutes,
+        };
+      }
+
+      if (openChronicle && mode === "defer") {
+        await chronicleCollection.updateOne(
+          { _id: openChronicle._id },
+          { $set: { endedAtMs: serverNow, isPaused: false } }
+        );
+      }
+
+      const userDoc = await mongoose.connection.collection("users").findOne(
+        { _id: userObjId as any },
+        { projection: { settings: 1 } }
+      );
+      const userTimezone = String(userDoc?.settings?.timezone || "UTC");
+
+      const taskCollection = mongoose.connection.collection("tasks");
+      const taskQuery: any = { userId: { $in: [userId, userObjId] } };
+      if (mongoose.isValidObjectId(taskId)) {
+        taskQuery._id = new mongoose.Types.ObjectId(taskId);
+      } else {
+        taskQuery._id = taskId;
+      }
+      const task = await taskCollection.findOne(taskQuery);
+      if (task) {
+        const newStartMs = serverNow + deferMinutes * 60 * 1000;
+        const newStartDate = new Date(newStartMs);
+        let newDueDate = newStartDate.toISOString().slice(0, 10);
+        let newDueTime = newStartDate.toISOString().slice(11, 16);
+        try {
+          newDueDate = new Intl.DateTimeFormat("en-CA", {
+            timeZone: userTimezone,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(newStartDate);
+          newDueTime = new Intl.DateTimeFormat("en-GB", {
+            timeZone: userTimezone,
+            hour12: false,
+            hour: "2-digit",
+            minute: "2-digit",
+          }).format(newStartDate);
+        } catch { }
+
+        try {
+          const { updateTask } = await import("@/features/tasks/engine/taskEngine");
+          await updateTask(userId, String(task._id), {
+            dueDate: newDueDate,
+            dueTime: newDueTime,
+            reminders: [newStartDate.toISOString()],
+          });
+          await taskCollection.updateOne(
+            { _id: task._id, userId: { $in: [userId, userObjId] } },
+            { $set: { status: "pending", updatedAt: new Date(serverNow) } }
+          );
+        } catch {
+          await taskCollection.updateOne(
+            { _id: task._id, userId: { $in: [userId, userObjId] } },
             {
-              dueTime: newDueTime,
-              reminders: [newStartDate.toISOString()],
+              $set: {
+                status: "pending",
+                dueDate: newDueDate,
+                dueTime: newDueTime,
+                reminders: [newStartDate.toISOString()],
+                updatedAt: new Date(serverNow),
+              },
             }
           );
         }
-      } catch (_) {}
+      }
 
       try {
         const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
         const { OutboxStorageService } = await import("../../events/persistence/OutboxStorageService");
         const outboxService = OutboxStorageService.getInstance();
-        const occ = await TemporalOccurrence.findOne({ occurrenceId: rawEntityId, userId });
+        const occ = await TemporalOccurrence.findOne({
+          userId: String(userId),
+          $or: [
+            { occurrenceId: String(rawEntityId) },
+            { occurrenceId: `task_occ_${taskId}` },
+            { "linkedEntity.entityId": taskId },
+          ],
+        });
         if (occ) {
-          const currentStart = occ.plannedInterval?.startIsoUtc ? new Date(occ.plannedInterval.startIsoUtc).getTime() : Date.now();
-          const newStartMs = currentStart + deferMinutes * 60 * 1000;
+          const currentStart = occ.plannedInterval?.startIsoUtc
+            ? new Date(occ.plannedInterval.startIsoUtc).getTime()
+            : serverNow;
+          const newStartMs = Math.max(serverNow, currentStart) + deferMinutes * 60 * 1000;
           const newEndMs = newStartMs + (occ.plannedInterval?.durationMinutes || 15) * 60 * 1000;
           const currentVersion = typeof occ.version === "number" ? occ.version : 1;
           const currentEpoch = typeof occ.mutationEpoch === "number" ? occ.mutationEpoch : 0;
           const nextVersion = currentVersion + 1;
-          const clientMutationId = proposal.id ? `mut_defer_${proposal.id}` : `mut_defer_${occ._id}_${Date.now()}`;
+          const clientMutationId = proposal.id ? `mut_defer_${proposal.id}` : `mut_defer_${occ._id}_${serverNow}`;
           const diffHash = `diff_defer_${occ._id}_${nextVersion}`;
 
           const domainUpdates = {
+            status: "SCHEDULED",
             "plannedInterval.startIsoUtc": new Date(newStartMs).toISOString(),
             "plannedInterval.endIsoUtc": new Date(newEndMs).toISOString(),
             "plannedInterval.startMinute": (occ.plannedInterval?.startMinute || 0) + deferMinutes,
@@ -471,7 +626,7 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
               deferMinutes,
               newStartIsoUtc: new Date(newStartMs).toISOString(),
             },
-            occurredAt: new Date(),
+            occurredAt: new Date(serverNow),
           };
 
           await outboxService.persistWithStandaloneFencing({
@@ -486,7 +641,9 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
             eventDrafts: [eventDraft],
           });
         }
-      } catch (_) {}
+      } catch (occErr) {
+        if (!task) throw occErr;
+      }
     }
 
     return {
@@ -1286,6 +1443,8 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
     QueryDailyLogsAdapter,
     QueryTelemetryHistoryAdapter,
     QueryMemoryAdapter,
+    SaveExplicitMemoryAdapter,
+    CorrectMemoryAdapter,
   } = require("./InternalReadAdapters");
   if (!registry.has("lifeos.tasks.query")) registry.register("lifeos.tasks.query", new QueryTasksAdapter());
   if (!registry.has("lifeos.goals.query")) registry.register("lifeos.goals.query", new QueryGoalsAdapter());
@@ -1293,6 +1452,8 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
   if (!registry.has("lifeos.daily_logs.query_range")) registry.register("lifeos.daily_logs.query_range", new QueryDailyLogsAdapter());
   if (!registry.has("lifeos.telemetry.query_state_history")) registry.register("lifeos.telemetry.query_state_history", new QueryTelemetryHistoryAdapter());
   if (!registry.has("lifeos.memory.search")) registry.register("lifeos.memory.search", new QueryMemoryAdapter());
+  if (!registry.has("lifeos.memory.save_explicit")) registry.register("lifeos.memory.save_explicit", new SaveExplicitMemoryAdapter());
+  if (!registry.has("lifeos.memory.correct")) registry.register("lifeos.memory.correct", new CorrectMemoryAdapter());
 
   return registry;
 }

@@ -7,8 +7,8 @@ import { GoalIntelligenceEngine } from "../worldv2/GoalIntelligenceEngine";
 import { KernelCapabilityService } from "../orchestration/kernel/KernelCapabilityService";
 import { ActionAdapterRegistry } from "../orchestration/kernel/ActionAdapters";
 import { SetContextModeAdapter, ClearContextModeAdapter } from "../orchestration/kernel/DefaultActionAdapters";
-import { nameLifeEra } from "../../../../apps/web/features/insights/engine/nameLifeEra";
-import { LifeEra } from "../../../../apps/web/features/insights/types";
+import { lifeEraEngine } from "../worldv2/LifeEraEngine";
+import { StateHistoryBlock } from "../worldv2/StateHistoryEngine";
 
 import { ExecutionGraphSnapshot } from "../kernel/ExecutionGraph";
 
@@ -316,84 +316,73 @@ describe("Context Modes (Seasons of Life) End-to-End Integration", () => {
 
   it("6. nameLifeEra recognizes intentional Context Modes: The Crucible, The Sanctuary, The Sabbatical", () => {
     // 6a. Sprint Era -> The Crucible
-    const sprintEra: LifeEra = {
-      id: "era_1",
-      from: "2026-06-01",
-      to: "2026-06-21",
-      phases: [
-        {
-          phase: "grind",
-          startDate: "2026-06-01",
-          endDate: "2026-06-21",
-          durationDays: 21,
-          confidence: 0.90,
-          snapshot: { contextMode: "sprint" },
-        },
-      ],
-      dominantPhase: "grind",
-      direction: "up",
-      volatility: 0.30,
-      stability: 0.85,
-      confidence: 0.90,
-      summaryVector: { avgMood: 7.8, avgEnergy: 8.2, avgStress: 5.5, avgSleep: 7.0, avgDeepWork: 5.0 },
-    };
+    const sprintBlocks: StateHistoryBlock[] = [
+      {
+        state: "FocusedExecution",
+        startDate: "2026-06-01",
+        endDate: "2026-06-21",
+        durationDays: 21,
+        contextMode: "sprint",
+        confidence: 0.9,
+        avgCapacity: 0.82,
+        avgStrain: 0.55,
+        avgSleepRecovery: 0.75,
+        avgExecutionVelocity: 0.85,
+        avgMood: 0.78,
+        pendingCandidateState: null,
+        pendingDays: 0,
+        lastCommittedScore: 0.85,
+        reason: "Sprint block",
+      },
+    ];
+    const sprintEras = lifeEraEngine.segment(sprintBlocks);
+    assert.equal(sprintEras[0].narrative.title, "The Crucible");
+    assert.equal(sprintEras[0].narrative.theme, "Sprint & Conquest");
 
-    const narrativeSprint = nameLifeEra(sprintEra);
-    assert.equal(narrativeSprint.title, "The Crucible");
-    assert.equal(narrativeSprint.theme, "Sprint & Conquest");
+    const sanctuaryBlocks: StateHistoryBlock[] = [
+      {
+        state: "Recovery",
+        startDate: "2026-07-01",
+        endDate: "2026-07-14",
+        durationDays: 14,
+        contextMode: "sanctuary",
+        confidence: 0.92,
+        avgCapacity: 0.75,
+        avgStrain: 0.2,
+        avgSleepRecovery: 0.85,
+        avgExecutionVelocity: 0.3,
+        avgMood: 0.8,
+        pendingCandidateState: null,
+        pendingDays: 0,
+        lastCommittedScore: 0.8,
+        reason: "Sanctuary block",
+      },
+    ];
+    const sanctuaryEras = lifeEraEngine.segment(sanctuaryBlocks);
+    assert.equal(sanctuaryEras[0].narrative.title, "The Sanctuary");
+    assert.equal(sanctuaryEras[0].narrative.theme, "Sanctuary & Healing");
 
-    // 6b. Sanctuary Era -> The Sanctuary
-    const sanctuaryEra: LifeEra = {
-      id: "era_2",
-      from: "2026-07-01",
-      to: "2026-07-14",
-      phases: [
-        {
-          phase: "recovery",
-          startDate: "2026-07-01",
-          endDate: "2026-07-14",
-          durationDays: 14,
-          confidence: 0.92,
-          snapshot: { contextMode: "sanctuary" },
-        },
-      ],
-      dominantPhase: "recovery",
-      direction: "flat",
-      volatility: 0.15,
-      stability: 0.90,
-      confidence: 0.92,
-      summaryVector: { avgMood: 8.0, avgEnergy: 7.5, avgStress: 2.0, avgSleep: 8.5, avgDeepWork: 0.5 },
-    };
-
-    const narrativeSanctuary = nameLifeEra(sanctuaryEra);
-    assert.equal(narrativeSanctuary.title, "The Sanctuary");
-    assert.equal(narrativeSanctuary.theme, "Sanctuary & Healing");
-
-    // 6c. Sabbatical Era -> The Sabbatical
-    const sabbaticalEra: LifeEra = {
-      id: "era_3",
-      from: "2026-08-01",
-      to: "2026-08-31",
-      phases: [
-        {
-          phase: "balanced",
-          startDate: "2026-08-01",
-          endDate: "2026-08-31",
-          durationDays: 31,
-          confidence: 0.95,
-          snapshot: { contextMode: "sabbatical" },
-        },
-      ],
-      dominantPhase: "balanced",
-      direction: "flat",
-      volatility: 0.10,
-      stability: 0.95,
-      confidence: 0.95,
-      summaryVector: { avgMood: 8.5, avgEnergy: 8.0, avgStress: 1.5, avgSleep: 8.0, avgDeepWork: 1.0 },
-    };
-
-    const narrativeSabbatical = nameLifeEra(sabbaticalEra);
-    assert.equal(narrativeSabbatical.title, "The Sabbatical");
-    assert.equal(narrativeSabbatical.theme, "Perspective & Renewal");
+    const sabbaticalBlocks: StateHistoryBlock[] = [
+      {
+        state: "Stable",
+        startDate: "2026-08-01",
+        endDate: "2026-08-31",
+        durationDays: 31,
+        contextMode: "sabbatical",
+        confidence: 0.95,
+        avgCapacity: 0.8,
+        avgStrain: 0.15,
+        avgSleepRecovery: 0.8,
+        avgExecutionVelocity: 0.4,
+        avgMood: 0.85,
+        pendingCandidateState: null,
+        pendingDays: 0,
+        lastCommittedScore: 0.85,
+        reason: "Sabbatical block",
+      },
+    ];
+    const sabbaticalEras = lifeEraEngine.segment(sabbaticalBlocks);
+    assert.equal(sabbaticalEras[0].narrative.title, "The Sabbatical");
+    assert.equal(sabbaticalEras[0].narrative.theme, "Perspective & Renewal");
   });
 });

@@ -7,6 +7,15 @@ import { GoalPressureResult } from "./GoalPressureEngineV2";
 import { LearningEngineOutput } from "../learning/LearningEngine";
 import { WorldTrend } from "./WorldTrendEngine";
 import { WorldPrediction } from "./WorldPredictionEngineV2";
+import {
+  CapacitySnapshot,
+  DemandSnapshot,
+  GlobalGoalPressureResult,
+  PersonalBaselineSnapshot,
+  SleepRecoverySnapshot,
+} from "../pipeline/CanonicalPipelineContracts";
+import { CognitiveStateEstimate } from "./contracts/CognitiveStateContracts";
+import { TrajectoryForecast } from "./TrajectoryForecaster";
 
 export interface BuildKernelSnapshotInput {
   userId: string;
@@ -19,6 +28,13 @@ export interface BuildKernelSnapshotInput {
   learning: LearningEngineOutput;
   trends: WorldTrend[];
   predictions: WorldPrediction[];
+  personalBaseline?: PersonalBaselineSnapshot | null;
+  sleepRecovery?: SleepRecoverySnapshot | null;
+  capacity?: CapacitySnapshot | null;
+  demand?: DemandSnapshot | null;
+  globalGoalPressure?: GlobalGoalPressureResult | null;
+  cognitiveState?: CognitiveStateEstimate | null;
+  trajectoryForecast?: TrajectoryForecast | null;
   isReplay?: boolean;
   replayId?: string;
 }
@@ -140,6 +156,13 @@ export class KernelSnapshotBuilder {
         learning,
         trends,
         predictions,
+        ...(input.personalBaseline !== undefined ? { personalBaseline: input.personalBaseline } : {}),
+        ...(input.sleepRecovery !== undefined ? { sleepRecovery: input.sleepRecovery } : {}),
+        ...(input.capacity !== undefined ? { capacity: input.capacity } : {}),
+        ...(input.demand !== undefined ? { demand: input.demand } : {}),
+        ...(input.globalGoalPressure !== undefined ? { globalGoalPressure: input.globalGoalPressure } : {}),
+        ...(input.cognitiveState !== undefined ? { cognitiveState: input.cognitiveState } : {}),
+        ...(input.trajectoryForecast !== undefined ? { trajectoryForecast: input.trajectoryForecast } : {}),
       },
       diagnostics: {
         isSealed: true,

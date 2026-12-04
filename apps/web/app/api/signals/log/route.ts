@@ -48,6 +48,21 @@ const CORE_SIGNAL_MAP: Record<string, { path: string }> = {
   painNote: { path: "physical.painNote" },
 };
 
+const BOOLEAN_SIGNAL_KEYS = new Set([
+  "coded",
+  "executioners",
+  "studied",
+  "reading",
+  "meditationHabit",
+  "codingHabit",
+  "content",
+  "learning",
+  "noFap",
+  "junkFoodHad",
+  "socialMediaOveruse",
+  "gym",
+]);
+
 /* ===================================================== */
 /* POST — Save Signal Value + Sync Legacy Fields         */
 /* ===================================================== */
@@ -88,7 +103,7 @@ export async function POST(req: Request) {
   if (CORE_SIGNAL_MAP[key]) {
     const legacyPath = CORE_SIGNAL_MAP[key].path;
 
-    if (typeof value === "number" && (value === 0 || value === 1)) {
+    if (BOOLEAN_SIGNAL_KEYS.has(key) && typeof value === "number" && (value === 0 || value === 1)) {
       setPayload[legacyPath] = value === 1;
     } else {
       setPayload[legacyPath] = value;

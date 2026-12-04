@@ -11,7 +11,7 @@ async function handler(req: Request) {
 
   await connectDB();
   const userId = (session.user as any).id;
-  const { taskId, ...updates } = await req.json();
+  const { taskId, updateSeries = false, ...updates } = await req.json();
 
   if (!taskId) return NextResponse.json({ error: "taskId required" }, { status: 400 });
 
@@ -31,12 +31,17 @@ async function handler(req: Request) {
   }
 
   const normalized = validation.data;
-  const result = await updateTask(userId, taskId, {
-    ...normalized,
-    dueTime: normalized.dueTime ?? undefined,
-    goalId: normalized.goalId ?? undefined,
-    recurring: normalized.recurring ?? undefined,
-  });
+  const result = await updateTask(
+    userId,
+    taskId,
+    {
+      ...normalized,
+      dueTime: normalized.dueTime ?? undefined,
+      goalId: normalized.goalId ?? undefined,
+      recurring: normalized.recurring === null ? null : (normalized.recurring ?? undefined),
+      updateSeries: Boolean(updateSeries),
+    } as any
+  );
   return NextResponse.json(result);
 }
 

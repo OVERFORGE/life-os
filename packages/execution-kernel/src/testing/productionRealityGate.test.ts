@@ -93,7 +93,7 @@ test("LifeOS: Production Reality Validation Gate Suite", async (t) => {
       );
       assert.strictEqual(testProvider.dimension, 384);
     } finally {
-      process.env.NODE_ENV = originalNodeEnv;
+      (process.env as any).NODE_ENV = originalNodeEnv;
       if (originalMode !== undefined) {
         process.env.LIFEOS_RUNTIME_MODE = originalMode;
       } else {

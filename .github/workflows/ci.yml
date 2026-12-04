@@ -68,6 +68,18 @@ jobs:
       - name: Build Web Application (Webpack)
         run: pnpm --filter web exec next build --webpack
 
+      - name: Run Canonical Kernel V1.1 Pipeline & Simulation Generator Tests
+        run: pnpm run test:v1-pipeline
+
+      - name: Run Simulation Lab Isolation, Replay & Parity Suite
+        run: pnpm run test:sim-isolation
+
+      - name: Run Memory Core Unit & Zero-Jargon Contract Suite
+        run: pnpm run test:memory-core
+
+      - name: Run Personal Memory Isolated DB Integration Suite
+        run: pnpm run test:memory-db
+
       - name: Run Full Stage 6 Release Gate
         run: pnpm run verify:stage6
 

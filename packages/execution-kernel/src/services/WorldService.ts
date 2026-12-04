@@ -22,12 +22,18 @@ export class WorldService {
     ]);
     const graphSnapshot = graph.createSnapshot();
     const learningOutput = LearningEngine.getInstance().processObservations(
-      telemetry.observations || []
+      telemetry.observations || [],
+      telemetry.generationTimestamp,
+      userId
     );
 
     const worldSnapshot = WorldModelV2.getInstance().computeSnapshot({
       userId,
+      generationTimestamp: telemetry.generationTimestamp,
       observations: telemetry.observations || [],
+      dailyLogs: telemetry.raw14DayLogs || [],
+      tasks: telemetry.activeTasks || [],
+      goals: telemetry.activeGoals || [],
       quality: telemetry.telemetryQuality,
       personalBaseline: telemetry.personalBaseline ?? null,
       sleepRecovery: telemetry.sleepRecovery ?? null,

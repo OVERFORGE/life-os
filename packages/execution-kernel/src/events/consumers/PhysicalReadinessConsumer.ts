@@ -92,10 +92,12 @@ export class PhysicalReadinessConsumer implements ICanonicalConsumer {
                     energy: payload.mentalEnergy,
                     mood: payload.mentalMood,
                     focus: payload.mentalFocus,
+                    scaleVersion: payload.scaleVersion,
                   },
                   sleep: {
                     hours: payload.sleepHours,
                     quality: payload.sleepQuality,
+                    morningQualityScale: payload.morningQualityScale,
                   },
                   physical: {
                     calories: payload.calories,
@@ -147,7 +149,13 @@ export class PhysicalReadinessConsumer implements ICanonicalConsumer {
                 normalizedValue:
                   payload.key === "sleepHours"
                     ? Math.min(1.0, Math.max(0.0, val / 8.0))
-                    : Math.min(1.0, Math.max(0.0, val > 10 ? val / 100 : val / 10)),
+                    : Math.min(
+                        1.0,
+                        Math.max(
+                          0.0,
+                          val > 10 ? val / 100 : payload.scaleVersion === 10 || val > 5 ? val / 10 : val / 5
+                        )
+                      ),
                 rawValue: val,
                 unit: String(payload.key || "signal"),
                 metadata: { signalKey: payload.key, date: targetDate },

@@ -33,9 +33,10 @@ export interface CognitiveHistoryConsumerDependencies {
   observationPipeline?: ObservationPipeline;
 }
 
-function normalizeScaleScore(val: unknown): number | undefined {
+function normalizeScaleScore(val: unknown, scaleVersion?: number): number | undefined {
   if (typeof val !== "number" || Number.isNaN(val)) return undefined;
-  const normalized = val <= 5 ? val / 5 : val / 10;
+  const maxScale = scaleVersion === 10 || val > 5 ? 10 : 5;
+  const normalized = val / maxScale;
   return Math.min(1.0, Math.max(0.0, normalized));
 }
 
@@ -179,8 +180,9 @@ export class CognitiveHistoryConsumer implements ICanonicalConsumer {
             })
           );
         }
-        const perceivedEnergy = normalizeScaleScore(payload.mentalEnergy);
-        const perceivedStress = normalizeScaleScore(payload.mentalStress);
+        const scaleVer = typeof payload.scaleVersion === "number" ? payload.scaleVersion : undefined;
+        const perceivedEnergy = normalizeScaleScore(payload.mentalEnergy, scaleVer);
+        const perceivedStress = normalizeScaleScore(payload.mentalStress, scaleVer);
         if (perceivedEnergy !== undefined || perceivedStress !== undefined) {
           recentMicroCheckin = {
             userId,
@@ -352,7 +354,7 @@ export class CognitiveHistoryConsumer implements ICanonicalConsumer {
 
   private async persistRecordIdempotently(userId: string, eventId: string, record: Record<string, any>): Promise<void> {
     if (
-      this.cognitiveHistoryModel === CognitiveStateHistoryModel &&
+      this.cognitiveHistoryModel &&
       typeof this.cognitiveHistoryModel.findOneAndUpdate === "function"
     ) {
       await this.cognitiveHistoryModel.findOneAndUpdate(

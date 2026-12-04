@@ -6,6 +6,15 @@ import { UserBehavioralProfile } from "../learning/BehaviorProfile";
 import { LearningSignal } from "../learning/LearningSignal";
 import { WorldTrend } from "./WorldTrendEngine";
 import { WorldPrediction } from "./WorldPredictionEngineV2";
+import {
+  CapacitySnapshot,
+  DemandSnapshot,
+  GlobalGoalPressureResult,
+  PersonalBaselineSnapshot,
+  SleepRecoverySnapshot,
+} from "../pipeline/CanonicalPipelineContracts";
+import { CognitiveStateEstimate } from "./contracts/CognitiveStateContracts";
+import { TrajectoryForecast } from "./TrajectoryForecaster";
 
 export interface ExecutionGraphSummary {
   nodeCount: number;
@@ -30,4 +39,11 @@ export interface WorldSnapshotV2 {
   predictions: WorldPrediction[];
   insights: string[];
   suggestions: string[];
+  personalBaseline?: PersonalBaselineSnapshot | null;
+  sleepRecovery?: SleepRecoverySnapshot | null;
+  capacity?: CapacitySnapshot | null;
+  demand?: DemandSnapshot | null;
+  globalGoalPressure?: GlobalGoalPressureResult | null;
+  cognitiveState?: CognitiveStateEstimate | null;
+  trajectoryForecast?: TrajectoryForecast | null;
 }

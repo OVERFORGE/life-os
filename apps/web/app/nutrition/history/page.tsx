@@ -81,10 +81,10 @@ export default function NutritionHistoryPage() {
     <div className="h-full flex flex-col animate-in fade-in duration-300 max-w-7xl mx-auto w-full relative">
       
       {/* Header */}
-      <div className="flex items-center gap-4 px-6 md:px-12 pt-8 pb-6 border-b border-[#2A2B2F]">
+      <div className="flex items-center gap-4 px-6 md:px-12 pt-8 pb-6 border-b border-[#23242A]">
         <button
           onClick={() => router.back()}
-          className="w-10 h-10 rounded-full bg-[#1F2023] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors"
+          className="w-10 h-10 rounded-full bg-[#17171A] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors"
         >
           <ArrowLeft className="text-gray-400" size={18} />
         </button>
@@ -97,10 +97,10 @@ export default function NutritionHistoryPage() {
       </div>
 
       {/* Week Selector */}
-      <div className="flex items-center justify-between px-6 md:px-12 py-4 border-b border-[#2A2B2F] bg-[#161618] sticky top-0 z-10">
+      <div className="flex items-center justify-between px-6 md:px-12 py-4 border-b border-[#23242A] bg-[#111113] sticky top-0 z-10">
         <button 
           onClick={goToPrevWeek}
-          className="w-10 h-10 rounded-xl bg-[#1F2023] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors"
+          className="w-10 h-10 rounded-xl bg-[#17171A] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors"
         >
           <ChevronLeft className="text-gray-400" size={20} />
         </button>
@@ -116,7 +116,7 @@ export default function NutritionHistoryPage() {
 
         <button 
           onClick={goToNextWeek}
-          className="w-10 h-10 rounded-xl bg-[#1F2023] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors"
+          className="w-10 h-10 rounded-xl bg-[#17171A] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors"
         >
           <ChevronRight className="text-gray-400" size={20} />
         </button>
@@ -126,7 +126,7 @@ export default function NutritionHistoryPage() {
       <div className="flex-1 overflow-y-auto px-6 md:px-12 py-8 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent pb-32">
         {loading ? (
           <div className="flex justify-center mt-12">
-            <div className="w-8 h-8 border-2 border-[#E8414A] border-t-transparent rounded-full animate-spin" />
+            <div className="w-8 h-8 border-2 border-[#D98B2B] border-t-transparent rounded-full animate-spin" />
           </div>
         ) : (
           <div className="space-y-4">
@@ -139,14 +139,14 @@ export default function NutritionHistoryPage() {
                 <button
                   key={dateStr}
                   onClick={() => router.push(`/nutrition/daily-log?date=${dateStr}`)}
-                  className={`w-full bg-[#1F2023] rounded-3xl p-6 md:p-8 border text-left transition-colors group hover:border-[#3A3C42] ${
-                    isToday ? 'border-[#E8414A]/30' : 'border-[#2A2B2F]'
+                  className={`w-full bg-[#17171A] rounded-3xl p-6 md:p-8 border text-left transition-colors group hover:border-[#3A3C42] ${
+                    isToday ? 'border-[#D98B2B]/30' : 'border-[#23242A]'
                   }`}
                 >
                   <div className="flex items-center justify-between mb-6">
                     <div className="flex items-center">
-                      <CalendarDays className={isToday ? "text-[#E8414A]" : "text-gray-500"} size={16} />
-                      <span className={`text-sm font-black uppercase tracking-widest ml-3 ${isToday ? "text-[#E8414A]" : "text-gray-300"}`}>
+                      <CalendarDays className={isToday ? "text-[#D98B2B]" : "text-gray-500"} size={16} />
+                      <span className={`text-sm font-black uppercase tracking-widest ml-3 ${isToday ? "text-[#D98B2B]" : "text-gray-300"}`}>
                         {getDayName(dayDate)}, {formatShortDate(dayDate)} {isToday && '(Today)'}
                       </span>
                     </div>
@@ -159,20 +159,20 @@ export default function NutritionHistoryPage() {
                         <span className="text-4xl font-black text-gray-100 tracking-tighter">
                           {Math.round(logEntry.dailyTotals?.calories || 0)}
                         </span>
-                        <span className="text-xs font-bold text-[#E8414A] ml-2 tracking-widest">KCAL</span>
+                        <span className="text-xs font-bold text-[#D98B2B] ml-2 tracking-widest">KCAL</span>
                       </div>
                       
-                      <div className="flex justify-between items-center pt-6 border-t border-[#2A2B2F]">
+                      <div className="flex justify-between items-center pt-6 border-t border-[#23242A]">
                         <div className="text-center">
                           <div className="text-xl font-black text-gray-100">{Math.round(logEntry.dailyTotals?.protein || 0)}g</div>
                           <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-1">Protein</div>
                         </div>
-                        <div className="w-px h-8 bg-[#2A2B2F]" />
+                        <div className="w-px h-8 bg-[#23242A]" />
                         <div className="text-center">
                           <div className="text-xl font-black text-gray-100">{Math.round(logEntry.dailyTotals?.carbs || 0)}g</div>
                           <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-1">Carbs</div>
                         </div>
-                        <div className="w-px h-8 bg-[#2A2B2F]" />
+                        <div className="w-px h-8 bg-[#23242A]" />
                         <div className="text-center">
                           <div className="text-xl font-black text-gray-100">{Math.round(logEntry.dailyTotals?.fats || 0)}g</div>
                           <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-1">Fats</div>

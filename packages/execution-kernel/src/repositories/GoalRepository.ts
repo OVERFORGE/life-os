@@ -32,6 +32,13 @@ export interface GoalData {
 
 export class GoalRepository {
   private static instance: GoalRepository;
+  private goalModel: any;
+  private goalStatsModel: any;
+
+  constructor(deps?: { goalModel?: any; goalStatsModel?: any }) {
+    this.goalModel = deps?.goalModel || Goal;
+    this.goalStatsModel = deps?.goalStatsModel || GoalStatsModel;
+  }
 
   static getInstance(): GoalRepository {
     if (!GoalRepository.instance) {
@@ -42,7 +49,7 @@ export class GoalRepository {
 
   async findAllActiveGoals(userId: string): Promise<GoalData[]> {
     try {
-      const docs = await Goal.find({ userId }).lean();
+      const docs = await this.goalModel.find({ userId }).lean();
       return docs as unknown as GoalData[];
     } catch (error) {
       console.warn("[GoalRepository] Query failed, returning fallback empty set.", error);
@@ -54,7 +61,7 @@ export class GoalRepository {
    * Stage 1 bounded, tenant-scoped goal query with optional GoalStats join.
    */
   async queryGoals(userId: string, filter: QueryGoalsPayload = {}): Promise<GoalQueryResult> {
-    assertReadDbReady("lifeos.goals.query");
+    assertReadDbReady("lifeos.goals.query", this.goalModel);
 
     const userMatcher = buildUserIdMatcher(userId, "MIXED");
     const mongoFilter: Record<string, any> = { userId: userMatcher };
@@ -102,8 +109,9 @@ export class GoalRepository {
     }
 
     const [totalCount, docs] = await Promise.all([
-      Goal.countDocuments(mongoFilter).maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS),
-      Goal.find(mongoFilter)
+      this.goalModel.countDocuments(mongoFilter).maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS),
+      this.goalModel
+        .find(mongoFilter)
         .select(projection)
         .sort({ updatedAt: -1, _id: 1 })
         .skip(offset)
@@ -116,10 +124,11 @@ export class GoalRepository {
     let statsByGoalId = new Map<string, Record<string, any>>();
     if (includeStats && docs.length > 0) {
       const goalIds = (docs as Record<string, any>[]).map((d) => String(d._id));
-      const statsDocs = await GoalStatsModel.find({
-        userId: String(userId),
-        goalId: { $in: goalIds },
-      })
+      const statsDocs = await this.goalStatsModel
+        .find({
+          userId: String(userId),
+          goalId: { $in: goalIds },
+        })
         .select({
           _id: 0,
           goalId: 1,

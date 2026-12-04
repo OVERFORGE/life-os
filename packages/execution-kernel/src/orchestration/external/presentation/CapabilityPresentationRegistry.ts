@@ -717,5 +717,27 @@ export class CapabilityPresentationRegistry {
       completedPhrase: "Remembered context retrieved",
       failedPhrase: "Couldn't query remembered context",
     });
+
+    this.presentations.set("lifeos.memory.save_explicit", {
+      capabilityURN: "lifeos.memory.save_explicit",
+      displayName: "LifeOS Memory",
+      providerDisplayName: "LifeOS Kernel",
+      iconName: "Brain",
+      actionLabel: "Saving to memory",
+      progressPhrase: "Saving your preference to memory...",
+      completedPhrase: "Saved to memory",
+      failedPhrase: "Couldn't save to memory",
+    });
+
+    this.presentations.set("lifeos.memory.correct", {
+      capabilityURN: "lifeos.memory.correct",
+      displayName: "LifeOS Memory",
+      providerDisplayName: "LifeOS Kernel",
+      iconName: "Brain",
+      actionLabel: "Updating memory",
+      progressPhrase: "Updating remembered detail...",
+      completedPhrase: "Memory updated",
+      failedPhrase: "Couldn't update memory",
+    });
   }
 }

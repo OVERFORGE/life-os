@@ -62,6 +62,7 @@ export interface HandleInput {
   streamFormat?: "events" | "raw";
   timezone?: string;
   referenceTimeMs?: number;
+  incognito?: boolean;
   abortSignal?: AbortSignal;
   surfaceContext?: {
     activeExecutionTitle?: string;

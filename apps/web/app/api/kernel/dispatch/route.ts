@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
     );
 
     // 1. Idempotency Ingress Gate (Check before executing)
-    const existingAudit = kernel.getAuditRecord(envelope.idempotencyKey);
+    const existingAudit = kernel.getAuditRecord(userId, envelope.idempotencyKey);
     if (existingAudit && existingAudit.status === "SUCCEEDED") {
       const reprojection = await fetchAuthoritativeSurfaceProjection(userId, timezoneHint);
       const idempotentResult: IKernelExecutionResult = {
@@ -247,6 +247,7 @@ function translateEnvelopeToProposal(
           occurrenceId: rawEntityId,
           taskId: cleanTaskId,
           deferMinutes: shiftMinutes,
+          mode: payload.mode,
           reason: payload.reason || "Postponed via ambient surface",
         },
         rationale: `Headless defer (+${shiftMinutes}m) from ${envelope.sourceSurface}`,
@@ -278,16 +279,14 @@ function translateEnvelopeToProposal(
       return {
         id: propId,
         domain: "productivity",
-        actionType: "log_execution_interval",
-        targetEntityId: envelope.entityId,
+        actionType: "start_execution",
+        targetEntityId: rawEntityId,
         payload: {
-          occurrenceId: envelope.entityId.startsWith("occ_") ? envelope.entityId : undefined,
-          taskId: !envelope.entityId.startsWith("occ_") ? envelope.entityId : undefined,
+          occurrenceId: rawEntityId,
+          taskId: cleanTaskId,
           startedAtMs: payload.resumedAtMs || Date.now(),
-          endedAtMs: 0,
-          durationMinutes: 30,
+          plannedDurationMinutes: payload.plannedDurationMinutes || 30,
           source: mapSurfaceToSource(envelope.sourceSurface),
-          notes: "Resumed from surface",
         },
         rationale: `Headless resume from ${envelope.sourceSurface}`,
         reversibility: "atomic_single_doc",

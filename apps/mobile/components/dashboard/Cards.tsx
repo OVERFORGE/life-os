@@ -10,15 +10,33 @@ export function TrajectoryCard({ data }: { data: any }) {
   const router = useRouter();
   if (!data) return null;
 
-  const phaseLabel = data.phase?.replace(/_/g, ' ') || 'Unknown';
+  const phaseLabel =
+    ({
+      FocusedExecution: 'Focused Execution',
+      HighMomentum: 'High Momentum',
+      Stable: 'Balanced',
+      Recovery: 'Recovery',
+      Stagnant: 'Low Momentum',
+      Burnout: 'Burnout',
+      InsufficientData: 'Insufficient Data',
+    } as Record<string, string>)[data.phase] ||
+    data.phase?.replace(/_/g, ' ') ||
+    'Unknown';
   const confidencePct = Math.round((data.confidence || 0) * 100);
 
   const phaseTheme: Record<string, { color: string; bg: string; border: string }> = {
-    grind:    { color: '#E8414A', bg: 'rgba(232,65,74,0.08)',   border: 'rgba(232,65,74,0.25)'   },
-    burnout:  { color: '#B42129', bg: 'rgba(180,33,41,0.08)',   border: 'rgba(180,33,41,0.25)'   },
-    recovery: { color: '#ECE7E3', bg: 'rgba(236,231,227,0.06)', border: 'rgba(236,231,227,0.2)'  },
-    slump:    { color: '#F9A8AC', bg: 'rgba(249,168,172,0.06)', border: 'rgba(249,168,172,0.2)'  },
-    balanced: { color: '#FFFDFC', bg: 'rgba(255,253,252,0.04)', border: 'rgba(255,253,252,0.1)'  },
+    grind:            { color: '#E8414A', bg: 'rgba(232,65,74,0.08)',   border: 'rgba(232,65,74,0.25)'   },
+    FocusedExecution: { color: '#E8414A', bg: 'rgba(232,65,74,0.08)',   border: 'rgba(232,65,74,0.25)'   },
+    HighMomentum:     { color: '#34D399', bg: 'rgba(52,211,153,0.08)',  border: 'rgba(52,211,153,0.25)'  },
+    burnout:          { color: '#B42129', bg: 'rgba(180,33,41,0.08)',   border: 'rgba(180,33,41,0.25)'   },
+    Burnout:          { color: '#B42129', bg: 'rgba(180,33,41,0.08)',   border: 'rgba(180,33,41,0.25)'   },
+    recovery:         { color: '#ECE7E3', bg: 'rgba(236,231,227,0.06)', border: 'rgba(236,231,227,0.2)'  },
+    Recovery:         { color: '#ECE7E3', bg: 'rgba(236,231,227,0.06)', border: 'rgba(236,231,227,0.2)'  },
+    slump:            { color: '#F9A8AC', bg: 'rgba(249,168,172,0.06)', border: 'rgba(249,168,172,0.2)'  },
+    Stagnant:         { color: '#F9A8AC', bg: 'rgba(249,168,172,0.06)', border: 'rgba(249,168,172,0.2)'  },
+    balanced:         { color: '#FFFDFC', bg: 'rgba(255,253,252,0.04)', border: 'rgba(255,253,252,0.1)'  },
+    Stable:           { color: '#FFFDFC', bg: 'rgba(255,253,252,0.04)', border: 'rgba(255,253,252,0.1)'  },
+    InsufficientData: { color: '#9CA3AF', bg: 'rgba(156,163,175,0.06)', border: 'rgba(156,163,175,0.2)'  },
   };
   const theme = phaseTheme[data.phase] || phaseTheme.balanced;
   const insightCount = data.insights?.length || 0;
@@ -83,7 +101,7 @@ export function CurrentEraCard() {
         // Determine the most recent era (since backend logic may vary, we take the last generated or active)
         const sorted = [...eras].reverse();
         // first one with no 'to' is active, else fallback to just the most recent
-        const current = sorted.find((e: any) => !e.to) || sorted[0];
+        const current = sorted.find((e: any) => !(e.to ?? e.toDate)) || sorted[0];
         setEra(current || null);
       })
       .catch(console.error);
@@ -147,7 +165,7 @@ export function CurrentEraCard() {
             <Text style={{ fontSize: 10, color: 'rgba(236,231,227,0.4)', marginTop: 2, textTransform: 'uppercase', letterSpacing: 0.5 }}>Active</Text>
           </View>
           <View style={{ flex: 1.5, backgroundColor: '#161618', borderRadius: 10, padding: 12 }}>
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFDFC' }} numberOfLines={1}>{formatMonth(era.from)}</Text>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFDFC' }} numberOfLines={1}>{formatMonth(era.from || era.fromDate)}</Text>
             <Text style={{ fontSize: 10, color: 'rgba(236,231,227,0.4)', marginTop: 2, textTransform: 'uppercase', letterSpacing: 0.5 }}>Started</Text>
           </View>
         </View>

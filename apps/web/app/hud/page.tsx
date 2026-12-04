@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, ArrowUp, Sparkles, Check, Copy, Loader2, X, Volume2 } from "lucide-react";
 import { useInteractionSurface } from "@/hooks/useInteractionSurface";
 import { AvenBlob } from "@/components/ai/AvenBlob";
+import { encodeAudioBlobToWav16k } from "@/features/voice/audioWav";
 
 /**
  * Aven Minimal HUD with Full-Duplex Voice & Interactive WebGL2 Assistant Orb
@@ -410,8 +411,19 @@ export default function AvenHudPage() {
   const transcribeBrowserAudio = async (blob: Blob) => {
     setIsSubmitting(true);
     try {
+      let uploadBlob: Blob = blob;
+      let filename = "voice-command.webm";
+      try {
+        uploadBlob = await encodeAudioBlobToWav16k(blob);
+        filename = "voice-command.wav";
+      } catch {
+        // Fallback to original WebM blob if decode fails
+      }
+
+      const preferLocal = localStorage.getItem("lifeos_voice_prefer_local") !== "false";
       const formData = new FormData();
-      formData.append("file", blob, "voice-command.webm");
+      formData.append("file", uploadBlob, filename);
+      formData.append("engine", preferLocal ? "auto" : "cloud");
 
       const res = await fetch("/api/voice/transcribe", {
         method: "POST",

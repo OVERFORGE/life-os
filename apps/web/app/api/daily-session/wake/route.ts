@@ -3,10 +3,12 @@ import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
 import { User } from "@/server/db/models/User";
 import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
+import { DailyLog } from "@/server/db/models/DailyLog";
 import {
   autoClosePriorSessionsWithOutbox,
   upsertDailySessionWithOutbox,
 } from "@/features/dailySession/services/dailySessionEngine";
+import { upsertDailyLogWithOutbox } from "@/features/daily-log/services/dailyLogEngine";
 import { dailyCheckinScheduler } from "@life-os/execution-kernel";
 
 export async function POST(req: Request) {
@@ -83,13 +85,12 @@ export async function POST(req: Request) {
   });
 
   // Upsert DailyCheckinScheduleModel if not already created for today (or if forceRecompute)
-  const existingSchedule = await DailyCheckinScheduleModel.findOne({
+  let scheduleDoc: any = await DailyCheckinScheduleModel.findOne({
     userId,
     date: computed.date,
-  }).lean();
+  });
 
-  let scheduleDoc = existingSchedule;
-  if (!existingSchedule || body?.forceRecompute) {
+  if (!scheduleDoc || body?.forceRecompute) {
     scheduleDoc = await DailyCheckinScheduleModel.findOneAndUpdate(
       { userId, date: computed.date },
       {
@@ -104,13 +105,84 @@ export async function POST(req: Request) {
           slots: computed.slots,
         },
       },
-      { upsert: true, new: true, lean: true }
+      { upsert: true, new: true }
     );
+  }
+
+  // Optional initial morning answers (Sleep Hours, Sleep Quality 1-5, Morning Energy 1-5)
+  const sleepHours =
+    typeof body?.sleepHours === "number" && body.sleepHours >= 1 && body.sleepHours <= 16
+      ? Number(body.sleepHours.toFixed(2))
+      : undefined;
+  const sleepQuality =
+    typeof body?.sleepQuality === "number" && body.sleepQuality >= 1 && body.sleepQuality <= 5
+      ? Math.round(body.sleepQuality)
+      : undefined;
+  const morningEnergy =
+    typeof body?.morningEnergy === "number" && body.morningEnergy >= 1 && body.morningEnergy <= 5
+      ? Math.round(body.morningEnergy)
+      : undefined;
+
+  if (sleepHours !== undefined || sleepQuality !== undefined || morningEnergy !== undefined) {
+    if (scheduleDoc && Array.isArray(scheduleDoc.slots)) {
+      const slot0 = scheduleDoc.slots.find((s: any) => s.slotIndex === 0);
+      if (slot0 && (morningEnergy !== undefined || sleepQuality !== undefined)) {
+        slot0.status = "COMPLETED";
+        slot0.completedAtUtc = wakeTimestampUtc;
+        if (morningEnergy !== undefined) slot0.energyValue = morningEnergy;
+        if (sleepQuality !== undefined) slot0.sleepQualityValue = sleepQuality;
+        await scheduleDoc.save();
+      }
+    }
+
+    const existingLog: any = await DailyLog.findOne({ userId, date: computed.date }).lean();
+    const prevCheckins: any[] = Array.isArray(existingLog?.mental?.energyCheckins)
+      ? existingLog.mental.energyCheckins
+      : [];
+
+    const dotUpdates: Record<string, any> = {};
+    if (sleepHours !== undefined) dotUpdates["sleep.hours"] = sleepHours;
+    if (typeof body?.sleepTime === "string" && body.sleepTime.trim()) {
+      dotUpdates["sleep.sleepTime"] = body.sleepTime.trim();
+    }
+    if (typeof body?.wakeTime === "string" && body.wakeTime.trim()) {
+      dotUpdates["sleep.wakeTime"] = body.wakeTime.trim();
+    }
+    if (sleepQuality !== undefined) {
+      dotUpdates["sleep.quality"] = sleepQuality;
+      dotUpdates["sleep.morningQualityScale"] = 5;
+    }
+    if (morningEnergy !== undefined) {
+      dotUpdates["mental.energy"] = morningEnergy;
+      dotUpdates["mental.scaleVersion"] = 5;
+      dotUpdates["mental.energyCheckins"] = [
+        ...prevCheckins,
+        {
+          timestampUtc: wakeTimestampUtc,
+          energy: morningEnergy,
+          source: "morning_wake",
+        },
+      ];
+    }
+
+    if (Object.keys(dotUpdates).length > 0) {
+      await upsertDailyLogWithOutbox({
+        userId,
+        date: computed.date,
+        dotUpdates,
+        preserveSignals: true,
+        options: {
+          clientMutationId: `mut_wake_log_${userId}_${computed.date}_${wakeTimestampUtc}`,
+          source: "web.daily_session.wake",
+          occurredAt: new Date(wakeTimestampUtc),
+        },
+      });
+    }
   }
 
   return NextResponse.json({
     date: computed.date,
     wakeTimestampUtc,
-    schedule: scheduleDoc,
+    schedule: scheduleDoc?.toObject ? scheduleDoc.toObject() : scheduleDoc,
   });
 }

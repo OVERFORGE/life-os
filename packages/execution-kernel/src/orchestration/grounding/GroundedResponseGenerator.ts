@@ -101,11 +101,11 @@ ${evidencePackage.limitations.length > 0 ? `\nLimitations / Coverage Notes:\n- $
 STRICT GROUNDING RULES:
 1. Cite ONLY records, counts, dates, statuses, and fields explicitly present in the Execution Evidence Package.
 2. If any source has coverageStatus "READ_EMPTY", state clearly that no matching records were found for that source/range. Never invent tasks, mood scores, logs, memories, or events.
-3. If coverageStatus is "PARTIAL_RESULT" or "CAPABILITY_EXECUTION_FAILED", disclose the partial coverage or failure honestly.
-4. Keep the response concise, helpful, and directly oriented to the user's objective.
+3. If coverageStatus is "PARTIAL_RESULT" or "CAPABILITY_EXECUTION_FAILED", disclose the partial coverage or failure honestly without exposing internal technical error strings.
 4. Keep the response natural, concise, and directly oriented to the user's objective. NEVER output raw internal capability URNs (e.g. "productivity.storage.list_files"), synthetic "Access Status / Status: SUCCESS (Live Verified) / Freshness" headers, or internal metadata.
 5. Treat "lifeos.memory.search" items as historical remembered context, NOT live state. If a remembered belief conflicts with live records from "lifeos.tasks.query", "lifeos.goals.query", "lifeos.schedule.query_occurrences", "lifeos.daily_logs.query_range", or "lifeos.telemetry.query_state_history", treat the live record as authoritative and note the difference calmly.
-6. Present ONLY active, non-superseded remembered facts as current truth—never present superseded or expired memories as active. Surface disputed conflicts or stale/low-confidence caveats transparently.`;
+6. Present ONLY active, non-superseded remembered facts as current truth—never present superseded or expired memories as active. Surface disputed conflicts or stale/low-confidence caveats transparently.
+7. EDITORIAL FORMATTING: Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked.`;
 
     let emittedAny = false;
     try {
@@ -133,7 +133,7 @@ STRICT GROUNDING RULES:
             messages: [{ role: "user", content: prompt }],
             model: resolveGroqModel(),
             temperature: 0.2,
-            maxTokens: 700,
+            maxTokens: 1100,
             signal: options.signal,
             config: options.runnableConfig,
             onDelta: async (delta) => {
@@ -148,7 +148,7 @@ STRICT GROUNDING RULES:
             messages: [{ role: "user", content: prompt }],
             model: resolveGroqModel(),
             temperature: 0.2,
-            maxTokens: 700,
+            maxTokens: 1100,
             signal: options?.signal,
             config: options?.runnableConfig,
           });
@@ -964,8 +964,18 @@ STRICT GROUNDING RULES:
     }
   }
 
+  private isTechnicalSchemaError(err: string): boolean {
+    return /Invalid value for\b|is not in allowed enum|INVALID_PARAMETER|UNKNOWN_CAPABILITY_URN|additionalProperties|Validation failed|\bschema\b|Parameter\s+"[^"]+"|exceeds maximum|below minimum|exceeds maxLength|less than minLength|Invalid type for|Missing required parameter|Unknown parameter|Invalid referenceTime/i.test(
+      err
+    );
+  }
+
   private formatFailure(result: KernelExecutionResult): string {
     const err = result.error || "";
+
+    if (this.isTechnicalSchemaError(err)) {
+      return "I couldn't check that right now — could you try asking again?";
+    }
 
     if (result.actionType === "external_capability_action") {
       const payload = (result as any).payload || (result as any).data || {};

@@ -51,9 +51,22 @@ export interface IPendingOperationContext {
     temporalAnchor?: string;
     metadata?: Record<string, any>;
   }>;
-  state: "CREATED" | "AWAITING_CLARIFICATION" | "AWAITING_CONFIRMATION" | "CONTINUED" | "CANCELLED" | "EXPIRED" | "COMPLETED";
+  state: string;
   createdAt: Date;
   expiresAt: Date;
+  userId?: string;
+  executionId?: string;
+  capabilityURN?: string;
+  providerHint?: string;
+  resolvedPayload?: Record<string, any>;
+  approvalSignature?: string;
+  keyVersion?: string;
+  dispatchGeneration?: number;
+  claimFencingToken?: string;
+  claimedAt?: Date;
+  leaseExpiresAt?: Date;
+  dispatchedAt?: Date;
+  completedAt?: Date;
 }
 
 export interface IExecutedOperationSnapshot {
@@ -153,6 +166,19 @@ const PendingOperationSchema = new Schema<IPendingOperationContext>(
     state: { type: String, required: true, default: "AWAITING_CLARIFICATION" },
     createdAt: { type: Date, default: Date.now },
     expiresAt: { type: Date, required: true },
+    userId: { type: String },
+    executionId: { type: String },
+    capabilityURN: { type: String },
+    providerHint: { type: String },
+    resolvedPayload: { type: Schema.Types.Mixed },
+    approvalSignature: { type: String },
+    keyVersion: { type: String },
+    dispatchGeneration: { type: Number },
+    claimFencingToken: { type: String },
+    claimedAt: { type: Date },
+    leaseExpiresAt: { type: Date },
+    dispatchedAt: { type: Date },
+    completedAt: { type: Date },
   },
   { _id: false }
 );

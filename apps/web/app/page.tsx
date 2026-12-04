@@ -30,8 +30,7 @@ export default function Homepage() {
     const isDesktop =
       typeof window !== "undefined" &&
       (Boolean((window as any).lifeosDesktop) ||
-        navigator.userAgent.toLowerCase().includes("lifeos-desktop") ||
-        navigator.userAgent.toLowerCase().includes("tauri"));
+        navigator.userAgent.toLowerCase().includes("lifeos-desktop"));
 
     if (isDesktop) {
       if (status === "authenticated" && session?.user) {

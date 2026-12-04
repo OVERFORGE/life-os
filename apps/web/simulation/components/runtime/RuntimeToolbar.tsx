@@ -1,43 +1,49 @@
 "use client";
 
 import React from "react";
-import { Play, Pause, FastForward, CheckCircle, RotateCcw, Plus } from "lucide-react";
+import { Play, Pause, StepForward, RotateCcw, Plus, Trash2, XCircle } from "lucide-react";
 import { SimulationRunDTO } from "../../types";
-import { canAdvance, canPause, canResume, canFinish, canReset } from "../../engine/lifecycle";
 
 interface RuntimeToolbarProps {
   activeRun: SimulationRunDTO | null;
   isExecuting: boolean;
   onStartClick: () => void;
-  onAdvance: (ticks: number) => void;
+  onStartOrContinue: () => void;
+  onStepDay: () => void;
   onPause: () => void;
-  onResume: () => void;
-  onFinish: () => void;
+  onCancel: () => void;
   onReset: () => void;
+  onDelete: () => void;
 }
 
 export function RuntimeToolbar({
   activeRun,
   isExecuting,
   onStartClick,
-  onAdvance,
+  onStartOrContinue,
+  onStepDay,
   onPause,
-  onResume,
-  onFinish,
+  onCancel,
   onReset,
+  onDelete,
 }: RuntimeToolbarProps) {
   const status = activeRun?.status ?? "CREATED";
+  const currentDay = activeRun?.currentDay ?? 0;
+  const durationDays = activeRun?.durationDays ?? activeRun?.configuration?.totalDays ?? 0;
 
-  const allowAdvance = activeRun ? canAdvance(status) : false;
-  const allowPause = activeRun ? canPause(status) : false;
-  const allowResume = activeRun ? canResume(status) : false;
-  const allowFinish = activeRun ? canFinish(status) : false;
-  const allowReset = activeRun ? canReset(status) : false;
+  const canRun = Boolean(
+    activeRun &&
+      (status === "CREATED" || status === "PAUSED" || status === "RUNNING") &&
+      currentDay < durationDays
+  );
+  const canPause = Boolean(activeRun && isExecuting && status === "RUNNING");
+  const canCancel = Boolean(activeRun && (status === "RUNNING" || status === "PAUSED"));
+  const canReset = Boolean(activeRun && currentDay > 0);
 
   return (
-    <div className="flex flex-wrap items-center gap-2.5 py-4 border-b border-[#27272A] font-mono text-xs">
-      {/* Start New Run */}
+    <div className="flex flex-wrap items-center gap-2.5 py-3 border-b border-[#27272A] font-mono text-xs">
       <button
+        type="button"
         onClick={onStartClick}
         disabled={isExecuting}
         className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#E8414A] hover:bg-[#D62C35] text-white font-medium transition-colors disabled:opacity-50"
@@ -48,86 +54,69 @@ export function RuntimeToolbar({
 
       <div className="h-4 w-px bg-[#27272A] mx-1" />
 
-      {/* Advance +1m (1 tick) */}
       <button
-        onClick={() => onAdvance(1)}
-        disabled={!allowAdvance || isExecuting}
-        title="Advance simulation by 1 deterministic tick (+1 min)"
-        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white border border-[#27272A] transition-colors disabled:opacity-40 disabled:hover:bg-[#18181B]"
+        type="button"
+        onClick={onStartOrContinue}
+        disabled={!canRun || isExecuting}
+        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-800/40 transition-colors disabled:opacity-40"
       >
-        <FastForward className="w-3.5 h-3.5 text-[#E8414A]" />
-        Advance (+1m)
+        <Play className="w-3.5 h-3.5" />
+        {status === "PAUSED" ? "Resume Run" : "Run to End"}
       </button>
 
-      {/* Advance +15m (15 ticks) */}
       <button
-        onClick={() => onAdvance(15)}
-        disabled={!allowAdvance || isExecuting}
-        title="Advance simulation by 15 deterministic ticks (+15 mins)"
-        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-[#A1A1AA] hover:text-white border border-[#27272A] transition-colors disabled:opacity-40"
+        type="button"
+        onClick={onStepDay}
+        disabled={!canRun || isExecuting}
+        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white border border-[#27272A] transition-colors disabled:opacity-40"
       >
-        +15m
+        <StepForward className="w-3.5 h-3.5 text-[#E8414A]" />
+        Step +1 Day
       </button>
 
-      {/* Advance +1h (60 ticks) */}
-      <button
-        onClick={() => onAdvance(60)}
-        disabled={!allowAdvance || isExecuting}
-        title="Advance simulation by 60 deterministic ticks (+1 hour)"
-        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-[#A1A1AA] hover:text-white border border-[#27272A] transition-colors disabled:opacity-40"
-      >
-        +1h
-      </button>
-
-      <div className="h-4 w-px bg-[#27272A] mx-1" />
-
-      {/* Pause */}
-      {allowPause && (
+      {canPause && (
         <button
+          type="button"
           onClick={onPause}
-          disabled={isExecuting}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-amber-400 border border-amber-900/40 transition-colors disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-amber-400 border border-amber-900/40 transition-colors"
         >
           <Pause className="w-3.5 h-3.5" />
           Pause
         </button>
       )}
 
-      {/* Resume */}
-      {allowResume && (
+      {canCancel && (
         <button
-          onClick={onResume}
-          disabled={isExecuting}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-emerald-950/50 hover:bg-emerald-900/50 text-emerald-400 border border-emerald-800/40 transition-colors disabled:opacity-40"
+          type="button"
+          onClick={onCancel}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-zinc-400 border border-[#27272A] transition-colors"
         >
-          <Play className="w-3.5 h-3.5" />
-          Resume
+          <XCircle className="w-3.5 h-3.5" />
+          Cancel
         </button>
       )}
 
-      {/* Finish */}
-      {allowFinish && (
-        <button
-          onClick={onFinish}
-          disabled={isExecuting}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-indigo-400 border border-indigo-900/40 transition-colors disabled:opacity-40"
-        >
-          <CheckCircle className="w-3.5 h-3.5" />
-          Finish Run
-        </button>
-      )}
+      <div className="h-4 w-px bg-[#27272A] mx-1" />
 
-      {/* Reset */}
-      {allowReset && (
-        <button
-          onClick={onReset}
-          disabled={isExecuting}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-[#71717A] hover:text-white border border-[#27272A] transition-colors disabled:opacity-40"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          Reset to 08:00
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={onReset}
+        disabled={!canReset || isExecuting}
+        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-[#27272A] text-[#A1A1AA] hover:text-white border border-[#27272A] transition-colors disabled:opacity-40"
+      >
+        <RotateCcw className="w-3.5 h-3.5" />
+        Reset Run
+      </button>
+
+      <button
+        type="button"
+        onClick={onDelete}
+        disabled={!activeRun || isExecuting}
+        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#18181B] hover:bg-red-950/50 text-red-400 border border-red-900/40 transition-colors disabled:opacity-40"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+        Delete Run
+      </button>
     </div>
   );
 }

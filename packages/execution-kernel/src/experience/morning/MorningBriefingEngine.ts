@@ -11,6 +11,7 @@
  * - Idempotent per user per calendar day.
  */
 
+import mongoose from "mongoose";
 import { ILifeContextProjection } from "../../worldv2/contracts/LifeContextProjectionContracts";
 import {
   IMorningBriefing,
@@ -51,6 +52,49 @@ export class MorningBriefingEngine {
     const cached = this.inMemoryCache.get(cacheKey);
     if (cached) {
       return cached;
+    }
+
+    // Hydrate persisted briefing across restarts when MongoDB is connected
+    if (mongoose.connection && mongoose.connection.readyState === 1) {
+      try {
+        const { MorningBriefingModel } = await import(
+          "../../../../../apps/web/server/db/models/MorningBriefingModel"
+        );
+        const existingDoc = await MorningBriefingModel.findOne({ userId, date }).lean();
+        if (existingDoc) {
+          const hydrated: IMorningBriefing = {
+            briefingId: existingDoc.briefingId,
+            userId: existingDoc.userId,
+            date: existingDoc.date,
+            greeting: `Good morning, ${(projection as any).identity?.name || "there"}.`,
+            readinessHeadline: existingDoc.keyInsights?.[0] || "Ready for the day ahead.",
+            readinessScore: existingDoc.readinessScore ?? 0.8,
+            recoveryStatus: "UNKNOWN",
+            scheduleOverview: {
+              totalMeetings: 0,
+              meetingMinutes: 0,
+              deepWorkHours: 0,
+              firstCommitmentTime: "None scheduled",
+              densityTier: "LIGHT",
+            },
+            proposedOptimization: existingDoc.proposedScheduleAdjustments?.[0]
+              ? {
+                optimizationId: generateId("opt"),
+                description: "Previously proposed schedule adjustment.",
+                action: existingDoc.proposedScheduleAdjustments[0],
+                impactRationale: "Hydrated from persisted morning briefing.",
+              }
+              : undefined,
+            transcript: existingDoc.transcript,
+            wordCount: String(existingDoc.transcript || "").split(/\s+/).filter(Boolean).length,
+            generatedAt: existingDoc.generatedAt ? new Date(existingDoc.generatedAt).getTime() : now,
+          };
+          this.inMemoryCache.set(cacheKey, hydrated);
+          return hydrated;
+        }
+      } catch {
+        // Non-blocking hydration fallback
+      }
     }
 
     // 1. Analyze Recovery Status
@@ -171,12 +215,14 @@ export class MorningBriefingEngine {
 
     // 5. Generate Calm, Spoken Transcript (Max 120 words, zero engineering jargon)
     const name = (projection as any).identity?.name || "there";
+    const memoryReminder = projection.activeMemoryConstraints?.[0]?.summary;
     const transcript = this.assembleVoiceTranscript(
       name,
       readinessHeadline,
       scheduleOverview,
       priorityFocusTask,
-      proposedOptimization
+      proposedOptimization,
+      memoryReminder
     );
     const wordCount = transcript.split(/\s+/).filter(Boolean).length;
 
@@ -214,11 +260,50 @@ export class MorningBriefingEngine {
     kernelService: IKernelCapabilityService
   ): Promise<{ success: boolean; executionResult?: any; error?: string }> {
     // Find briefing in memory
+    // Find briefing in memory (or hydrate from MongoDB after restart)
     let targetBriefing: IMorningBriefing | undefined;
     for (const b of this.inMemoryCache.values()) {
       if (b.briefingId === briefingId && b.userId === userId) {
         targetBriefing = b;
         break;
+      }
+    }
+
+    if (!targetBriefing && mongoose.connection && mongoose.connection.readyState === 1) {
+      try {
+        const { MorningBriefingModel } = await import(
+          "../../../../../apps/web/server/db/models/MorningBriefingModel"
+        );
+        const doc = await MorningBriefingModel.findOne({ briefingId, userId }).lean();
+        if (doc?.proposedScheduleAdjustments?.[0]) {
+          targetBriefing = {
+            briefingId: doc.briefingId,
+            userId: doc.userId,
+            date: doc.date,
+            greeting: "Good morning.",
+            readinessHeadline: doc.keyInsights?.[0] || "",
+            readinessScore: doc.readinessScore ?? 0.8,
+            recoveryStatus: "UNKNOWN",
+            scheduleOverview: {
+              totalMeetings: 0,
+              meetingMinutes: 0,
+              deepWorkHours: 0,
+              firstCommitmentTime: "None scheduled",
+              densityTier: "LIGHT",
+            },
+            proposedOptimization: {
+              optimizationId: generateId("opt"),
+              description: "Schedule adjustment",
+              action: doc.proposedScheduleAdjustments[0],
+              impactRationale: "",
+            },
+            transcript: doc.transcript,
+            wordCount: String(doc.transcript || "").split(/\s+/).filter(Boolean).length,
+            generatedAt: doc.generatedAt ? new Date(doc.generatedAt).getTime() : Date.now(),
+          };
+        }
+      } catch {
+        // Non-blocking
       }
     }
 
@@ -256,7 +341,8 @@ export class MorningBriefingEngine {
     readinessHeadline: string,
     schedule: IScheduleOverview,
     priorityTask?: IPriorityFocusTask,
-    optimization?: IProposedOptimization
+    optimization?: IProposedOptimization,
+    memoryReminder?: string
   ): string {
     const parts: string[] = [];
     parts.push(`Good morning, ${name}.`);
@@ -274,6 +360,13 @@ export class MorningBriefingEngine {
 
     if (priorityTask) {
       parts.push(`Your main priority today is ${priorityTask.title}.`);
+    }
+
+    if (memoryReminder) {
+      const cleanNote = memoryReminder.trim().replace(/[.]+$/, "");
+      if (cleanNote && parts.join(" ").split(/\s+/).length + cleanNote.split(/\s+/).length <= 95) {
+        parts.push(`Keep in mind: ${cleanNote}.`);
+      }
     }
 
     if (optimization) {

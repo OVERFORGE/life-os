@@ -47,25 +47,33 @@ export function parseLocalToUTC(dateStr: string, timeStr: string, timezone: stri
     const targetLocalStr = `${dateStr}T${timeStr}:00`;
     
     try {
-      const formatter = new Intl.DateTimeFormat('en-US', {
-        timeZone: tz,
-        timeZoneName: 'longOffset'
-      });
-      const parts = formatter.formatToParts(new Date(targetLocalStr + "Z"));
-      const offsetPart = parts.find(p => p.type === 'timeZoneName')?.value;
-      
-      if (offsetPart) {
-        let offset = offsetPart.replace('GMT', '');
-        if (offset === 'UTC') offset = 'Z';
-        if (offset === '') offset = '+00:00';
-        const finalDateStr = `${targetLocalStr}${offset}`;
-        const finalDate = new Date(finalDateStr);
-        if (isNaN(finalDate.getTime())) {
-          console.error(`[TIME UTILS] Invalid Date created from: ${finalDateStr} (tz: ${tz}, targetLocalStr: ${targetLocalStr}, offset: ${offset})`);
+      const resolveOffset = (utcProbe: Date): string | null => {
+        const formatter = new Intl.DateTimeFormat("en-US", {
+          timeZone: tz,
+          timeZoneName: "longOffset",
+        });
+        const parts = formatter.formatToParts(utcProbe);
+        const offsetPart = parts.find((p) => p.type === "timeZoneName")?.value;
+        if (!offsetPart) return null;
+        let offset = offsetPart.replace("GMT", "");
+        if (offset === "UTC" || offset === "") offset = "+00:00";
+        return offset;
+      };
+
+      const firstOffset = resolveOffset(new Date(targetLocalStr + "Z"));
+      if (firstOffset) {
+        const firstDate = new Date(`${targetLocalStr}${firstOffset}`);
+        if (!isNaN(firstDate.getTime())) {
+          // Second-pass probe at the estimated local instant for DST boundary accuracy
+          const secondOffset = resolveOffset(firstDate);
+          if (secondOffset && secondOffset !== firstOffset) {
+            const refined = new Date(`${targetLocalStr}${secondOffset}`);
+            if (!isNaN(refined.getTime())) return refined;
+          }
+          return firstDate;
         }
-        return finalDate;
       }
-      
+
       return new Date(targetLocalStr);
     } catch (e: any) {
       console.error(`[TIME UTILS] Exception in parseLocalToUTC: ${e.message} for ${dateStr} ${timeStr} ${timezone}`);

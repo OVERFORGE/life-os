@@ -59,13 +59,18 @@ export class ContradictionResolver {
     this.customClassifier = classifier;
   }
 
+  public hasCustomClassifier(): boolean {
+    return Boolean(this.customClassifier);
+  }
+
   /**
    * Evaluates candidate memory against top vector/semantic matches from the user's active memories.
    * Zero regex; strictly structured semantic resolution.
    */
   public resolve(
     candidate: CandidateMemory,
-    existingMatches: Array<{ memory: PersonalMemoryRecord; score: number }>
+    existingMatches: Array<{ memory: PersonalMemoryRecord; score: number }>,
+    perCallClassifier?: SemanticContradictionClassifier
   ): ContradictionResolution {
     if (!existingMatches || existingMatches.length === 0) {
       return {
@@ -89,7 +94,7 @@ export class ContradictionResolver {
       }
 
       // 1. Check for Contradiction / Dispute via structured semantic resolution
-      const decision = this.classifyPair(candidate, existing);
+      const decision = this.classifyPair(candidate, existing, perCallClassifier);
 
       if (decision === "DISPUTED") {
         return {
@@ -160,49 +165,51 @@ export class ContradictionResolver {
    */
   private classifyPair(
     candidate: CandidateMemory,
-    existing: PersonalMemoryRecord
+    existing: PersonalMemoryRecord,
+    perCallClassifier?: SemanticContradictionClassifier
   ): "CONTRADICTS" | "DISPUTED" | "CORROBORATES" | "UNRELATED" {
-    // 1. Delegate to custom/model classifier if registered
-    if (this.customClassifier) {
-      const verdict = this.customClassifier(candidate, existing);
+    // 1. Delegate to per-call or custom/model classifier if registered
+    const activeClassifier = perCallClassifier || this.customClassifier;
+    if (activeClassifier) {
+      const verdict = activeClassifier(candidate, existing);
       if (verdict === true || verdict === "CONTRADICTS") return "CONTRADICTS";
       if (verdict === "DISPUTED") return "DISPUTED";
       if (verdict === "CORROBORATES") return "CORROBORATES";
       if (verdict === false || verdict === "UNRELATED") return "UNRELATED";
     }
 
-    // 2. Structured semantic slotKey match
-    if (candidate.slotKey && existing.slotKey) {
-      if (candidate.slotKey.trim().toLowerCase() === existing.slotKey.trim().toLowerCase()) {
-        const normA = candidate.content.trim().toLowerCase();
-        const normB = existing.content.trim().toLowerCase();
-        return normA === normB ? "CORROBORATES" : "CONTRADICTS";
+      // 2. Structured semantic slotKey match
+      if (candidate.slotKey && existing.slotKey) {
+        if (candidate.slotKey.trim().toLowerCase() === existing.slotKey.trim().toLowerCase()) {
+          const normA = candidate.content.trim().toLowerCase();
+          const normB = existing.content.trim().toLowerCase();
+          return normA === normB ? "CORROBORATES" : "CONTRADICTS";
+        }
       }
-    }
 
-    // 3. Structured attribute comparison via summary parsing (e.g. "Dietary preference: vegetarian")
-    const candidateSlot = this.extractStructuredSlot(candidate.summary || candidate.content);
-    const existingSlot = this.extractStructuredSlot(existing.summary || existing.content);
+      // 3. Structured attribute comparison via summary parsing (e.g. "Dietary preference: vegetarian")
+      const candidateSlot = this.extractStructuredSlot(candidate.summary || candidate.content);
+      const existingSlot = this.extractStructuredSlot(existing.summary || existing.content);
 
-    if (candidateSlot && existingSlot) {
-      if (candidateSlot.attribute === existingSlot.attribute && candidateSlot.value !== existingSlot.value) {
-        return "CONTRADICTS";
+      if (candidateSlot && existingSlot) {
+        if (candidateSlot.attribute === existingSlot.attribute && candidateSlot.value !== existingSlot.value) {
+          return "CONTRADICTS";
+        }
       }
-    }
 
-    // 4. Domain-specific semantic dimension comparison
-    if (candidate.domain === existing.domain) {
-      const isConflicting = this.checkSemanticDimensionConflict(
-        candidate.content.toLowerCase(),
-        existing.content.toLowerCase()
-      );
-      if (isConflicting) {
-        return "CONTRADICTS";
+      // 4. Domain-specific semantic dimension comparison
+      if (candidate.domain === existing.domain) {
+        const isConflicting = this.checkSemanticDimensionConflict(
+          candidate.content.toLowerCase(),
+          existing.content.toLowerCase()
+        );
+        if (isConflicting) {
+          return "CONTRADICTS";
+        }
       }
-    }
 
-    return "UNRELATED";
-  }
+      return "UNRELATED";
+    }
 
   /**
    * Extracts structured attribute and normalized value without regex.

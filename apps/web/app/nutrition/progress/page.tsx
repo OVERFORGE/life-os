@@ -29,7 +29,7 @@ function getWeekBounds(weekOffset: number): { start: Date; end: Date } {
 
 function formatWeekLabel(start: Date, end: Date): string {
   const fmt = (d: Date) => `${d.getDate()} ${d.toLocaleString('default', { month: 'short' })}`;
-  return `${fmt(start)} – ${fmt(end)}`;
+  return `${fmt(start)} â€“ ${fmt(end)}`;
 }
 
 export default function CaloriesChartPage() {
@@ -92,10 +92,10 @@ export default function CaloriesChartPage() {
   const BAR_H = 200;
 
   const barColor = (cals: number) => {
-    if (cals === 0) return '#2A2B2F';
+    if (cals === 0) return '#23242A';
     if (cals <= targetCalories * 0.95) return 'rgba(236,231,227,0.5)';
-    if (cals <= targetCalories * 1.1) return '#E8414A';
-    return '#B42129';
+    if (cals <= targetCalories * 1.1) return '#D98B2B';
+    return '#8C5212';
   };
 
   const todayStr = getLocalDateString(new Date());
@@ -107,10 +107,10 @@ export default function CaloriesChartPage() {
     <div className="h-full flex flex-col animate-in fade-in duration-300 max-w-7xl mx-auto w-full relative">
       
       {/* Header */}
-      <div className="flex items-center gap-4 px-6 md:px-12 pt-8 pb-6 border-b border-[#2A2B2F]">
+      <div className="flex items-center gap-4 px-6 md:px-12 pt-8 pb-6 border-b border-[#23242A]">
         <button
           onClick={() => router.back()}
-          className="w-10 h-10 rounded-full bg-[#1F2023] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors"
+          className="w-10 h-10 rounded-full bg-[#17171A] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors"
         >
           <ArrowLeft className="text-gray-400" size={18} />
         </button>
@@ -125,10 +125,10 @@ export default function CaloriesChartPage() {
       <div className="flex-1 overflow-y-auto px-6 md:px-12 py-8 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent pb-32">
         
         {/* Week Navigator */}
-        <div className="flex items-center justify-between bg-[#1F2023] rounded-3xl border border-[#2A2B2F] px-6 py-4 mb-8">
+        <div className="flex items-center justify-between bg-[#17171A] rounded-3xl border border-[#23242A] px-6 py-4 mb-8">
           <button 
             onClick={() => setWeekOffset(o => o - 1)}
-            className="w-10 h-10 rounded-xl bg-[#161618] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors"
+            className="w-10 h-10 rounded-xl bg-[#111113] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors"
           >
             <ChevronLeft className="text-gray-400" size={20} />
           </button>
@@ -145,7 +145,7 @@ export default function CaloriesChartPage() {
           <button 
             onClick={() => setWeekOffset(o => Math.min(0, o + 1))}
             disabled={weekOffset === 0}
-            className="w-10 h-10 rounded-xl bg-[#161618] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            className="w-10 h-10 rounded-xl bg-[#111113] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ChevronRight className="text-gray-400" size={20} />
           </button>
@@ -153,15 +153,15 @@ export default function CaloriesChartPage() {
 
         {/* Summary Stats */}
         <div className="grid grid-cols-3 gap-4 mb-8">
-          <div className="bg-[#1F2023] rounded-3xl border border-[#2A2B2F] p-6 text-center">
-            <div className="text-3xl font-black text-gray-100">{avgCals || '—'}</div>
+          <div className="bg-[#17171A] rounded-3xl border border-[#23242A] p-6 text-center">
+            <div className="text-3xl font-black text-gray-100">{avgCals || 'â€”'}</div>
             <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-2">Avg / Day</div>
           </div>
-          <div className="bg-[#1F2023] rounded-3xl border border-[#2A2B2F] p-6 text-center">
+          <div className="bg-[#17171A] rounded-3xl border border-[#23242A] p-6 text-center">
             <div className="text-3xl font-black text-gray-100">{targetCalories}</div>
             <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-2">Target</div>
           </div>
-          <div className="bg-[#1F2023] rounded-3xl border border-[#2A2B2F] p-6 text-center">
+          <div className="bg-[#17171A] rounded-3xl border border-[#23242A] p-6 text-center">
             <div className="text-3xl font-black text-gray-100">{daysLogged}/7</div>
             <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-2">Days Logged</div>
           </div>
@@ -169,13 +169,13 @@ export default function CaloriesChartPage() {
 
         {/* Bar Chart */}
         {loading ? (
-          <div className="flex justify-center items-center h-[300px] bg-[#1F2023] rounded-3xl border border-[#2A2B2F]">
-            <div className="w-8 h-8 border-2 border-[#E8414A] border-t-transparent rounded-full animate-spin" />
+          <div className="flex justify-center items-center h-[300px] bg-[#17171A] rounded-3xl border border-[#23242A]">
+            <div className="w-8 h-8 border-2 border-[#D98B2B] border-t-transparent rounded-full animate-spin" />
           </div>
         ) : (
-          <div className="bg-[#1F2023] rounded-3xl border border-[#2A2B2F] p-6 md:p-8">
+          <div className="bg-[#17171A] rounded-3xl border border-[#23242A] p-6 md:p-8">
             <div className="flex items-center mb-10">
-              <Flame className="text-[#E8414A]" size={16} />
+              <Flame className="text-[#D98B2B]" size={16} />
               <span className="text-[10px] font-bold text-gray-500 uppercase tracking-[0.2em] ml-3">
                 Daily Calories
               </span>
@@ -184,11 +184,11 @@ export default function CaloriesChartPage() {
             <div className="relative" style={{ height: BAR_H + 40 }}>
               {/* Target dashed line */}
               <div 
-                className="absolute left-0 right-0 border-b border-dashed border-[#E8414A]/50 z-0" 
+                className="absolute left-0 right-0 border-b border-dashed border-[#D98B2B]/50 z-0" 
                 style={{ top: BAR_H - ((targetCalories || 2000) / safeMax) * BAR_H }} 
               />
               <div 
-                className="absolute right-0 text-[#E8414A] text-xs font-bold" 
+                className="absolute right-0 text-[#D98B2B] text-xs font-bold" 
                 style={{ top: BAR_H - ((targetCalories || 2000) / safeMax) * BAR_H - 18 }}
               >
                 {targetCalories} target
@@ -221,7 +221,7 @@ export default function CaloriesChartPage() {
                   const isToday = day.dateStr === todayStr;
                   return (
                     <div key={i} className="flex-1 text-center">
-                      <div className={`text-[10px] font-bold ${isToday ? 'text-[#E8414A]' : 'text-gray-500'}`}>{day.dayName}</div>
+                      <div className={`text-[10px] font-bold ${isToday ? 'text-[#D98B2B]' : 'text-gray-500'}`}>{day.dayName}</div>
                       <div className="text-[10px] text-gray-600">{day.date.getDate()}</div>
                     </div>
                   );
@@ -233,8 +233,8 @@ export default function CaloriesChartPage() {
             <div className="flex flex-wrap justify-center gap-6 mt-12">
               {[
                 { color: 'rgba(236,231,227,0.5)', label: 'Under target' }, 
-                { color: '#E8414A', label: 'On target' }, 
-                { color: '#B42129', label: 'Over target' }
+                { color: '#D98B2B', label: 'On target' }, 
+                { color: '#8C5212', label: 'Over target' }
               ].map(l => (
                 <div key={l.label} className="flex items-center gap-2">
                   <div className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: l.color }} />

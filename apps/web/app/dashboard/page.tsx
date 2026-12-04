@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo } from "react";
+import Link from "next/link";
 import {
   TrendingUp,
   Sparkles,
@@ -22,6 +23,17 @@ import { useWorld } from "@/hooks/useWorld";
 import { useAssistant } from "@/hooks/useAssistant";
 import RealtimeVoiceModal from "@/features/voice/RealtimeVoiceModal";
 import ChatContainer from "@/features/chat/ChatContainer";
+import { CheckinBanner } from "@/features/checkins/components/CheckinBanner";
+import { EnergyRhythmCard } from "@/features/cockpit/EnergyRhythmCard";
+import { TodaysFocusCard } from "@/features/cockpit/TodaysFocusCard";
+import { useReactiveInvalidation } from "@/features/runtime/hooks/useReactiveInvalidation";
+import {
+  CACHE_TTLS,
+  getCacheEntry,
+  getCachedData,
+  invalidateCacheByTags,
+  setCacheEntry,
+} from "@/lib/clientCache";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
 
 interface StreamItem {
@@ -41,9 +53,18 @@ interface CockpitTask {
   completed: boolean;
 }
 
+function getTodayKeyDate(): string {
+  const now = new Date();
+  const yr = now.getFullYear();
+  const mo = String(now.getMonth() + 1).padStart(2, "0");
+  const da = String(now.getDate()).padStart(2, "0");
+  return `${yr}-${mo}-${da}`;
+}
+
 export default function CockpitDashboardPage() {
   const { data: session } = useSession();
-  const userName = session?.user?.name || "Arjun";
+  const [cachedUserName, setCachedUserName] = useState<string>("");
+  const userName = session?.user?.name || cachedUserName;
 
   // Prevent Next.js SSR hydration mismatches with client local time
   const [mounted, setMounted] = useState(false);
@@ -98,14 +119,14 @@ export default function CockpitDashboardPage() {
     dashboard?.lifeState?.state ||
     world?.lifeState?.state ||
     assistantContext?.lifeState?.state ||
-    "Steady";
+    "—";
 
   const confidence =
     dashboard?.lifeState?.confidence ??
     world?.lifeState?.confidence ??
     assistantContext?.lifeState?.confidence ??
-    0.87;
-  const clarityPct = Math.round(confidence * 100);
+    null;
+  const clarityPct = confidence !== null ? Math.round(confidence * 100) : null;
 
   // Calculate dynamic uninterrupted focus / shielded time from ready execution tasks
   const allTasks = useMemo(
@@ -115,37 +136,69 @@ export default function CockpitDashboardPage() {
 
   // 3. Dynamic Continuous Stream from Today's Calendar Timeline & Routine
   const [todayBlocks, setTodayBlocks] = useState<any[]>([]);
+  const [hasLoadedSchedule, setHasLoadedSchedule] = useState(false);
+
+  const useIsomorphicLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    const profile = getCachedData<{ name?: string }>("settings:user");
+    if (profile?.name) setCachedUserName(profile.name);
+    const cachedDay = getCachedData<any>(`calendar:day:${getTodayKeyDate()}`);
+    if (cachedDay && Array.isArray(cachedDay.blocks)) {
+      setTodayBlocks(cachedDay.blocks);
+      setHasLoadedSchedule(true);
+    }
+  }, []);
+
+  const fetchTodaySchedule = React.useCallback(async (force = false) => {
+    const todayStr = getTodayKeyDate();
+    const cacheKey = `calendar:day:${todayStr}`;
+    const existing = getCacheEntry<any>(cacheKey);
+    if (!force && existing?.isFresh) {
+      if (Array.isArray(existing.data?.blocks)) {
+        setTodayBlocks(existing.data.blocks);
+        setHasLoadedSchedule(true);
+      }
+      return;
+    }
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const res = await fetch(`/api/calendar/timeline?date=${todayStr}&view=day&timezone=${encodeURIComponent(tz)}`);
+      const json = await res.json();
+      if (res.ok && (json.ok || json.success) && json.data?.blocks) {
+        setTodayBlocks(json.data.blocks);
+        setHasLoadedSchedule(true);
+        setCacheEntry(cacheKey, json.data, {
+          ...CACHE_TTLS.calendar,
+          tags: ["calendar", "tasks", "dashboard", "surface"],
+        });
+      }
+    } catch (e) {
+      console.error("Failed to load today schedule for stream", e);
+    } finally {
+      setHasLoadedSchedule(true);
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    const fetchTodaySchedule = async () => {
-      try {
-        const now = new Date();
-        const yr = now.getFullYear();
-        const mo = String(now.getMonth() + 1).padStart(2, "0");
-        const da = String(now.getDate()).padStart(2, "0");
-        const todayStr = `${yr}-${mo}-${da}`;
-        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-        const res = await fetch(`/api/calendar/timeline?date=${todayStr}&view=day&timezone=${encodeURIComponent(tz)}`);
-        const json = await res.json();
-        if (active && res.ok && (json.ok || json.success) && json.data?.blocks) {
-          setTodayBlocks(json.data.blocks);
-        }
-      } catch (e) {
-        console.error("Failed to load today schedule for stream", e);
-      }
-    };
-    fetchTodaySchedule();
+    void fetchTodaySchedule(false);
 
     const handleFocus = () => {
-      fetchTodaySchedule();
+      void fetchTodaySchedule(false);
     };
     window.addEventListener("focus", handleFocus);
     return () => {
-      active = false;
       window.removeEventListener("focus", handleFocus);
     };
-  }, []);
+  }, [fetchTodaySchedule]);
+
+  useReactiveInvalidation({
+    tags: ["tasks", "dashboard", "surface", "calendar", "all"],
+    onInvalidate: () => {
+      void fetchTodaySchedule(true);
+    },
+  });
 
   const totalReadyMinutes = allTasks.reduce(
     (acc, t) => acc + (t.estimatedDurationMinutes || 45),
@@ -159,7 +212,11 @@ export default function CockpitDashboardPage() {
     : totalReadyMinutes;
 
   const shieldedHours =
-    plannedFocusMinutes > 0 ? (plannedFocusMinutes / 60).toFixed(1) : "4.5";
+    plannedFocusMinutes > 0
+      ? (plannedFocusMinutes / 60).toFixed(1)
+      : hasLoadedSchedule
+      ? "0.0"
+      : "—";
 
   // Dynamic Continuous Stream & Live Playhead Needle (Synced to User's Day Schedule)
   const nowMinutes = mounted
@@ -179,13 +236,6 @@ export default function CockpitDashboardPage() {
     const h12 = h % 12 || 12;
     return `${h12}:${String(m).padStart(2, "0")} ${ampm}`;
   };
-
-  const defaultStreamData = [
-    { id: "def-1", title: "Executive Sync", startMin: 510, endMin: 570 }, // 08:30 - 09:30
-    { id: "def-2", title: "Systems Architecture", startMin: 585, endMin: 690 }, // 09:45 - 11:30
-    { id: "def-3", title: "Lunch & Walk", startMin: 720, endMin: 780 }, // 12:00 - 13:00
-    { id: "def-4", title: "Architecture Review", startMin: 780, endMin: 840 }, // 13:00 - 14:00
-  ];
 
   interface StreamBlockData {
     id: string;
@@ -217,10 +267,6 @@ export default function CockpitDashboardPage() {
       });
     }
 
-    if (rawItems.length === 0) {
-      rawItems = defaultStreamData;
-    }
-
     // Determine active index strictly when current time falls within event bounds
     const activeIdx = rawItems.findIndex(
       (item) => nowMinutes >= item.startMin && nowMinutes < item.endMin
@@ -247,7 +293,10 @@ export default function CockpitDashboardPage() {
     let needlePct: number | null = null;
     let statusText: string = "";
 
-    if (nowMinutes < streamStartMin) {
+    if (N === 0) {
+      needlePct = null;
+      statusText = hasLoadedSchedule ? "No blocks scheduled today" : "Loading schedule…";
+    } else if (nowMinutes < streamStartMin) {
       // Current time is before the day's schedule starts
       needlePct = null;
       statusText = `Schedule starts at ${formatStreamTime(streamStartMin)}`;
@@ -410,16 +459,35 @@ export default function CockpitDashboardPage() {
     });
   }, [allTasks, completedTaskIds]);
 
-  const toggleTask = (id: string) => {
+  const toggleTask = async (id: string) => {
+    const wasCompleted = completedTaskIds.has(id);
     setCompletedTaskIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
+      if (wasCompleted) next.delete(id);
+      else next.add(id);
       return next;
     });
+
+    try {
+      const res = await fetch("/api/tasks/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskId: id,
+          action: wasCompleted ? "uncomplete" : "complete",
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to toggle task");
+      invalidateCacheByTags(["tasks", "dashboard", "calendar", "surface"]);
+    } catch (err) {
+      console.error("Failed to toggle task on backend:", err);
+      setCompletedTaskIds((prev) => {
+        const next = new Set(prev);
+        if (wasCompleted) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    }
   };
 
   const handlePromptSubmit = (e: React.FormEvent) => {
@@ -435,7 +503,7 @@ export default function CockpitDashboardPage() {
   const addressedCount = taskList.filter((t) => t.completed).length;
 
   // Pacing Wave & Telemetry dynamic metrics
-  const clarityScore = Math.round(confidence * 233);
+  const clarityScore = confidence !== null ? Math.round(confidence * 233) : 0;
   const peakZone = clarityScore;
   const telemetryRestNote =
     world?.lifeState?.explanation ||
@@ -483,12 +551,22 @@ export default function CockpitDashboardPage() {
         }}
       />
 
+      {/* Check-In Banner (Wake, Scheduled Energy Pulses, EOD Closure) */}
+      <CheckinBanner />
+
       {/* TOP ROW: Greeting & Cadence (Left) + Continuous Stream (Right) */}
       <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Greeting & System Cadence */}
         <div className="lg:col-span-5 flex flex-col pt-1">
           <h1 className="text-3xl lg:text-4xl font-semibold text-[#F7F5F0] tracking-tight">
-            {greeting}, <span className="font-normal italic text-[#F5E6C8]">{userName}.</span>
+            {greeting}
+            {userName ? (
+              <>
+                , <span className="font-normal italic text-[#F5E6C8]">{userName}.</span>
+              </>
+            ) : (
+              "."
+            )}
           </h1>
           <div className="flex items-center gap-6 mt-4">
             <div>
@@ -497,7 +575,9 @@ export default function CockpitDashboardPage() {
               </span>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <span className="font-semibold text-xs text-[#F7F5F0]">{cadenceState}</span>
-                <span className="font-mono text-[11px] text-[#D98B2B]">{clarityPct}% clarity</span>
+                {clarityPct !== null && (
+                  <span className="font-mono text-[11px] text-[#D98B2B]">{clarityPct}% clarity</span>
+                )}
               </div>
             </div>
 
@@ -508,8 +588,12 @@ export default function CockpitDashboardPage() {
                 Shielded Time
               </span>
               <div className="mt-0.5">
-                <span className="font-semibold text-xs text-[#F7F5F0]">{shieldedHours}h</span>
-                <span className="text-[#85827A] text-xs ml-1 font-mono">uninterrupted</span>
+                <span className="font-semibold text-xs text-[#F7F5F0]">
+                  {shieldedHours === "—" ? "—" : `${shieldedHours}h`}
+                </span>
+                {shieldedHours !== "—" && (
+                  <span className="text-[#85827A] text-xs ml-1 font-mono">uninterrupted</span>
+                )}
               </div>
             </div>
           </div>
@@ -580,8 +664,33 @@ export default function CockpitDashboardPage() {
             )}
 
             {/* Stream Cards Track */}
-            <div className={`grid ${gridColsClass} gap-2 relative z-10`}>
-              {streamData.items.map((item) => (
+            {streamData.items.length === 0 ? (
+              !hasLoadedSchedule ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 relative z-10">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg p-2.5 min-h-[58px] bg-[#18181B] border border-[#23242A] animate-pulse flex flex-col justify-between"
+                    >
+                      <div className="h-3 w-20 rounded bg-[#23242A]" />
+                      <div className="h-2.5 w-14 rounded bg-[#23242A]/70" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between px-3 py-4 rounded-lg bg-[#18181B] border border-[#23242A]/80 text-xs text-[#85827A]">
+                  <span>No blocks scheduled for today yet.</span>
+                  <Link
+                    href="/calendar"
+                    className="text-[#D98B2B] hover:text-[#EAA13F] font-medium transition-colors"
+                  >
+                    Open Timeline →
+                  </Link>
+                </div>
+              )
+            ) : (
+              <div className={`grid ${gridColsClass} gap-2 relative z-10`}>
+                {streamData.items.map((item) => (
                 <div
                   key={item.id}
                   className={`rounded-lg p-2.5 transition-all text-left flex flex-col justify-between min-h-[58px] ${
@@ -623,8 +732,9 @@ export default function CockpitDashboardPage() {
                     )}
                   </div>
                 </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -790,182 +900,16 @@ export default function CockpitDashboardPage() {
       </div>
 
       {/* BOTTOM ROW: Pacing Wave & Telemetry (Left) + System Architecture & Service (Right) */}
-      <div className="relative z-10 grid grid-cols-1 lg:grid-cols-2 gap-6 mt-4">
-        
-        {/* Left Card: Pacing Wave & Telemetry */}
-        <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 shadow-xl flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#85827A]">
-                <TrendingUp size={13} className="text-[#D98B2B]" />
-                <span className="tracking-wide">Energy &amp; Daily Rhythm</span>
-              </div>
-              <span className="text-xs font-mono font-semibold text-[#D98B2B]">
-                {clarityScore} Clarity
-              </span>
-            </div>
-
-            {/* SVG Telemetry Curve Chart with Axis Ticks */}
-            <div className="relative w-full h-24 my-2 flex items-center">
-              {/* Left Y-Axis labels */}
-              <div className="flex flex-col justify-between h-full pr-2 text-[9px] font-mono text-[#85827A]/60 select-none">
-                <span>400</span>
-                <span>300</span>
-              </div>
-
-              <div className="relative flex-1 h-full">
-                <svg
-                  viewBox="0 0 400 100"
-                  className="w-full h-full overflow-visible"
-                  preserveAspectRatio="none"
-                >
-                  <defs>
-                    <linearGradient id="waveGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#D98B2B" stopOpacity="0.25" />
-                      <stop offset="100%" stopColor="#D98B2B" stopOpacity="0.0" />
-                    </linearGradient>
-                  </defs>
-                  {/* Area Fill */}
-                  <path
-                    d="M 10 80 Q 80 85 150 55 T 270 20 T 350 80 L 350 100 L 10 100 Z"
-                    fill="url(#waveGradient)"
-                  />
-                  {/* Curve Line */}
-                  <path
-                    d="M 10 80 Q 80 85 150 55 T 270 20 T 350 80"
-                    fill="none"
-                    stroke="#D98B2B"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                  />
-                  {/* Dot 1 */}
-                  <circle cx="10" cy="80" r="3.5" fill="#D98B2B" />
-                  {/* Dot 2 */}
-                  <circle cx="150" cy="55" r="3" fill="#D98B2B" />
-                  {/* Dot Peak */}
-                  <circle
-                    cx="270"
-                    cy="20"
-                    r="4.5"
-                    fill="#F5E6C8"
-                    stroke="#D98B2B"
-                    strokeWidth="2"
-                  />
-                  {/* Dot End */}
-                  <circle cx="350" cy="80" r="3.5" fill="#D98B2B" />
-                </svg>
-
-                {/* Peak Zone Tag */}
-                <div className="absolute top-1 left-[67%] -translate-x-1/2 bg-[#1E1F24] border border-[#23242A] px-2 py-0.5 rounded text-[10px] font-mono text-[#D98B2B] shadow-sm pointer-events-none">
-                  Peak Focus {peakZone}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Restorative Rest Telemetry Note */}
-          <div className="mt-4 pt-3 border-t border-[#23242A]/70 flex items-start gap-3">
-            <Moon size={16} className="text-[#D98B2B] shrink-0 mt-0.5" />
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#F7F5F0]">
-                  Daily Rest &amp; Recovery
-                </span>
-                <span className="text-[10px] font-mono text-[#85827A]">
-                  Daily Check-in
-                </span>
-              </div>
-              <p className="text-[11px] text-[#85827A] mt-1 leading-relaxed">
-                {telemetryRestNote}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Card: System Architecture & Service */}
-        <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 shadow-xl flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#85827A]">
-                <Layers size={13} className="text-[#D98B2B]" />
-                <span className="tracking-wide">Today&apos;s Focus Tasks</span>
-              </div>
-              <span className="text-xs font-mono text-[#85827A]">
-                {addressedCount} of {taskList.length} addressed
-              </span>
-            </div>
-
-            {/* Tasks List */}
-            <div className="space-y-2 mt-2">
-              {taskList.map((task) => (
-                <div
-                  key={task.id}
-                  onClick={() => toggleTask(task.id)}
-                  className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                    task.completed
-                      ? "bg-[#1E1F24]/60 border-[#23242A] opacity-80"
-                      : "bg-[#1E1F24] border-[#23242A] hover:border-[#32343D]"
-                  }`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      type="button"
-                      className="text-[#D98B2B] shrink-0 focus:outline-none"
-                    >
-                      {task.completed ? (
-                        <CheckCircle2 size={16} className="text-[#D98B2B]" />
-                      ) : (
-                        <Circle size={16} className="text-[#85827A] hover:text-[#C5C2BA]" />
-                      )}
-                    </button>
-                    <div className="min-w-0">
-                      <div
-                        className={`text-xs font-medium truncate ${
-                          task.completed
-                            ? "line-through text-[#85827A]"
-                            : "text-[#F7F5F0]"
-                        }`}
-                      >
-                        {task.title}
-                      </div>
-                      <div className="text-[10px] text-[#85827A] mt-0.5 truncate">
-                        {task.subtitle}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {task.time && (
-                      <span className="text-[10px] font-mono text-[#85827A]">
-                        {task.time}
-                      </span>
-                    )}
-                    <span
-                      className={`text-[9px] font-mono font-semibold uppercase px-2 py-0.5 rounded border ${
-                        task.tagType === "priority"
-                          ? "bg-[#D98B2B]/15 text-[#D98B2B] border-[#D98B2B]/30"
-                          : task.tagType === "calm"
-                          ? "bg-[#3B82F6]/15 text-[#60A5FA] border-[#3B82F6]/30"
-                          : "bg-[#8B5CF6]/15 text-[#A78BFA] border-[#8B5CF6]/30"
-                      }`}
-                    >
-                      {task.tag}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-4 pt-3 border-t border-[#23242A]/70 flex items-center justify-between text-[11px] text-[#85827A]">
-            <div className="flex items-center gap-1.5">
-              <Clock size={12} className="text-[#85827A]" />
-              <span>Next anchor: Architecture Review at 13:00</span>
-            </div>
-            <span className="font-mono text-[10px]">Autonomic Pacing: Calm</span>
-          </div>
-        </div>
-
+      <div className="relative z-10 grid grid-cols-1 lg:grid-cols-2 gap-6 mt-4 items-stretch">
+        <EnergyRhythmCard restNote={telemetryRestNote} />
+        <TodaysFocusCard
+          todayBlocks={todayBlocks}
+          cadenceLabel={
+            world?.lifeState?.state
+              ? `State: ${world.lifeState.state}`
+              : "Autonomic Pacing"
+          }
+        />
       </div>
     </motion.div>
   )}

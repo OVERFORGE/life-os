@@ -109,6 +109,11 @@ export const authOptions: NextAuthOptions = {
           email: user.email,
           avatar: user.image,
         });
+      } else if (user.image && existing.avatar !== user.image) {
+        await User.updateOne(
+          { _id: existing._id },
+          { $set: { avatar: user.image } }
+        );
       }
 
       return true;
@@ -198,6 +203,17 @@ export const authOptions: NextAuthOptions = {
 
       if (dbUser && session.user) {
         (session.user as any).id = dbUser._id.toString();
+        if (dbUser.name && !session.user.name) {
+          session.user.name = dbUser.name;
+        }
+        if (dbUser.avatar) {
+          session.user.image = dbUser.avatar;
+        } else if (session.user.image) {
+          User.updateOne(
+            { _id: dbUser._id },
+            { $set: { avatar: session.user.image } }
+          ).catch(() => {});
+        }
       }
 
       // Propagate sessionId so the client can detect "this device"

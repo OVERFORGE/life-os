@@ -26,25 +26,69 @@ export async function GET() {
     isCurrent: !b.endDate,
   }));
 
-  if (persistedEras.length > 0) {
-    return NextResponse.json({ eras: persistedEras, timeline });
-  }
+  const rawEras =
+    persistedEras.length > 0
+      ? persistedEras
+      : lifeEraEngine.segment(
+          blocks.map((b: any) => ({
+            state: b.state,
+            startDate: b.startDate,
+            endDate: b.endDate,
+            durationDays: b.durationDays,
+            contextMode: b.contextMode ?? null,
+            confidence: b.confidence,
+            avgCapacity: b.avgCapacity ?? null,
+            avgStrain: b.avgStrain ?? null,
+            avgSleepRecovery: b.avgSleepRecovery ?? null,
+            avgExecutionVelocity: b.avgExecutionVelocity ?? null,
+            avgMood: b.avgMood ?? null,
+            pendingCandidateState: b.pendingCandidateState ?? null,
+            pendingDays: b.pendingDays ?? 0,
+            lastCommittedScore: b.lastCommittedScore ?? 0,
+            reason: b.reason ?? "",
+          }))
+        );
 
-  const computedEras = lifeEraEngine.segment(
-    blocks.map((b: any) => ({
-      state: b.state,
-      startDate: b.startDate,
-      endDate: b.endDate,
-      durationDays: b.durationDays,
-      confidence: b.confidence,
-      avgCapacity: b.avgCapacity ?? null,
-      avgStrain: b.avgStrain ?? null,
-      avgSleepRecovery: b.avgSleepRecovery ?? null,
-      avgExecutionVelocity: b.avgExecutionVelocity ?? null,
-      avgMood: b.avgMood ?? null,
-      reason: b.reason ?? "",
-    }))
-  );
+  const eras = rawEras.map((e: any) => {
+    const eraId = e.eraId || e.id || String(e._id || "");
+    const fromDate = e.fromDate || e.from;
+    const toDate = e.toDate ?? e.to ?? null;
+    const dominantState = e.dominantState || e.dominantPhase;
+    const narrative = e.narrative ?? {
+      title: e.title || "Untitled Era",
+      subtitle: e.subtitle || "",
+      theme: e.theme || "",
+      story: e.story || "",
+      risks: e.risks || [],
+      opportunities: e.opportunities || [],
+    };
+    const matchingBlocks =
+      Array.isArray(e.phases) && e.phases.length > 0
+        ? e.phases
+        : timeline.filter(
+            (b: any) =>
+              b.startDate >= fromDate && (!toDate || b.startDate <= toDate)
+          );
 
-  return NextResponse.json({ eras: computedEras, timeline });
+    return {
+      ...e,
+      eraId,
+      fromDate,
+      toDate,
+      dominantState,
+      title: e.title || narrative.title,
+      subtitle: e.subtitle || narrative.subtitle,
+      theme: e.theme || narrative.theme,
+      story: e.story || narrative.story,
+      // Backward-compatible legacy UI aliases
+      id: eraId,
+      from: fromDate,
+      to: toDate,
+      dominantPhase: dominantState,
+      narrative,
+      phases: matchingBlocks,
+    };
+  });
+
+  return NextResponse.json({ eras, timeline });
 }

@@ -53,6 +53,8 @@ const UserSchema = new Schema(
         phoneticSpelling: { type: String, default: "" },
       },
     },
+    isSynthetic: { type: Boolean, default: false },
+    simulationRunId: { type: String, index: { sparse: true } },
     version: { type: Number, default: 0 },
     mutationEpoch: { type: Number, default: 0 },
     recentMutationReceipts: { type: [Schema.Types.Mixed], default: [] },

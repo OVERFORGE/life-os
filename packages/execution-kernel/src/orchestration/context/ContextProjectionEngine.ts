@@ -329,11 +329,14 @@ export class ContextProjectionEngine {
     const recentWorkouts = state.domainSnapshot?.recentWorkouts || [];
 
     const physicalRecoveryScore: number | null =
-      lifeState?.physiologicalScore ??
+      (lifeState?.state !== "InsufficientData" ? lifeState?.physiologicalScore : null) ??
       cogSnapshot?.physiologicalScore ??
       (dailyLog?.energyLevel != null ? Math.round((dailyLog.energyLevel / 10) * 100) : null);
 
-    const sleepDebt = lifeState?.mentalState?.sleepDebtHours ?? cogSnapshot?.sleepDebtHours ?? null;
+    const sleepDebt =
+      (lifeState?.state !== "InsufficientData" ? lifeState?.mentalState?.sleepDebtHours : null) ??
+      cogSnapshot?.sleepDebtHours ??
+      null;
     const sleepDurationHours: number | null =
       dailyLog?.sleepHours != null
         ? dailyLog.sleepHours
@@ -466,7 +469,10 @@ export class ContextProjectionEngine {
         ? "moderate"
         : "low";
 
-    const sleepDebt = lifeState?.mentalState?.sleepDebtHours ?? cogSnapshot?.sleepDebtHours ?? null;
+    const sleepDebt =
+      (lifeState?.state !== "InsufficientData" ? lifeState?.mentalState?.sleepDebtHours : null) ??
+      cogSnapshot?.sleepDebtHours ??
+      null;
     const totalSleepHours: number | null =
       dailyLog?.sleepHours != null
         ? dailyLog.sleepHours

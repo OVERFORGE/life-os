@@ -85,6 +85,26 @@ const SimulationRunSchema = new Schema(
     tick: { type: Number, default: 0 },
     seed: { type: Number, default: 42 },
 
+    // Longitudinal V1.1 Simulation Lab fields (additive)
+    mode: {
+      type: String,
+      enum: ["full_pipeline", "fast_in_memory", "fast_memory"],
+      default: "full_pipeline",
+    },
+    virtualUserId: { type: String, index: true },
+    currentDay: { type: Number, default: 0 },
+    durationDays: { type: Number, default: 1 },
+    runHash: { type: String, default: null },
+    runConfigHash: { type: String, default: null },
+    startDate: { type: String },
+    timezone: { type: String, default: "UTC" },
+    generatorVersion: { type: String, default: "sim-gen-v1.1" },
+    personaSnapshot: { type: Schema.Types.Mixed, default: null },
+    disruptionProfile: { type: Schema.Types.Mixed, default: null },
+    checkpointState: { type: Schema.Types.Mixed, default: null },
+    pausedAt: { type: Date, default: null },
+    completedAt: { type: Date, default: null },
+
     configuration: { type: RuntimeConfigurationSchema, required: true },
     context: { type: RuntimeContextSchema, required: true },
     metrics: { type: RuntimeMetricsSchema, default: () => ({}) },

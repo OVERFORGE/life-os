@@ -37,6 +37,11 @@ export interface TaskData {
 
 export class TaskRepository {
   private static instance: TaskRepository;
+  private taskModel: any;
+
+  constructor(deps?: { taskModel?: any }) {
+    this.taskModel = deps?.taskModel || Task;
+  }
 
   static getInstance(): TaskRepository {
     if (!TaskRepository.instance) {
@@ -47,10 +52,11 @@ export class TaskRepository {
 
   async findAllActiveTasks(userId: string): Promise<TaskData[]> {
     try {
-      const docs = await Task.find({
-        userId,
-        status: { $in: ["pending", "completed"] },
-      })
+      const docs = await this.taskModel
+        .find({
+          userId,
+          status: { $in: ["pending", "completed"] },
+        })
         .sort({ dueDate: 1 })
         .lean();
 
@@ -63,7 +69,7 @@ export class TaskRepository {
 
   async findTasksByGoalId(userId: string, goalId: string): Promise<TaskData[]> {
     try {
-      const docs = await Task.find({ userId, goalId }).lean();
+      const docs = await this.taskModel.find({ userId, goalId }).lean();
       return docs as unknown as TaskData[];
     } catch (error) {
       return [];
@@ -74,7 +80,7 @@ export class TaskRepository {
    * Stage 1 bounded, tenant-scoped task query with fail-closed DB & date checks.
    */
   async queryTasks(userId: string, filter: QueryTasksPayload = {}): Promise<TaskQueryResult> {
-    assertReadDbReady("lifeos.tasks.query");
+    assertReadDbReady("lifeos.tasks.query", this.taskModel);
 
     if (filter.dueDateFrom) {
       const check = validateCalendarDate(filter.dueDateFrom);
@@ -149,8 +155,9 @@ export class TaskRepository {
     }
 
     const [totalCount, docs] = await Promise.all([
-      Task.countDocuments(mongoFilter).maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS),
-      Task.find(mongoFilter)
+      this.taskModel.countDocuments(mongoFilter).maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS),
+      this.taskModel
+        .find(mongoFilter)
         .select(projection)
         .sort({ [sortField]: sortDir, _id: 1 })
         .skip(offset)

@@ -11,6 +11,9 @@ import {
   IDENTITY_FIELDS,
   PERSONA_ARCHETYPES,
   PersonaTemplate,
+  SimulationProfile,
+  StudyWorkPreference,
+  buildSimulationProfileFromPersona,
 } from "../../personas";
 
 /* ─── Types ─────────────────────────────────────────────────────────────────── */
@@ -155,6 +158,9 @@ export function PersonaEditorDrawer({
   const [initialState, setInitialState] = useState<Record<string, number>>({});
   const [lifestyle, setLifestyle] = useState<Record<string, string>>({});
   const [motivation, setMotivation] = useState<Record<string, string>>({});
+  const [simulationProfile, setSimulationProfile] = useState<SimulationProfile>(() =>
+    buildSimulationProfileFromPersona({})
+  );
 
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
@@ -176,6 +182,7 @@ export function PersonaEditorDrawer({
       setInitialState(initInitialState(persona.initialState as Record<string, number>));
       setLifestyle(initLifestyle(persona.lifestyle));
       setMotivation(initMotivation(persona.motivation));
+      setSimulationProfile(buildSimulationProfileFromPersona(persona));
     } else if (prefill) {
       setArchetype(prefill.archetype);
       setTags(prefill.tags.join(", "));
@@ -184,12 +191,14 @@ export function PersonaEditorDrawer({
       setInitialState(initInitialState(prefill.initialState));
       setLifestyle(initLifestyle(prefill.lifestyle));
       setMotivation(initMotivation(prefill.motivation));
+      setSimulationProfile(buildSimulationProfileFromPersona(prefill));
     } else {
       setIdentity(initIdentity({}));
       setTraits(initTraits({}));
       setInitialState(initInitialState({}));
       setLifestyle(initLifestyle({}));
       setMotivation(initMotivation({}));
+      setSimulationProfile(buildSimulationProfileFromPersona({}));
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persona, prefill]);
@@ -255,6 +264,7 @@ export function PersonaEditorDrawer({
       initialState,
       lifestyle,
       motivation,
+      simulationProfile,
       metadata: { archetype, internalNotes },
       promptVersion,
       personaVersion,
@@ -556,6 +566,120 @@ export function PersonaEditorDrawer({
                 className="w-full px-3 py-2 bg-[#0E0E11] border border-[#27272A] rounded-md text-xs font-mono text-white placeholder-[#71717A] focus:outline-none focus:border-[#E8414A]/50 resize-none transition-colors"
               />
             </FieldRow>
+          </Section>
+
+          {/* V1.1 Simulation Profile */}
+          <Section
+            title="Simulation Profile (V1.1)"
+            subtitle="16 behavioral & schedule parameters used by SyntheticLifeGenerator"
+            defaultOpen={false}
+          >
+            <div className="grid grid-cols-2 gap-4">
+              <TraitSlider label="Ambition" description="Goal ambition drive" value={simulationProfile.ambition} onChange={v => setSimulationProfile(p => ({ ...p, ambition: v }))} />
+              <TraitSlider label="Discipline" description="Routine & habit discipline" value={simulationProfile.discipline} onChange={v => setSimulationProfile(p => ({ ...p, discipline: v }))} />
+              <TraitSlider label="Workload Tolerance" description="Capacity under high load" value={simulationProfile.workloadTolerance} onChange={v => setSimulationProfile(p => ({ ...p, workloadTolerance: v }))} />
+              <TraitSlider label="Task Completion" description="Base task completion tendency" value={simulationProfile.taskCompletionTendency} onChange={v => setSimulationProfile(p => ({ ...p, taskCompletionTendency: v }))} />
+              <TraitSlider label="Task Deferral" description="Base task deferral tendency" value={simulationProfile.taskDeferralTendency} onChange={v => setSimulationProfile(p => ({ ...p, taskDeferralTendency: v }))} />
+              <TraitSlider label="Sleep Consistency" description="Regularity of sleep/wake" value={simulationProfile.sleepConsistency} onChange={v => setSimulationProfile(p => ({ ...p, sleepConsistency: v }))} />
+              <TraitSlider label="Stress Sensitivity" description="Strain response under load" value={simulationProfile.stressSensitivity} onChange={v => setSimulationProfile(p => ({ ...p, stressSensitivity: v }))} />
+              <TraitSlider label="Recovery Tendency" description="Sleep & rest rebound rate" value={simulationProfile.recoveryTendency} onChange={v => setSimulationProfile(p => ({ ...p, recoveryTendency: v }))} />
+              <TraitSlider label="Exercise Tendency" description="Workout likelihood" value={simulationProfile.exerciseTendency} onChange={v => setSimulationProfile(p => ({ ...p, exerciseTendency: v }))} />
+              <TraitSlider label="Check-in Compliance" description="Scheduled energy slot completion %" value={simulationProfile.checkinCompliance} onChange={v => setSimulationProfile(p => ({ ...p, checkinCompliance: v }))} />
+              <TraitSlider label="Energy Feedback %" description="Post-task feedback likelihood" value={simulationProfile.energyFeedbackCompliance} onChange={v => setSimulationProfile(p => ({ ...p, energyFeedbackCompliance: v }))} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#27272A]">
+              <FieldRow label="Work Preference">
+                <select
+                  value={simulationProfile.studyWorkPreference}
+                  onChange={e => setSimulationProfile(p => ({ ...p, studyWorkPreference: e.target.value as StudyWorkPreference }))}
+                  className={selectCls}
+                >
+                  <option value="deep_work">deep_work</option>
+                  <option value="study">study</option>
+                  <option value="mixed">mixed</option>
+                  <option value="creative">creative</option>
+                  <option value="reactive">reactive</option>
+                </select>
+              </FieldRow>
+              <FieldRow label="Baseline Sleep (h)">
+                <input
+                  type="number"
+                  step="0.1"
+                  min={4.5}
+                  max={9.5}
+                  value={simulationProfile.initialLifeCircumstances.baselineSleepHours}
+                  onChange={e => setSimulationProfile(p => ({
+                    ...p,
+                    initialLifeCircumstances: {
+                      ...p.initialLifeCircumstances,
+                      baselineSleepHours: Number(e.target.value) || 7.3,
+                    },
+                  }))}
+                  className={inputCls}
+                />
+              </FieldRow>
+              <FieldRow label="Target Wake">
+                <input
+                  type="text"
+                  value={simulationProfile.initialLifeCircumstances.targetWakeLocal}
+                  onChange={e => setSimulationProfile(p => ({
+                    ...p,
+                    initialLifeCircumstances: {
+                      ...p.initialLifeCircumstances,
+                      targetWakeLocal: e.target.value,
+                    },
+                  }))}
+                  className={inputCls}
+                />
+              </FieldRow>
+              <FieldRow label="Target Sleep">
+                <input
+                  type="text"
+                  value={simulationProfile.initialLifeCircumstances.targetSleepLocal}
+                  onChange={e => setSimulationProfile(p => ({
+                    ...p,
+                    initialLifeCircumstances: {
+                      ...p.initialLifeCircumstances,
+                      targetSleepLocal: e.target.value,
+                    },
+                  }))}
+                  className={inputCls}
+                />
+              </FieldRow>
+              <FieldRow label="Check-in Slots/Day">
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={simulationProfile.initialLifeCircumstances.configuredCheckinCount}
+                  onChange={e => setSimulationProfile(p => ({
+                    ...p,
+                    initialLifeCircumstances: {
+                      ...p.initialLifeCircumstances,
+                      configuredCheckinCount: Math.min(8, Math.max(1, Number(e.target.value) || 4)),
+                    },
+                  }))}
+                  className={inputCls}
+                />
+              </FieldRow>
+              <FieldRow label="Tasks / Day">
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={simulationProfile.initialLifeCircumstances.baselineWorkloadTasksPerDay}
+                  onChange={e => setSimulationProfile(p => ({
+                    ...p,
+                    initialLifeCircumstances: {
+                      ...p.initialLifeCircumstances,
+                      baselineWorkloadTasksPerDay: Math.min(10, Math.max(1, Number(e.target.value) || 4)),
+                    },
+                  }))}
+                  className={inputCls}
+                />
+              </FieldRow>
+            </div>
           </Section>
 
           {/* Error Banner */}

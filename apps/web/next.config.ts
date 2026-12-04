@@ -1,7 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["@life-os/execution-kernel", "mongoose"],
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
+  serverExternalPackages: [
+    "@life-os/execution-kernel",
+    "mongoose",
+    "kokoro-js",
+    "@huggingface/transformers",
+    "onnxruntime-node",
+  ],
   transpilePackages: ["@life-os/design-system"],
   images: {
     unoptimized: true,

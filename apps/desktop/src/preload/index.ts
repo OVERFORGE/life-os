@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+export interface StateChangeBroadcastPayload {
+  tags: string[];
+  deliverySeq?: number;
+  event?: string;
+  data?: unknown;
+}
+
 export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   toggleHud: (force?: boolean) => Promise<void>;
@@ -7,6 +14,11 @@ export interface DesktopBridge {
   setConversationActive: (active: boolean) => Promise<void>;
   setHudEnabled: (enabled: boolean) => Promise<boolean>;
   isHudEnabled: () => Promise<boolean>;
+  setTrayNudgeVisible: (visible: boolean, height?: number) => Promise<void>;
+  focusMainWindow: () => Promise<void>;
+  broadcastStateChange: (payload: StateChangeBroadcastPayload) => Promise<void>;
+  onStateChanged: (callback: (payload: StateChangeBroadcastPayload) => void) => () => void;
+  onSystemWakeCheck: (callback: (payload: { reason: string; timestampMs: number }) => void) => () => void;
   updateTrayStatus: (status: { title: string; tooltip: string }) => Promise<void>;
   onDeepLink: (callback: (url: string) => void) => () => void;
   onAvenWake: (callback: (payload: any) => void) => () => void;
@@ -27,6 +39,21 @@ const desktopBridge: DesktopBridge = {
   setConversationActive: (active: boolean) => ipcRenderer.invoke("desktop:set-conversation-active", active),
   setHudEnabled: (enabled: boolean) => ipcRenderer.invoke("desktop:set-hud-enabled", enabled),
   isHudEnabled: () => ipcRenderer.invoke("desktop:is-hud-enabled"),
+  setTrayNudgeVisible: (visible: boolean, height?: number) =>
+    ipcRenderer.invoke("desktop:set-tray-nudge-visible", visible, height),
+  focusMainWindow: () => ipcRenderer.invoke("desktop:focus-main-window"),
+  broadcastStateChange: (payload: StateChangeBroadcastPayload) =>
+    ipcRenderer.invoke("desktop:broadcast-state-change", payload),
+  onStateChanged: (callback: (payload: StateChangeBroadcastPayload) => void) => {
+    const handler = (_: any, payload: StateChangeBroadcastPayload) => callback(payload);
+    ipcRenderer.on("desktop:state-changed", handler);
+    return () => ipcRenderer.removeListener("desktop:state-changed", handler);
+  },
+  onSystemWakeCheck: (callback: (payload: { reason: string; timestampMs: number }) => void) => {
+    const handler = (_: any, payload: { reason: string; timestampMs: number }) => callback(payload);
+    ipcRenderer.on("desktop:system-wake-check", handler);
+    return () => ipcRenderer.removeListener("desktop:system-wake-check", handler);
+  },
   updateTrayStatus: (status: { title: string; tooltip: string }) =>
     ipcRenderer.invoke("desktop:update-tray", status),
   onDeepLink: (callback: (url: string) => void) => {

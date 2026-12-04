@@ -5,10 +5,12 @@ export type DailyLogForm = {
     stress?: number;
     anxiety?: number;
     focus?: number;
+    scaleVersion?: 5 | 10;
   };
   sleep?: {
     hours?: number;
     quality?: number;
+    morningQualityScale?: 5 | 10;
     sleepTime?: string;
     wakeTime?: string;
   };

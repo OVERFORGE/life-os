@@ -335,5 +335,29 @@ export interface DomainActionPayloadMap {
   "lifeos.daily_logs.query_range": QueryDailyLogsRangePayload;
   "lifeos.telemetry.query_state_history": QueryTelemetryStateHistoryPayload;
   "lifeos.memory.search": QueryMemoryPayload;
+  "lifeos.memory.save_explicit": SaveExplicitMemoryPayload;
+  "lifeos.memory.correct": CorrectMemoryPayload;
+}
+
+export interface SaveExplicitMemoryPayload {
+  content: string;
+  summary?: string;
+  domain?: "productivity" | "health" | "wellness" | "identity" | "general";
+  memoryType?:
+    | "semantic_fact"
+    | "episodic_event"
+    | "behavioral_pattern"
+    | "goal_intelligence"
+    | "incident"
+    | "intervention";
+  slotKey?: string;
+}
+
+export interface CorrectMemoryPayload {
+  memoryId: string;
+  content: string;
+  summary?: string;
+  domain?: "productivity" | "health" | "wellness" | "identity" | "general";
+  reason?: string;
 }
 

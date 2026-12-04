@@ -22,7 +22,7 @@ export async function POST(req: NextRequest, props: RouteParams) {
   await connectDB();
 
   const { id: conversationId } = await props.params;
-  const { message, model, mode = "general", streamFormat, requestId: bodyRequestId } = await req.json();
+  const { message, model, mode = "general", streamFormat, requestId: bodyRequestId, incognito: bodyIncognito } = await req.json();
   const requestId =
     (typeof bodyRequestId === "string" && bodyRequestId.trim()) ||
     req.headers.get("x-request-id") ||
@@ -38,9 +38,11 @@ export async function POST(req: NextRequest, props: RouteParams) {
     conversation = await Conversation.create({
       conversationId,
       userId,
-      title: "Voice Conversation",
+      title: bodyIncognito ? "Private Chat" : "Voice Conversation",
+      incognito: Boolean(bodyIncognito),
     });
   }
+  const isIncognito = Boolean(bodyIncognito ?? (conversation as any)?.incognito);
 
   // Update lastMessageAt timestamp on conversation
   await Conversation.updateOne(
@@ -62,7 +64,7 @@ export async function POST(req: NextRequest, props: RouteParams) {
           userTimezone = (userDoc as any).settings.timezone;
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // Delegate processing to the execution kernel conversation service
@@ -76,6 +78,7 @@ export async function POST(req: NextRequest, props: RouteParams) {
       message,
       model,
       mode,
+      incognito: isIncognito,
       timezone: userTimezone || "UTC",
       referenceTimeMs: Date.now(),
       abortSignal: req.signal,

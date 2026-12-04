@@ -1,10 +1,14 @@
 "use client";
 
-import React, { createContext, useContext, useCallback, ReactNode, useMemo } from "react";
+import React, { createContext, useContext, useCallback, useEffect, ReactNode, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useLifeOSReactiveStream } from "@/features/runtime/hooks/useLifeOSReactiveStream";
 import { queryKeys, CanonicalTagToQueryMap, CanonicalTag } from "@/lib/queryKeys";
+import { attachQueryCachePersistence } from "@/lib/queryClient";
+import { invalidateCacheByTags, setActiveCacheUser } from "@/lib/clientCache";
+import { flushOfflineQueue } from "@/lib/offlineSyncQueue";
+import { subscribeStateChanged } from "@/lib/desktopBridge";
 import {
   DashboardDTO,
   ExecutionGraphDTO,
@@ -60,12 +64,28 @@ const KernelContext = createContext<KernelContextValue | null>(null);
 export function KernelProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const { data: session, status } = useSession();
-  const isAuthenticated = status === "authenticated" && Boolean((session?.user as any)?.id);
+  const userId = (session?.user as any)?.id as string | undefined;
+  const isAuthenticated = status === "authenticated" && Boolean(userId);
+
+  useEffect(() => {
+    if (isAuthenticated && userId) {
+      setActiveCacheUser(userId);
+      attachQueryCachePersistence(queryClient);
+      void flushOfflineQueue();
+
+      const onOnline = () => {
+        void flushOfflineQueue();
+      };
+      window.addEventListener("online", onOnline);
+      return () => window.removeEventListener("online", onOnline);
+    }
+  }, [isAuthenticated, userId, queryClient]);
 
   // Invalidation ingestion from the reactive SSE stream
   const handleInvalidateTags = useCallback(
     (tags: string[]) => {
       if (!isAuthenticated) return;
+      invalidateCacheByTags(tags);
       for (const tag of tags) {
         if (tag === "all") {
           queryClient.invalidateQueries({ queryKey: queryKeys.all });
@@ -83,9 +103,34 @@ export function KernelProvider({ children }: { children: ReactNode }) {
     onInvalidateTags: handleInvalidateTags,
   });
 
+  useEffect(() => {
+    const unsub = subscribeStateChanged((payload) => {
+      if (Array.isArray(payload?.tags) && payload.tags.length > 0) {
+        handleInvalidateTags(payload.tags);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("lifeos:invalidate", {
+              detail: {
+                tags: payload.tags,
+                deliverySeq: payload.deliverySeq || Date.now(),
+              },
+            })
+          );
+        }
+      }
+      if (payload?.event && typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent(payload.event, { detail: payload.data })
+        );
+      }
+    });
+    return unsub;
+  }, [handleInvalidateTags]);
+
   const refreshModule = useCallback(
     async (moduleKey: KernelModuleKey) => {
       if (!isAuthenticated) return;
+      invalidateCacheByTags([moduleKey]);
       if (moduleKey in CanonicalTagToQueryMap) {
         await queryClient.invalidateQueries({
           queryKey: CanonicalTagToQueryMap[moduleKey as CanonicalTag],
@@ -105,6 +150,7 @@ export function KernelProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     if (!isAuthenticated) return;
+    invalidateCacheByTags(["all"]);
     await queryClient.invalidateQueries({ queryKey: queryKeys.all });
   }, [isAuthenticated, queryClient]);
 

@@ -1,8 +1,21 @@
 import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import Groq from "groq-sdk";
+import { isSttReady, transcribeLocal } from "@/server/voice/localVoiceRuntime";
 
 export const dynamic = "force-dynamic";
+
+function cleanTranscript(rawText: string): string {
+  const trimmed = (rawText || "").trim();
+  if (!trimmed) return "";
+  if (
+    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+    (trimmed.startsWith("(") && trimmed.endsWith(")"))
+  ) {
+    return "";
+  }
+  return trimmed;
+}
 
 export async function POST(req: Request) {
   try {
@@ -16,28 +29,46 @@ export async function POST(req: Request) {
       );
     }
 
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-      console.error("[VOICE_TRANSCRIBE] GROQ_API_KEY environment variable is not configured.");
-      return NextResponse.json(
-        { error: "GROQ_API_KEY is not configured on the server." },
-        { status: 500 }
-      );
-    }
-
-    const groq = new Groq({ apiKey });
-
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
+    const engineParam = String(formData.get("engine") || new URL(req.url).searchParams.get("engine") || "auto");
 
     if (!file || file.size === 0) {
       return NextResponse.json({ error: "No audio file provided or audio file is empty" }, { status: 400 });
     }
 
-    console.log(`[VOICE_TRANSCRIBE] Ingesting audio blob: ${file.name}, size: ${file.size} bytes, type: ${file.type}`);
     const t0 = Date.now();
+    const isWavFile = file.type.includes("wav") || file.name.toLowerCase().endsWith(".wav");
 
-    // Ingest audio directly into Groq Whisper Large v3 Turbo with domain vocabulary biasing
+    // 1. Prefer warm local Whisper Large-v3-Turbo Q5_0 when installed and audio is WAV
+    if (engineParam !== "cloud" && isWavFile && isSttReady()) {
+      try {
+        const buffer = Buffer.from(await file.arrayBuffer());
+        const localRaw = await transcribeLocal(buffer);
+        const text = cleanTranscript(localRaw);
+        const durationMs = Date.now() - t0;
+        console.log(`[VOICE_TRANSCRIBE] Local Whisper completed in ${durationMs}ms: "${text}"`);
+        return NextResponse.json(
+          { text, durationMs, engine: "local" },
+          { headers: { "x-lifeos-voice-engine": "local" } }
+        );
+      } catch (localErr: any) {
+        console.warn("[VOICE_TRANSCRIBE] Local STT failed, falling back to cloud:", localErr?.message || localErr);
+      }
+    }
+
+    // 2. Cloud fallback via Groq Whisper Large-v3-Turbo
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "Local STT is not installed and GROQ_API_KEY is not configured." },
+        { status: 500 }
+      );
+    }
+
+    const groq = new Groq({ apiKey });
+    console.log(`[VOICE_TRANSCRIBE] Cloud Whisper ingesting: ${file.name}, size: ${file.size} bytes, type: ${file.type}`);
+
     const transcription = await groq.audio.transcriptions.create({
       file,
       model: process.env.WHISPER_MODEL || "whisper-large-v3-turbo",
@@ -48,21 +79,13 @@ export async function POST(req: Request) {
     });
 
     const durationMs = Date.now() - t0;
-    const rawText = transcription.text?.trim() || "";
+    const text = cleanTranscript(transcription.text || "");
+    console.log(`[VOICE_TRANSCRIBE] Cloud Whisper completed in ${durationMs}ms: "${text}"`);
 
-    // Clean leading/trailing punctuation and whitespace
-    const clean = rawText.replace(/^[\s\.\,\!\?\-]+|[\s\.\,\!\?\-]+$/g, "").trim();
-
-    // Filter out empty strings or non-speech bracket annotations like [music] or (cough)
-    const isBlank = clean.length === 0 || /^\[.*\]$/.test(clean) || /^\(.*\)$/.test(clean);
-    const text = isBlank ? "" : clean;
-
-    console.log(`[VOICE_TRANSCRIBE] Whisper completed in ${durationMs}ms: "${text}"`);
-
-    return NextResponse.json({
-      text,
-      durationMs,
-    });
+    return NextResponse.json(
+      { text, durationMs, engine: "cloud" },
+      { headers: { "x-lifeos-voice-engine": "cloud" } }
+    );
   } catch (error: any) {
     console.warn("[VOICE_TRANSCRIBE_ERROR]:", error?.message || error);
     return NextResponse.json({

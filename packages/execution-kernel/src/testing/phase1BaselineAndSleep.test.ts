@@ -30,7 +30,7 @@ test("Phase 1: Telemetry Quality, Personal Baseline & Sleep Recovery", async (t)
     assert.equal(q.defects.missingDaysCount, 11);
     assert.equal(q.freshnessRetention, 1.0); // 1 day <= grace 1
     assert.equal(q.defects.isSparse, true);
-    assert.ok(q.overallConfidence > 0.35 && q.overallConfidence < 0.55);
+    assert.ok(q.overallConfidence > 0.15 && q.overallConfidence < 0.25);
   });
 
   await t.test("PersonalBaseline blends prior with shrinkage k=21 and uses circular sleep midpoint", () => {

@@ -116,7 +116,7 @@ describe("Semantic Architecture Boundary Verification (Rules 1-8)", () => {
   test("RULE 5: Dynamic Planning Fallback - Production environment rejects benchmark plan playback", async () => {
     const prevEnv = process.env.NODE_ENV;
     try {
-      process.env.NODE_ENV = "production";
+      (process.env as any).NODE_ENV = "production";
       const planner = new DynamicWorkflowPlanner({ allowBenchmarkFallback: false });
 
       assert.equal((planner as any).generateDeterministicFallback, undefined, "Keyword fallback method must be removed");
@@ -130,7 +130,7 @@ describe("Semantic Architecture Boundary Verification (Rules 1-8)", () => {
         "Must fail closed rather than returning hardcoded benchmark plan when LLM is unavailable"
       );
     } finally {
-      process.env.NODE_ENV = prevEnv;
+      (process.env as any).NODE_ENV = prevEnv;
     }
   });
 

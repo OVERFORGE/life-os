@@ -3,8 +3,15 @@
  * 
  * LifeOS Infrastructure Evolution V3.2
  * Clean interface to native Electron desktop capabilities.
- * Eliminates all direct imports of Tauri packages from web application bundles.
+ * Clean IPC bridge for Electron desktop capabilities from web application bundles.
  */
+
+export interface StateChangeBroadcastPayload {
+  tags: string[];
+  deliverySeq?: number;
+  event?: string;
+  data?: unknown;
+}
 
 export interface DesktopBridge {
   openExternal?: (url: string) => Promise<boolean>;
@@ -13,6 +20,11 @@ export interface DesktopBridge {
   setConversationActive?: (active: boolean) => Promise<void>;
   setHudEnabled?: (enabled: boolean) => Promise<boolean>;
   isHudEnabled?: () => Promise<boolean>;
+  setTrayNudgeVisible?: (visible: boolean, height?: number) => Promise<void>;
+  focusMainWindow?: () => Promise<void>;
+  broadcastStateChange?: (payload: StateChangeBroadcastPayload) => Promise<void>;
+  onStateChanged?: (callback: (payload: StateChangeBroadcastPayload) => void) => () => void;
+  onSystemWakeCheck?: (callback: (payload: { reason: string; timestampMs: number }) => void) => () => void;
   updateTrayStatus?: (status: { title: string; tooltip: string }) => Promise<void>;
   onDeepLink?: (callback: (url: string) => void) => () => void;
   onAvenWake?: (callback: (payload: any) => void) => () => void;
@@ -26,10 +38,13 @@ export interface DesktopBridge {
   isMaximized?: () => Promise<boolean>;
 }
 
+export function isElectronDesktop(): boolean {
+  return typeof window !== "undefined" && Boolean(window.lifeosDesktop);
+}
+
 declare global {
   interface Window {
     lifeosDesktop?: DesktopBridge;
-    __TAURI_INTERNALS__?: any;
   }
 }
 
@@ -217,5 +232,53 @@ export async function isWindowMaximized(): Promise<boolean> {
     }
   }
   return false;
+}
+
+export async function setTrayNudgeVisible(visible: boolean, height?: number): Promise<void> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.setTrayNudgeVisible) {
+    try {
+      await window.lifeosDesktop.setTrayNudgeVisible(visible, height);
+    } catch (err) {
+      console.warn("[desktopBridge] setTrayNudgeVisible error:", err);
+    }
+  }
+}
+
+export async function focusMainWindow(): Promise<void> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.focusMainWindow) {
+    try {
+      await window.lifeosDesktop.focusMainWindow();
+    } catch (err) {
+      console.warn("[desktopBridge] focusMainWindow error:", err);
+    }
+  }
+}
+
+export async function broadcastStateChange(payload: StateChangeBroadcastPayload): Promise<void> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.broadcastStateChange) {
+    try {
+      await window.lifeosDesktop.broadcastStateChange(payload);
+    } catch (err) {
+      console.warn("[desktopBridge] broadcastStateChange error:", err);
+    }
+  }
+}
+
+export function subscribeStateChanged(
+  callback: (payload: StateChangeBroadcastPayload) => void
+): () => void {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.onStateChanged) {
+    return window.lifeosDesktop.onStateChanged(callback);
+  }
+  return () => {};
+}
+
+export function subscribeSystemWakeCheck(
+  callback: (payload: { reason: string; timestampMs: number }) => void
+): () => void {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.onSystemWakeCheck) {
+    return window.lifeosDesktop.onSystemWakeCheck(callback);
+  }
+  return () => {};
 }
 

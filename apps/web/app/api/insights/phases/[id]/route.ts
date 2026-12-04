@@ -42,15 +42,16 @@ export async function GET(
       }
       : null;
 
+    const nowMs = Date.now();
     const cap = capacityEstimator.compute({
-      referenceTimestampMs: Date.now(),
+      referenceTimestampMs: nowMs,
       latestEnergySignal:
         typeof currentBlock.avgCapacity === "number"
-          ? { value: currentBlock.avgCapacity, status: "OBSERVED", provenance: "HYBRID", confidence: 0.8 }
+          ? { value: currentBlock.avgCapacity, status: "OBSERVED", provenance: "HYBRID", confidence: 0.8, observedAtMs: nowMs }
           : null,
       latestStrainSignal:
         typeof currentBlock.avgStrain === "number"
-          ? { value: currentBlock.avgStrain, status: "OBSERVED", provenance: "HYBRID", confidence: 0.8 }
+          ? { value: currentBlock.avgStrain, status: "OBSERVED", provenance: "HYBRID", confidence: 0.8, observedAtMs: nowMs }
           : null,
     });
     const dem = demandAggregator.compute([], cap, new Date().toISOString().slice(0, 10));

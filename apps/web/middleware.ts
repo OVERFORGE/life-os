@@ -16,6 +16,7 @@ const PROTECTED_PREFIXES = [
   "/reports",
   "/notifications",
   "/checkin",
+  "/memory",
   "/admin",
 ];
 
@@ -34,7 +35,7 @@ export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   const userAgent = req.headers.get("user-agent") || "";
-  const isDesktop = /lifeos-desktop|tauri/i.test(userAgent);
+  const isDesktop = /lifeos-desktop/i.test(userAgent);
 
   // Desktop apps never see the marketing/landing page at `/`
   if (isDesktop && pathname === "/") {

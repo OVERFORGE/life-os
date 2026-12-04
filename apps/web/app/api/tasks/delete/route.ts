@@ -9,10 +9,12 @@ export async function POST(req: Request) {
 
   await connectDB();
   const userId = (session.user as any).id;
-  const { taskId } = await req.json();
+  const { taskId, deleteSeries = false } = await req.json();
 
   if (!taskId) return NextResponse.json({ error: "taskId required" }, { status: 400 });
 
-  const result = await deleteTask(userId, taskId);
+  const result = await deleteTask(userId, taskId, undefined, undefined, {
+    deleteSeries: Boolean(deleteSeries),
+  });
   return NextResponse.json(result);
 }

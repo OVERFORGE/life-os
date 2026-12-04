@@ -22,7 +22,7 @@ const DailyLogSchema = new Schema(
       anxiety: Number,
       focus: Number,
       notes: String,
-      scaleVersion: { type: Number, enum: [5, 10], default: 5 },
+      scaleVersion: { type: Number, enum: [5, 10], default: undefined },
       energyCheckins: [
         {
           timestampUtc: { type: Number, required: true },
@@ -39,7 +39,7 @@ const DailyLogSchema = new Schema(
     sleep: {
       hours: Number,
       quality: Number,
-      morningQualityScale: { type: Number, enum: [5, 10], default: 5 },
+      morningQualityScale: { type: Number, enum: [5, 10], default: undefined },
       regularityDeltaMin: Number,
       sleepTime: String,
       wakeTime: String,

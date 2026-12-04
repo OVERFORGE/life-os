@@ -29,24 +29,34 @@ export default function ErasPage() {
         </div>
 
         <div className="space-y-4">
-          {eras.map((era) => (
+          {eras.map((era) => {
+            const eraKey = era.id || era.eraId || era._id;
+            const eraFrom = era.from || era.fromDate;
+            const eraTo = era.to ?? era.toDate;
+            const eraTheme = era.narrative?.theme || era.theme;
+            const eraTitle = era.narrative?.title || era.title || "Untitled Era";
+            const eraSubtitle = era.narrative?.subtitle || era.subtitle;
+            const eraStory = era.narrative?.story || era.story;
+            const phasesCount = Array.isArray(era.phases) ? era.phases.length : 0;
+            const sv = era.summaryVector || {};
+            return (
   <div
-    key={era.id}
+    key={eraKey}
     className="relative bg-[#161618] border border-[#2A2B2F] rounded-2xl p-6 overflow-hidden cursor-pointer hover:bg-[#1b1f2a] transition"
-    onClick={() => router.push(`/dashboard/eras/${era.id}`)}
+    onClick={() => router.push(`/dashboard/eras/${eraKey}`)}
   >
     {/* Left accent */}
     <div
       className={`absolute left-0 top-0 h-full w-1 ${
-        era.narrative?.theme === "Growth"
+        eraTheme === "Growth"
         ? "bg-emerald-400/60"
-        : era.narrative?.theme === "Overextension"
+        : eraTheme === "Overextension"
         ? "bg-red-400/60"
-        : era.narrative?.theme === "Contraction"
+        : eraTheme === "Contraction"
         ? "bg-amber-400/60"
-        : era.narrative?.theme === "Entropy"
+        : eraTheme === "Entropy"
         ? "bg-purple-400/60"
-        : era.narrative?.theme === "Restoration"
+        : eraTheme === "Restoration"
         ? "bg-blue-400/60"
         : "bg-gray-400/40"
 
@@ -56,22 +66,22 @@ export default function ErasPage() {
     <div className="flex justify-between items-start">
       <div>
         <div className="text-sm text-gray-400">
-          {era.from} → {era.to || "Now"}
+          {eraFrom} → {eraTo || "Now"}
         </div>
-        {era.narrative?.theme && (
+        {eraTheme && (
         <div className="inline-block mt-2 text-xs px-2 py-1 rounded-full bg-white/5 border border-white/10 text-gray-300">
-            {era.narrative.theme}
+            {eraTheme}
         </div>
         )}
 
 
         <div className="text-lg font-semibold text-gray-100 mt-1">
-            {era.narrative?.title || "Untitled Era"}
+            {eraTitle}
             </div>
 
-            {era.narrative?.subtitle && (
+            {eraSubtitle && (
             <div className="text-sm text-gray-400">
-                {era.narrative.subtitle}
+                {eraSubtitle}
             </div>
             )}
         </div>
@@ -89,25 +99,25 @@ export default function ErasPage() {
       <div>
         <div className="text-[#9ca3af]">Stability</div>
         <div className="text-gray-200">
-          {Math.round(era.stability * 100)}%
+          {Math.round((era.stability ?? 0) * 100)}%
         </div>
       </div>
 
       <div>
         <div className="text-[#9ca3af]">Volatility</div>
         <div className="text-gray-200">
-          {Math.round(era.volatility * 100)}%
+          {Math.round((era.volatility ?? 0) * 100)}%
         </div>
       </div>
 
       <div>
         <div className="text-[#9ca3af]">Phases</div>
-        <div className="text-gray-200">{era.phases.length}</div>
+        <div className="text-gray-200">{phasesCount}</div>
       </div>
     </div>
-    {era.narrative?.story && (
+    {eraStory && (
         <div className="mt-4 text-sm text-gray-400 leading-relaxed max-w-3xl">
-            {era.narrative.story}
+            {eraStory}
         </div>
     )}
 
@@ -115,19 +125,20 @@ export default function ErasPage() {
     <div className="mt-4 text-xs text-[#9ca3af]">
       Mood:{" "}
       <span className="text-gray-300">
-        {era.summaryVector.avgMood.toFixed(1)}
+        {(sv.avgMood ?? 0).toFixed(2)}
       </span>{" "}
-      · Energy:{" "}
+      · Capacity:{" "}
       <span className="text-gray-300">
-        {era.summaryVector.avgEnergy.toFixed(1)}
+        {((sv.avgCapacity ?? sv.avgEnergy ?? 0)).toFixed(2)}
       </span>{" "}
-      · Stress:{" "}
+      · Strain:{" "}
       <span className="text-gray-300">
-        {era.summaryVector.avgStress.toFixed(1)}
+        {((sv.avgStrain ?? sv.avgStress ?? 0)).toFixed(2)}
       </span>
     </div>
   </div>
-))}
+            );
+          })}
 
         </div>
       </div>

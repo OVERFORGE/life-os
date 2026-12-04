@@ -260,7 +260,14 @@ export class CognitiveStateEngine {
       primaryFactors: factors,
     });
 
-    const hasAnyEvidence = recentObs.length > 0 || Boolean(capacity) || Boolean(sleepRecovery) || Boolean(recentMicroCheckin);
+    const hasCapacityEvidence = capacity !== null && capacity !== undefined && capacity.rawCapacity !== null;
+    const hasSleepEvidence =
+      sleepRecovery !== null &&
+      sleepRecovery !== undefined &&
+      sleepRecovery.recoveryScore?.value !== null &&
+      sleepRecovery.recoveryScore?.value !== undefined;
+    const hasAnyEvidence =
+      recentObs.length > 0 || hasCapacityEvidence || hasSleepEvidence || Boolean(recentMicroCheckin);
     const requiresMicroCheckin = baseConfidence < CognitiveStateEngine.CONFIDENCE_THRESHOLD_CHECKIN;
 
     let checkinPrompt: string | undefined;

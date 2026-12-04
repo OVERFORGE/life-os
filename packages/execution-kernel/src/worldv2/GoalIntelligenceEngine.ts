@@ -36,6 +36,7 @@ export interface GoalIntelligenceInput {
   historicalFrictionScores?: Map<string, number>; // goalId -> friction
   historicalMemories?: PersonalMemoryRecord[];
   contextMode?: ContextModeRecord | null;
+  referenceTimestampMs?: number;
 }
 
 export class GoalIntelligenceEngine {
@@ -125,7 +126,7 @@ export class GoalIntelligenceEngine {
     }
 
     const results: GoalIntelligenceResult[] = [];
-    const now = Date.now();
+    const now = input.referenceTimestampMs ?? Date.now();
 
     for (const [goalId, data] of goalMap.entries()) {
       const factors: string[] = [];
@@ -187,11 +188,12 @@ export class GoalIntelligenceEngine {
         );
       }
 
-      // Check historical memories for recurring friction / post-mortems (Invariant 14)
+      // Check historical friction/post-mortem memories (Invariant 14) — never penalize positive semantic facts
       const matchingMemories = historicalMemories.filter(
         (m) =>
-          m.relatedEntityIds?.includes(goalId) ||
-          m.content.toLowerCase().includes(data.title.toLowerCase())
+          (m.memoryType === "goal_intelligence" || m.memoryType === "incident") &&
+          (m.relatedEntityIds?.includes(goalId) ||
+            m.content.toLowerCase().includes(data.title.toLowerCase()))
       );
       if (matchingMemories.length > 0) {
         friction = Math.min(1.0, friction + 0.20);

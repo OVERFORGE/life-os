@@ -16,6 +16,8 @@ export async function fetchAuthoritativeSurfaceProjection(
 
   const now = Date.now();
   const { User } = await import("@/server/db/models/User");
+  const mongoose = (await import("mongoose")).default;
+  const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
   const userDoc = await User.findById(userId).select("settings").lean();
   const userTimezone =
     timezoneHint || (userDoc as any)?.settings?.timezone || "UTC";
@@ -32,19 +34,19 @@ export async function fetchAuthoritativeSurfaceProjection(
 
   const [occurrencesDocs, chroniclesDocs, pendingTasks] = await Promise.all([
     TemporalOccModel.find({
-      userId,
+      userId: String(userId),
       dateOnly: todayDateOnly,
     }).lean(),
     ChronicleModel.find({
-      userId,
+      userId: String(userId),
       startedAtMs: { $gte: now - 24 * 60 * 60 * 1000 },
     })
       .sort({ startedAtMs: -1 })
       .limit(20)
       .lean(),
     TaskModel.find({
-      userId,
-      status: "pending",
+      userId: { $in: [userId, userObjId] },
+      status: { $in: ["pending", "in_progress"] },
       $or: [
         { dueDate: todayDateOnly },
         { dueDate: "today" },
@@ -74,8 +76,15 @@ export async function fetchAuthoritativeSurfaceProjection(
     })
   );
 
+  const linkedTaskIds = new Set(
+    occurrences
+      .filter((o) => o.linkedEntity?.entityType === "task" && o.linkedEntity?.entityId)
+      .map((o) => String(o.linkedEntity?.entityId))
+  );
+
   // Synthesize TemporalOccurrences for today's pending tasks that have a dueTime OR reminders
   for (const task of pendingTasks as any[]) {
+    if (linkedTaskIds.has(String(task._id))) continue;
     let dueTime = task.dueTime;
     let dueDate = task.dueDate || todayDateOnly;
     if (dueDate === "today") dueDate = todayDateOnly;
@@ -84,7 +93,7 @@ export async function fetchAuthoritativeSurfaceProjection(
     if (dueTime) {
       try {
         startUtc = parseLocalToUTC(dueDate, dueTime, userTimezone);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (!startUtc && task.reminders && task.reminders.length > 0) {
@@ -139,7 +148,7 @@ export async function fetchAuthoritativeSurfaceProjection(
           createdAt: task.createdAt ? new Date(task.createdAt).getTime() : now,
           updatedAt: task.updatedAt ? new Date(task.updatedAt).getTime() : now,
         });
-      } catch (_) {}
+      } catch (_) { }
     }
   }
 
@@ -158,6 +167,8 @@ export async function fetchAuthoritativeSurfaceProjection(
       completedWorkUnits: doc.completedWorkUnits,
       notes: doc.notes,
       source: doc.source || "web_manual",
+      isPaused: Boolean(doc.isPaused),
+      pausedAtMs: typeof doc.pausedAtMs === "number" ? doc.pausedAtMs : undefined,
       createdAt: doc.createdAt ? new Date(doc.createdAt).getTime() : now,
     })
   );

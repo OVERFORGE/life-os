@@ -33,6 +33,9 @@ import { DynamicWorkflowPlanner } from "../planning/DynamicWorkflowPlanner";
 import { StepDataResolver } from "../workspace/StepDataResolver";
 import { ExecutionPersistenceService } from "../workspace/ExecutionPersistenceService";
 import { buildLangGraphThreadConfig } from "./adapters/KernelCapabilityToolBridge";
+import { MemoryRepository } from "../../memory/MemoryRepository";
+import { MemoryFormationPipeline } from "../../memory/MemoryFormationPipeline";
+import { DEFAULT_MEMORY_POLICY } from "../../memory/PersonalMemoryContracts";
 import {
   ActiveTraceContext,
   createTraceContext,
@@ -112,6 +115,57 @@ interface TurnRuntimeContext {
  * keeping KernelCapabilityService, durable Mongo STM/workspaces, HMAC HITL approval, and Outbox
  * strictly authoritative for side effects and state truth.
  */
+const KNOWN_INTERNAL_ACTION_TYPES = new Set([
+  "create_task",
+  "complete_task",
+  "update_task",
+  "delete_task",
+  "reschedule_task",
+  "adjust_task_priority",
+  "propose_goal",
+  "update_goal",
+  "delete_goal",
+  "create_temporal_series",
+  "schedule_occurrence",
+  "log_execution_interval",
+  "cancel_occurrence",
+  "log_meal",
+  "log_workout",
+  "modify_workout",
+  "update_weight",
+  "record_mental_estimate",
+  "apply_recovery_constraint",
+  "set_context_mode",
+  "clear_context_mode",
+  "external_capability_action",
+  "lifeos.memory.search",
+  "lifeos.memory.save_explicit",
+  "lifeos.memory.correct",
+]);
+
+function isKnownOperationAction(op: any): boolean {
+  if (!op) return false;
+  const actionType = String(op.actionType || "").trim();
+  const capURN = String(op.capabilityURN || op.payload?.capabilityURN || "").trim();
+  if (KNOWN_INTERNAL_ACTION_TYPES.has(actionType)) return true;
+  const lookupKey = capURN || actionType;
+  if (!lookupKey) return false;
+  return Boolean(CapabilityRegistry.getInstance().getCapability(lookupKey));
+}
+
+function sanitizeUserFacingToolError(rawError: string | undefined, fallback: string): string {
+  const msg = String(rawError || "").trim();
+  if (!msg) return fallback;
+  if (
+    /Invalid value for\b|is not in allowed enum|UNKNOWN_CAPABILITY_URN|INVALID_PARAMETER|additionalProperties|external_capability_action|Validation failed|\bschema\b|Parameter\s+"[^"]+"|exceeds maximum|below minimum|exceeds maxLength|less than minLength|Invalid type for|Missing required parameter|Unknown parameter|Invalid referenceTime/i.test(
+      msg
+    )
+  ) {
+    return fallback;
+  }
+  return msg;
+}
+
 export class LifeOSOrchestrationGraph {
   private static instance: LifeOSOrchestrationGraph;
   private compiledGraph: ReturnType<LifeOSOrchestrationGraph["buildGraph"]>["compile"] extends (
@@ -519,6 +573,7 @@ export class LifeOSOrchestrationGraph {
         primaryClassification: semanticTurn.primaryClassification,
         operationsCount: semanticTurn.operations.length,
         hasOperations: semanticTurn.operations.length > 0,
+        memorySignals: semanticTurn.memorySignals,
       },
     };
   }
@@ -728,6 +783,7 @@ export class LifeOSOrchestrationGraph {
           activeIncidents: state.stm?.activeIncidents || [],
           serializedLifeContext: state.lifeContext?.systemPromptContextSummary,
           lifeContextProjection: state.lifeContext,
+          conversationSummary: state.loadedState?.conversation?.summary || undefined,
           runnableConfig: config,
         });
 
@@ -801,12 +857,18 @@ export class LifeOSOrchestrationGraph {
             (routingEval.category === "CLARIFICATION_REQUIRED" && routingEval.clarificationQuestion)
           ) {
             routeTarget = "clarification";
-          } else if (semanticTurn.operations.length > 0) {
-            routeTarget = "semantic_operations";
-          } else if (routingDecision.strategy === "CONVERSATIONAL_LLM") {
-            routeTarget = "conversational_llm";
           } else {
-            routeTarget = "react_specialists";
+            const validOps = (semanticTurn.operations || []).filter(isKnownOperationAction);
+            if (validOps.length !== (semanticTurn.operations || []).length) {
+              semanticTurn.operations = validOps;
+            }
+            if (validOps.length > 0) {
+              routeTarget = "semantic_operations";
+            } else if (routingDecision.strategy === "CONVERSATIONAL_LLM") {
+              routeTarget = "conversational_llm";
+            } else {
+              routeTarget = "react_specialists";
+            }
           }
         }
 
@@ -1340,6 +1402,7 @@ export class LifeOSOrchestrationGraph {
               primaryClassification: semanticTurn.primaryClassification,
               operationsCount: semanticTurn.operations.length,
               hasOperations: semanticTurn.operations.length > 0,
+              memorySignals: semanticTurn.memorySignals,
             },
           },
         };
@@ -1869,9 +1932,12 @@ export class LifeOSOrchestrationGraph {
 
           const registry = CapabilityRegistry.getInstance();
           const desc = registry.getCapability(capURN || op.actionType);
+          const isExplicitNoApprovalReversible =
+            desc?.requiresApproval === false && desc?.isReversible === true;
           const requiresApproval = desc
             ? desc.requiresApproval === true ||
-            (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK")
+              (!isExplicitNoApprovalReversible &&
+                (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK"))
             : true;
           const isReadOperation = desc
             ? (desc.operationKind === "READ" ||
@@ -1951,6 +2017,21 @@ export class LifeOSOrchestrationGraph {
             confirmDetails = { Activity: wType };
           } else if (targetPath || op.payload?.title) {
             confirmDetails = { Target: targetPath || op.payload?.title };
+          } else {
+            const readableSummary =
+              op.payload?.fact ||
+              op.payload?.content ||
+              op.payload?.summary ||
+              op.payload?.query ||
+              op.actionType;
+            const readableAction = String(pres.displayName || op.actionType || "Action")
+              .replace(/[._]/g, " ")
+              .trim();
+            confirmTitle = `Confirm ${readableAction}`;
+            confirmMessage = `Proceed with ${readableAction}?`;
+            if (readableSummary) {
+              confirmDetails = { Details: String(readableSummary).slice(0, 140) };
+            }
           }
 
           const newPendingOp: IPendingOperationContext = {
@@ -2046,6 +2127,9 @@ export class LifeOSOrchestrationGraph {
           };
         });
 
+        const proposalById = new Map(proposals.map((p) => [p.id, p]));
+        const opByProposalId = new Map(proposals.map((p, idx) => [p.id, semanticTurn.operations[idx]]));
+
         const kernel = rt.kernel || KernelCapabilityService.getInstance();
         const validation = await kernel.validateActionProposals(req.userId, proposals);
         const conflictRejection = validation.rejectedProposals.find(
@@ -2126,33 +2210,49 @@ export class LifeOSOrchestrationGraph {
           }
         }
 
-        const rejectedResults: any[] = (validation.rejectedProposals || []).map((r: any) => ({
-          actionId: r.proposalId || r.proposal?.id || generateId("act"),
-          operationId: r.proposal?.operationId,
-          idempotencyKey: r.proposal?.idempotencyKey || generateId("idem"),
-          actionType: r.proposal?.actionType || "external_capability_action",
-          status: "FAILED" as const,
-          success: false,
-          error: r.reason || "Validation failed",
-          targetEntityId: r.proposal?.targetEntityId,
-          timestamp: Date.now(),
-          data: r.proposal?.payload,
-        }));
+        const rejectedResults: any[] = (validation.rejectedProposals || []).map((r: any) => {
+          const matchedProposal = r.proposal || proposalById.get(r.proposalId);
+          const matchedOp = opByProposalId.get(r.proposalId);
+          return {
+            actionId: r.proposalId || matchedProposal?.id || generateId("act"),
+            proposalId: r.proposalId || matchedProposal?.id,
+            operationId: matchedProposal?.operationId || matchedOp?.operationId,
+            idempotencyKey: matchedProposal?.idempotencyKey || generateId("idem"),
+            actionType: matchedProposal?.actionType || matchedOp?.actionType || "external_capability_action",
+            status: "FAILED" as const,
+            success: false,
+            error: r.reason || "Validation failed",
+            targetEntityId: matchedProposal?.targetEntityId,
+            timestamp: Date.now(),
+            data: matchedProposal?.payload || matchedOp?.payload,
+          };
+        });
 
         for (const rej of rejectedResults) {
+          const matchedOp = opByProposalId.get(rej.proposalId);
           const payload = rej.data || {};
-          const capURN = payload.capabilityURN || rej.actionType;
-          const reqProvId = payload.providerId;
+          const capURN =
+            matchedOp?.capabilityURN ||
+            (matchedOp?.actionType === "external_capability_action"
+              ? matchedOp?.payload?.capabilityURN
+              : undefined) ||
+            payload.capabilityURN ||
+            rej.actionType;
+          const reqProvId = matchedOp?.providerHint || matchedOp?.payload?.providerId || payload.providerId;
           const pres = CapabilityPresentationRegistry.getInstance().get(capURN as any, reqProvId);
+          const safeErr = sanitizeUserFacingToolError(
+            rej.error,
+            pres.failedPhrase || "Could not check that right now."
+          );
           req.onEvent?.({
             type: "tool_activity",
             providerId: reqProvId || pres.providerDisplayName.toLowerCase().replace(/\s+/g, "_"),
             providerDisplayName: pres.providerDisplayName,
             capabilityURN: capURN,
             iconName: pres.iconName,
-            humanMessage: rej.error || pres.failedPhrase || "Could not complete step",
+            humanMessage: safeErr,
             state: "failed",
-            error: rej.error,
+            error: safeErr,
           });
         }
 
@@ -2188,7 +2288,7 @@ export class LifeOSOrchestrationGraph {
             const resData = res.data || res.result || {};
             const humanMessage = res.success
               ? pres.completedPhrase
-              : res.error?.message || pres.failedPhrase;
+              : sanitizeUserFacingToolError(res.error?.message, pres.failedPhrase);
             req.onEvent?.({
               type: "tool_activity",
               providerId: reqProvId || pres.providerDisplayName.toLowerCase().replace(/\s+/g, "_"),
@@ -2197,7 +2297,7 @@ export class LifeOSOrchestrationGraph {
               iconName: pres.iconName,
               humanMessage,
               state: res.success ? "completed" : "failed",
-              error: res.success ? undefined : res.error?.message || "Step failed",
+              error: res.success ? undefined : sanitizeUserFacingToolError(res.error?.message, pres.failedPhrase),
               details: {
                 nowPlaying: resData.nowPlaying,
                 deviceName: resData.deviceName,
@@ -2464,6 +2564,7 @@ export class LifeOSOrchestrationGraph {
               primaryClassification: semanticTurn.primaryClassification,
               operationsCount: semanticTurn.operations.length,
               hasOperations: semanticTurn.operations.length > 0,
+              memorySignals: semanticTurn.memorySignals,
             },
           },
         };
@@ -2529,6 +2630,47 @@ export class LifeOSOrchestrationGraph {
         }
         if (state.tailoredContext?.serializedContext) {
           contextProjection += `\n\nLIFEOS WORLD CONTEXT:\n${state.tailoredContext.serializedContext}\n`;
+        }
+        if (state.loadedState?.conversation?.summary) {
+          contextProjection += `\n\nEARLIER CONVERSATION SUMMARY:\n${String(
+            state.loadedState.conversation.summary
+          ).slice(0, 1200)}\n`;
+        }
+        const isIncognitoTurn =
+          Boolean(state.loadedState?.conversation?.incognito) || Boolean((req as any).incognito);
+        if (!isIncognitoTurn && req.userId && req.message) {
+          try {
+            const memResults = await MemoryRepository.getInstance().search({
+              userId: req.userId,
+              queryText: req.message,
+              excludePrivateCloudEgress: true,
+              limit: DEFAULT_MEMORY_POLICY.maxRetrievedMemoriesPerSpecialist,
+            });
+            const relevant = memResults.filter(
+              (r) => r.similarityScore > 0 || r.finalScore >= 0.35
+            );
+            if (relevant.length > 0) {
+              const memLines = relevant.map((r) => {
+                const observed = new Date(
+                  r.memory.occurredStart ?? r.memory.firstObservedAt
+                )
+                  .toISOString()
+                  .slice(0, 10);
+                return `- [${r.memory.summary}] (${observed}): ${r.memory.content}`;
+              });
+              contextProjection += `\n\nRELEVANT PERSONAL MEMORIES (Historical User Context — Not Live State):\n${memLines.join(
+                "\n"
+              )}\n`;
+              MemoryFormationPipeline.getInstance().pinRetrievalSnapshot(
+                state.executionId,
+                req.userId,
+                req.message,
+                relevant
+              );
+            }
+          } catch {
+            // Non-blocking memory retrieval fallback
+          }
         }
         if (req.surfaceContext?.activeExecutionTitle) {
           contextProjection += `\n[SITUATIONAL AMBIENT CONTEXT]: The user is currently focusing on '${req.surfaceContext.activeExecutionTitle}'. Keep responses concise.\n`;
@@ -2678,6 +2820,7 @@ export class LifeOSOrchestrationGraph {
               primaryClassification: semanticTurn.primaryClassification,
               operationsCount: semanticTurn.operations.length,
               hasOperations: semanticTurn.operations.length > 0,
+              memorySignals: semanticTurn.memorySignals,
             },
           },
         };

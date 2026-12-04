@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import mongoose from "mongoose";
 import {
   PersonalMemoryRecord,
@@ -125,7 +126,9 @@ export class MemoryRepository {
           const vec = await this.embeddingProvider.generateEmbedding(record.content);
           if (this.embeddingProvider.dimension === 384) {
             record.embedding384 = vec;
-            record.embedding = vec;
+            if (!record.embedding || record.embedding.length !== 1536) {
+              record.embedding = [];
+            }
           } else {
             record.embedding = vec;
           }
@@ -141,9 +144,7 @@ export class MemoryRepository {
       }
     } else if (record.embedding && record.embedding.length === 384 && !record.embedding384) {
       record.embedding384 = record.embedding;
-      record.embeddingStatus = record.embeddingStatus || "READY";
-    } else if (record.embedding384 && (!record.embedding || record.embedding.length === 0)) {
-      record.embedding = record.embedding384;
+      record.embedding = [];
       record.embeddingStatus = record.embeddingStatus || "READY";
     } else if (!record.embeddingStatus) {
       record.embeddingStatus = "READY";
@@ -178,6 +179,23 @@ export class MemoryRepository {
         embeddingModel: record.embeddingModel,
         embeddingVersion: record.embeddingVersion,
         lifecycleStatus: record.lifecycleStatus,
+        epistemicKind: record.epistemicKind ?? "fact",
+        privacyTier: record.privacyTier ?? "normal",
+        ...(record.occurredStart ? { occurredStart: new Date(record.occurredStart) } : {}),
+        ...(record.occurredEnd !== undefined
+          ? { occurredEnd: record.occurredEnd ? new Date(record.occurredEnd) : null }
+          : {}),
+        timePrecision: record.timePrecision ?? "exact",
+        learnedAt: record.learnedAt ? new Date(record.learnedAt) : new Date(record.firstObservedAt),
+        txFrom: record.txFrom ? new Date(record.txFrom) : new Date(record.firstObservedAt),
+        txTo: record.txTo ? new Date(record.txTo) : null,
+        ...(record.sourceRecordId ? { sourceRecordId: record.sourceRecordId } : {}),
+        ...(record.sourceQuote ? { sourceQuote: record.sourceQuote } : {}),
+        sourceStatus: record.sourceStatus ?? "intact",
+        topicTags: record.topicTags ?? [],
+        entityIds: record.entityIds ?? [],
+        version: record.version ?? 1,
+        schemaVersion: record.schemaVersion ?? 2,
         ...(record.sourceJobId ? { sourceJobId: record.sourceJobId } : {}),
         ...(record.contentHash ? { contentHash: record.contentHash } : {}),
         ...(record.slotKey ? { slotKey: record.slotKey } : {}),
@@ -185,7 +203,7 @@ export class MemoryRepository {
         ...(record.disputedWithMemoryIds?.length ? { disputedWithMemoryIds: record.disputedWithMemoryIds } : {}),
       };
 
-      // Idempotent job+content check before upsert
+      // Idempotent job+content check before upsert (only short-circuit for a DIFFERENT record)
       if (record.sourceJobId && record.contentHash) {
         const existingJobDoc = await PersonalMemory.findOne({
           userId: this.castTenantUserId(record.userId),
@@ -193,9 +211,15 @@ export class MemoryRepository {
           contentHash: record.contentHash,
         }).lean();
         if (existingJobDoc) {
-          const mappedExisting = this.mapDocToRecord(existingJobDoc);
-          this.inMemoryStore.set(mappedExisting.id, { ...mappedExisting });
-          return { ...mappedExisting };
+          const isSameRecord =
+            (canonicalMemoryId && existingJobDoc.memoryId === canonicalMemoryId) ||
+            String(existingJobDoc._id) === record.id ||
+            existingJobDoc.memoryId === record.id;
+          if (!isSameRecord) {
+            const mappedExisting = this.mapDocToRecord(existingJobDoc);
+            this.inMemoryStore.set(mappedExisting.id, { ...mappedExisting });
+            return { ...mappedExisting };
+          }
         }
       }
 
@@ -221,7 +245,9 @@ export class MemoryRepository {
         if (
           existing.userId === record.userId &&
           existing.sourceJobId === record.sourceJobId &&
-          existing.contentHash === record.contentHash
+          existing.contentHash === record.contentHash &&
+          existing.id !== record.id &&
+          (!canonicalMemoryId || existing.memoryId !== canonicalMemoryId)
         ) {
           return { ...existing };
         }
@@ -239,18 +265,19 @@ export class MemoryRepository {
       throw new Error("[SECURITY_VIOLATION]: userId required to access memory");
     }
 
-    const inMem = this.inMemoryStore.get(id);
-    if (inMem) {
-      if (inMem.userId !== userId) return null; // Tenant barrier
-      return { ...inMem };
-    }
-
     if (this.isDbConnected()) {
       const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
       const doc = await PersonalMemory.findOne(this.buildTenantRecordFilter(id, userId)).lean();
       if (doc) {
         return this.mapDocToRecord(doc);
       }
+      return null;
+    }
+
+    const inMem = this.inMemoryStore.get(id);
+    if (inMem) {
+      if (inMem.userId !== userId) return null; // Tenant barrier
+      return { ...inMem };
     }
 
     return null;
@@ -277,6 +304,21 @@ export class MemoryRepository {
       validFrom?: number;
       validTo?: number | null;
       lifecycleStatus?: PersonalMemoryRecord["lifecycleStatus"];
+      epistemicKind?: PersonalMemoryRecord["epistemicKind"];
+      privacyTier?: PersonalMemoryRecord["privacyTier"];
+      occurredStart?: number;
+      occurredEnd?: number | null;
+      timePrecision?: PersonalMemoryRecord["timePrecision"];
+      learnedAt?: number;
+      txFrom?: number;
+      txTo?: number | null;
+      sourceRecordId?: string;
+      sourceQuote?: string;
+      sourceStatus?: PersonalMemoryRecord["sourceStatus"];
+      topicTags?: string[];
+      entityIds?: string[];
+      version?: number;
+      schemaVersion?: number;
       sourceJobId?: string;
       contentHash?: string;
       slotKey?: string;
@@ -307,6 +349,21 @@ export class MemoryRepository {
       embeddingModel: params.embeddingModel ?? this.embeddingProvider.modelName,
       embeddingVersion: params.embeddingVersion ?? this.embeddingProvider.modelVersion,
       lifecycleStatus: params.lifecycleStatus ?? "verified",
+      epistemicKind: params.epistemicKind ?? "fact",
+      privacyTier: params.privacyTier ?? "normal",
+      occurredStart: params.occurredStart,
+      occurredEnd: params.occurredEnd ?? null,
+      timePrecision: params.timePrecision ?? "exact",
+      learnedAt: params.learnedAt ?? now,
+      txFrom: params.txFrom ?? now,
+      txTo: params.txTo ?? null,
+      sourceRecordId: params.sourceRecordId,
+      sourceQuote: params.sourceQuote,
+      sourceStatus: params.sourceStatus ?? "intact",
+      topicTags: params.topicTags ?? [],
+      entityIds: params.entityIds ?? [],
+      version: params.version ?? 1,
+      schemaVersion: params.schemaVersion ?? 2,
       sourceJobId: params.sourceJobId,
       contentHash: params.contentHash,
       slotKey: params.slotKey,
@@ -346,6 +403,7 @@ export class MemoryRepository {
             isArchived: true,
             lifecycleStatus: "superseded",
             validTo: new Date(validToMs),
+            txTo: new Date(validToMs),
             supersededByMemoryId,
             updatedAt: new Date(validToMs),
           },
@@ -355,6 +413,7 @@ export class MemoryRepository {
         inMem.isArchived = true;
         inMem.lifecycleStatus = "superseded";
         inMem.validTo = validToMs;
+        inMem.txTo = validToMs;
         inMem.supersededByMemoryId = supersededByMemoryId;
         inMem.updatedAt = validToMs;
       }
@@ -365,6 +424,7 @@ export class MemoryRepository {
       inMem.isArchived = true;
       inMem.lifecycleStatus = "superseded";
       inMem.validTo = validToMs;
+      inMem.txTo = validToMs;
       inMem.supersededByMemoryId = supersededByMemoryId;
       inMem.updatedAt = validToMs;
       return true;
@@ -634,6 +694,10 @@ export class MemoryRepository {
     };
 
     if (updates.content && updates.content !== existing.content) {
+      merged.contentHash = crypto
+        .createHash("sha256")
+        .update(updates.content.trim().toLowerCase())
+        .digest("hex");
       if (process.env.LIFEOS_DISABLE_EMBEDDINGS === "true") {
         merged.embedding = [];
         merged.embedding384 = undefined;
@@ -643,7 +707,9 @@ export class MemoryRepository {
           const vec = await this.embeddingProvider.generateEmbedding(updates.content);
           if (this.embeddingProvider.dimension === 384) {
             merged.embedding384 = vec;
-            merged.embedding = vec;
+            if (!merged.embedding || merged.embedding.length !== 1536) {
+              merged.embedding = [];
+            }
           } else {
             merged.embedding = vec;
           }
@@ -716,34 +782,106 @@ export class MemoryRepository {
       }
     }
 
-    // Retrieve candidate memories for user
-    const candidates = await this.fetchUserCandidates(query);
+    // Optional Atlas $vectorSearch pre-pass (falls back cleanly on local Mongo / MongoMemoryReplSet)
+    const atlasScoreMap = new Map<string, number>();
+    let candidateMap = new Map<string, PersonalMemoryRecord>();
+    if (
+      this.isDbConnected() &&
+      queryVector &&
+      queryVector.length > 0 &&
+      process.env.LIFEOS_ENABLE_ATLAS_VECTOR_SEARCH !== "false"
+    ) {
+      try {
+        const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+        const is384 = queryVector.length === 384;
+        const vectorDocs = await PersonalMemory.aggregate([
+          {
+            $vectorSearch: {
+              index: is384 ? "memory_embedding384_index" : "memory_embedding_index",
+              path: is384 ? "embedding384" : "embedding",
+              queryVector,
+              numCandidates: Math.max(40, limit * 8),
+              limit: Math.max(20, limit * 4),
+              filter: {
+                userId: this.castTenantUserId(query.userId),
+                ...(query.includeArchived ? {} : { isArchived: false }),
+              },
+            },
+          },
+          { $addFields: { vectorSearchScore: { $meta: "vectorSearchScore" } } },
+        ]);
+        for (const doc of vectorDocs) {
+          const rec = this.mapDocToRecord(doc);
+          if (!query.includeSuperseded && (rec.lifecycleStatus as string) === "superseded") continue;
+          if (!query.includeStale && rec.lifecycleStatus === "stale") continue;
+          if (!query.includeQuarantined && rec.lifecycleStatus === "quarantined") continue;
+          if (query.excludePrivateCloudEgress && rec.privacyTier === "private_local_only") continue;
+          if (query.domain && rec.domain !== query.domain) continue;
+          if (query.memoryType && rec.memoryType !== query.memoryType) continue;
+          if (query.minConfidence !== undefined && rec.confidence < query.minConfidence) continue;
+          if (query.referenceTime) {
+            if (rec.validFrom && rec.validFrom > query.referenceTime) continue;
+            if (rec.validTo && rec.validTo < query.referenceTime) continue;
+          }
+          candidateMap.set(rec.id, rec);
+          if (typeof doc.vectorSearchScore === "number") {
+            atlasScoreMap.set(rec.id, Math.max(0, Math.min(1, doc.vectorSearchScore)));
+          }
+        }
+      } catch {
+        // Expected on MongoMemoryReplSet / local Mongo without Atlas Search
+      }
+    }
+
+    // Retrieve candidate memories for user (lexical + local fallback / merge)
+    const fallbackCandidates = await this.fetchUserCandidates(query);
+    for (const fc of fallbackCandidates) {
+      if (!candidateMap.has(fc.id)) {
+        candidateMap.set(fc.id, fc);
+      }
+    }
+    const candidates = Array.from(candidateMap.values());
     if (candidates.length === 0) {
       return [];
     }
 
-    const scored: ScoredMemoryResult[] = [];
+    const preliminary: Array<{
+      mem: PersonalMemoryRecord;
+      lexicalScore: number;
+      vectorScore: number | undefined;
+      similarity: number;
+      recencyScore: number;
+      lifecycleMultiplier: number;
+      mode: ScoredMemoryResult["retrievalMode"];
+    }> = [];
     let usedAnyVector = false;
 
     for (const mem of candidates) {
       // 1. Always-on Lexical Similarity
       const lexicalScore = query.queryText ? this.computeLexicalScore(query.queryText, mem) : 0.5;
 
-      // 2. Semantic Vector Similarity (same dimension only; never compare mismatched dimensions)
-      let vectorScore: number | undefined = undefined;
+      // 2. Semantic Vector Similarity (same dimension & compatible embedding space only)
+      let vectorScore: number | undefined = atlasScoreMap.get(mem.id);
+      const modelsCompatible =
+        !mem.embeddingModel ||
+        !this.embeddingProvider.modelName ||
+        mem.embeddingModel === this.embeddingProvider.modelName;
+
       const memVec: number[] | undefined =
-        queryVector && queryVector.length === 384
+        vectorScore === undefined && modelsCompatible && queryVector && queryVector.length === 384
           ? (mem.embedding384 && mem.embedding384.length === 384
             ? mem.embedding384
             : mem.embedding && mem.embedding.length === 384
               ? mem.embedding
               : undefined)
-          : queryVector && queryVector.length === 1536
+          : vectorScore === undefined && modelsCompatible && queryVector && queryVector.length === 1536
             ? (mem.embedding && mem.embedding.length === 1536 ? mem.embedding : undefined)
             : undefined;
 
-      if (queryVector && memVec && memVec.length === queryVector.length) {
+      if (vectorScore === undefined && queryVector && memVec && memVec.length === queryVector.length) {
         vectorScore = cosineSimilarity(queryVector, memVec);
+      }
+      if (vectorScore !== undefined) {
         usedAnyVector = true;
       }
 
@@ -754,41 +892,68 @@ export class MemoryRepository {
             : Number(Math.max(0, vectorScore).toFixed(4))
           : lexicalScore;
 
-      // 3. Exponential Recency Decay
+      // 3. True Half-Life Exponential Recency Decay (0.50 at temporalDecayHalfLifeDays)
       const ageHours = Math.max(0, (refTime - mem.lastReinforcedAt) / (1000 * 3600));
       const halfLifeHours = this.policy.temporalDecayHalfLifeDays * 24;
-      const recencyScore = Math.max(0.05, Math.exp(-ageHours / halfLifeHours));
+      const recencyScore = Math.max(0.05, Math.exp((-Math.LN2 * ageHours) / halfLifeHours));
 
-      // 4. Composite Weighted Scoring + Stale/Disputed Downranking
       const lifecycleMultiplier =
         mem.lifecycleStatus === "stale" || (mem.lifecycleStatus as string) === "disputed" ? 0.65 : 1.0;
-
-      const finalScore = Number(
-        (
-          (0.45 * Math.max(0, similarity) +
-            0.25 * recencyScore +
-            0.15 * mem.importance +
-            0.15 * mem.confidence) *
-          lifecycleMultiplier
-        ).toFixed(4)
-      );
 
       const mode: ScoredMemoryResult["retrievalMode"] =
         vectorInferenceAvailable && vectorScore !== undefined ? "hybrid" : "lexical_only";
 
-      const explanation = `Memory [${mem.id}] scored ${finalScore} (${mode}; Sim: ${similarity.toFixed(2)}, Lex: ${lexicalScore.toFixed(2)}${vectorScore !== undefined ? `, Vec: ${vectorScore.toFixed(2)}` : ""}, Recency: ${recencyScore.toFixed(2)})`;
-
-      scored.push({
-        memory: mem,
-        similarityScore: similarity,
+      preliminary.push({
+        mem,
         lexicalScore,
         vectorScore,
+        similarity,
         recencyScore,
-        finalScore,
-        retrievalMode: mode,
-        explanation,
+        lifecycleMultiplier,
+        mode,
       });
     }
+
+    // Reciprocal Rank Fusion (RRF, k=60) over vector rank & lexical rank
+    const RRF_K = 60;
+    const vecRanked = [...preliminary]
+      .filter((p) => p.vectorScore !== undefined)
+      .sort((a, b) => (b.vectorScore ?? 0) - (a.vectorScore ?? 0));
+    const lexRanked = [...preliminary].sort((a, b) => b.lexicalScore - a.lexicalScore);
+    const vecRankMap = new Map(vecRanked.map((p, idx) => [p.mem.id, idx + 1]));
+    const lexRankMap = new Map(lexRanked.map((p, idx) => [p.mem.id, idx + 1]));
+    const maxRrf = (vecRanked.length > 0 ? 1 / (RRF_K + 1) : 0) + 1 / (RRF_K + 1);
+
+    const scored: ScoredMemoryResult[] = preliminary.map((p) => {
+      const vRank = vecRankMap.get(p.mem.id);
+      const lRank = lexRankMap.get(p.mem.id) ?? preliminary.length;
+      const rawRrf = (vRank !== undefined ? 1 / (RRF_K + vRank) : 0) + 1 / (RRF_K + lRank);
+      const normalizedRrf = maxRrf > 0 ? rawRrf / maxRrf : 0;
+
+      const finalScore = Number(
+        (
+          (0.35 * Math.max(0, p.similarity) +
+            0.15 * normalizedRrf +
+            0.22 * p.recencyScore +
+            0.14 * p.mem.importance +
+            0.14 * p.mem.confidence) *
+          p.lifecycleMultiplier
+        ).toFixed(4)
+      );
+
+      const explanation = `Memory [${p.mem.id}] scored ${finalScore} (${p.mode}; Sim: ${p.similarity.toFixed(2)}, RRF: ${normalizedRrf.toFixed(2)}, Lex: ${p.lexicalScore.toFixed(2)}${p.vectorScore !== undefined ? `, Vec: ${p.vectorScore.toFixed(2)}` : ""}, Recency: ${p.recencyScore.toFixed(2)})`;
+
+      return {
+        memory: p.mem,
+        similarityScore: p.similarity,
+        lexicalScore: p.lexicalScore,
+        vectorScore: p.vectorScore,
+        recencyScore: p.recencyScore,
+        finalScore,
+        retrievalMode: p.mode,
+        explanation,
+      };
+    });
 
     // Deterministic sorting with explicit tie-breakers (Score DESC -> lastReinforcedAt DESC -> id ASC)
     scored.sort((a, b) => {
@@ -811,37 +976,46 @@ export class MemoryRepository {
     const seenIds = new Set<string>();
     const scanLimit = Math.max(200, (query.limit || 5) * 20);
 
-    // In-memory filter
-    for (const mem of this.inMemoryStore.values()) {
-      if (mem.userId !== query.userId) continue; // Strict tenant isolation
-      if (!query.includeArchived && mem.isArchived) continue;
-      if (!query.includeSuperseded && (mem.lifecycleStatus as string) === "superseded") continue;
-      if (!query.includeStale && mem.lifecycleStatus === "stale") continue;
-      if (query.domain && mem.domain !== query.domain) continue;
-      if (query.memoryType && mem.memoryType !== query.memoryType) continue;
-      if (query.minConfidence !== undefined && mem.confidence < query.minConfidence) continue;
+    // Read directly from MongoDB when connected (prevents stale inMemoryStore shadowing across workers)
+    if (!this.isDbConnected()) {
+      for (const mem of this.inMemoryStore.values()) {
+        if (mem.userId !== query.userId) continue; // Strict tenant isolation
+        if (!query.includeArchived && mem.isArchived) continue;
+        if (!query.includeSuperseded && (mem.lifecycleStatus as string) === "superseded") continue;
+        if (!query.includeStale && mem.lifecycleStatus === "stale") continue;
+        if (!query.includeQuarantined && mem.lifecycleStatus === "quarantined") continue;
+        if (query.excludePrivateCloudEgress && mem.privacyTier === "private_local_only") continue;
+        if (query.domain && mem.domain !== query.domain) continue;
+        if (query.memoryType && mem.memoryType !== query.memoryType) continue;
+        if (query.minConfidence !== undefined && mem.confidence < query.minConfidence) continue;
 
-      // Temporal validity window check
-      if (query.referenceTime) {
-        if (mem.validFrom && mem.validFrom > query.referenceTime) continue;
-        if (mem.validTo && mem.validTo < query.referenceTime) continue;
+        // Temporal validity window check
+        if (query.referenceTime) {
+          if (mem.validFrom && mem.validFrom > query.referenceTime) continue;
+          if (mem.validTo && mem.validTo < query.referenceTime) continue;
+        }
+
+        list.push({ ...mem });
+        seenIds.add(mem.id);
       }
-
-      list.push({ ...mem });
-      seenIds.add(mem.id);
+      return list;
     }
 
-    // Merge with DB if connected
+    // Query MongoDB when connected
     if (this.isDbConnected()) {
       try {
         const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
         const filter: any = { userId: this.castTenantUserId(query.userId) };
         if (!query.includeArchived) filter.isArchived = false;
-        if (!query.includeSuperseded) filter.lifecycleStatus = { $ne: "superseded" };
-        if (!query.includeStale) {
-          filter.lifecycleStatus = filter.lifecycleStatus
-            ? { $nin: ["superseded", "stale"] }
-            : { $ne: "stale" };
+        const excludedStatuses: string[] = [];
+        if (!query.includeSuperseded) excludedStatuses.push("superseded");
+        if (!query.includeStale) excludedStatuses.push("stale");
+        if (!query.includeQuarantined) excludedStatuses.push("quarantined");
+        if (excludedStatuses.length > 0) {
+          filter.lifecycleStatus = { $nin: excludedStatuses };
+        }
+        if (query.excludePrivateCloudEgress) {
+          filter.privacyTier = { $ne: "private_local_only" };
         }
         if (query.domain) filter.domain = query.domain;
         if (query.memoryType) filter.memoryType = query.memoryType;
@@ -1043,10 +1217,10 @@ export class MemoryRepository {
       refMs = parsed;
     }
 
-    const limit = Math.max(1, Math.min(Number(params.limit ?? 8), 25));
+    const limit = Math.max(1, Math.min(Number(params.limit ?? 8), 50));
     const offset = Math.max(0, Math.min(Number(params.offset ?? 0), 500));
 
-    const scoredAll = await this.search({
+    const scoredWindow = await this.search({
       userId,
       queryText: typeof params.query === "string" ? params.query : undefined,
       domain: params.domain,
@@ -1055,11 +1229,13 @@ export class MemoryRepository {
       includeArchived: false,
       includeStale: Boolean(params.includeStale),
       includeSuperseded: Boolean(params.includeSuperseded),
+      excludePrivateCloudEgress: true,
       referenceTime: refMs,
-      limit: offset + limit,
+      limit: offset + limit + 1,
     });
 
-    const page = scoredAll.slice(offset, offset + limit);
+    const hasMore = scoredWindow.length > offset + limit;
+    const page = scoredWindow.slice(offset, offset + limit);
     const retrievalMode: "hybrid" | "lexical_only" | "empty" =
       page.length === 0
         ? "empty"
@@ -1093,6 +1269,10 @@ export class MemoryRepository {
         importance: r.memory.importance,
         evidenceCount: r.memory.evidenceCount,
         lifecycleStatus: r.memory.lifecycleStatus,
+        epistemicKind: r.memory.epistemicKind,
+        sourceRecordId: r.memory.sourceRecordId,
+        sourceQuote: r.memory.sourceQuote,
+        version: r.memory.version ?? 1,
         isStale: r.memory.lifecycleStatus === "stale",
         isDisputed: r.memory.lifecycleStatus === "disputed",
         validFrom: r.memory.validFrom ? new Date(r.memory.validFrom).toISOString() : undefined,
@@ -1106,9 +1286,9 @@ export class MemoryRepository {
         score: r.finalScore,
         retrievalSignal: r.retrievalMode || retrievalMode,
       })),
-      totalCount: scoredAll.length,
+      totalCount: hasMore ? offset + page.length + 1 : offset + page.length,
       returnedCount: page.length,
-      hasMore: offset + page.length < scoredAll.length,
+      hasMore,
       retrievalMode,
       emptyReason,
     };
@@ -1296,6 +1476,21 @@ export class MemoryRepository {
       embeddingModel: doc.embeddingModel || "sentence-transformers/all-MiniLM-L6-v2",
       embeddingVersion: doc.embeddingVersion || 1,
       lifecycleStatus: doc.lifecycleStatus || "verified",
+      epistemicKind: doc.epistemicKind || "fact",
+      privacyTier: doc.privacyTier || "normal",
+      occurredStart: doc.occurredStart ? new Date(doc.occurredStart).getTime() : undefined,
+      occurredEnd: doc.occurredEnd ? new Date(doc.occurredEnd).getTime() : null,
+      timePrecision: doc.timePrecision || "exact",
+      learnedAt: doc.learnedAt ? new Date(doc.learnedAt).getTime() : undefined,
+      txFrom: doc.txFrom ? new Date(doc.txFrom).getTime() : undefined,
+      txTo: doc.txTo ? new Date(doc.txTo).getTime() : null,
+      sourceRecordId: doc.sourceRecordId || undefined,
+      sourceQuote: doc.sourceQuote || undefined,
+      sourceStatus: doc.sourceStatus || "intact",
+      topicTags: Array.isArray(doc.topicTags) ? doc.topicTags : [],
+      entityIds: Array.isArray(doc.entityIds) ? doc.entityIds : [],
+      version: typeof doc.version === "number" ? doc.version : 1,
+      schemaVersion: typeof doc.schemaVersion === "number" ? doc.schemaVersion : 2,
       sourceJobId: doc.sourceJobId || undefined,
       contentHash: doc.contentHash || undefined,
       slotKey: doc.slotKey || undefined,

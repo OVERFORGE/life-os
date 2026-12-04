@@ -40,6 +40,8 @@ function makeObs(type: any, val: number, hoursAgo = 1) {
     normalizedValue: val,
     rawValue: val,
     unit: "ratio",
+    metadata: {},
+    ownership: { sourceCollection: "test", sourceEntityId: `sim-${type}`, originatingSubsystem: "simulation", createdAt: REF_TS },
   });
 }
 
@@ -52,25 +54,25 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
       userId: "s1",
       observations: [],
       quality: { coverage: 0, completeness: 0, freshnessDays: 14, consistencyScore: 0, overallConfidence: 0.1, defects: { missingLogsCount: 14, hasSkippedDays: true, isStale: true, isSparse: true } } as any,
-      referenceTimestampMs: REF_TS,
+      generationTimestamp: REF_TS,
     });
     assert.equal(s1.subsystems.lifeState.state, "InsufficientData");
 
-    // 2. Missing days (low coverage) -> InsufficientData
+    // 2. Missing days (low coverage) -> InsufficientData (canonical MorningEnergy observation)
     const s2 = wm.computeKernelSnapshot({
       userId: "s2",
-      observations: [makeObs("EnergyLevel", 0.7)],
+      observations: [makeObs("MorningEnergy", 0.7)],
       quality: { coverage: 1 / 14, completeness: 0.25, freshnessDays: 0, consistencyScore: 0.2, overallConfidence: 0.12, defects: { missingLogsCount: 13, hasSkippedDays: true, isStale: false, isSparse: true } } as any,
-      referenceTimestampMs: REF_TS,
+      generationTimestamp: REF_TS,
     });
     assert.equal(s2.subsystems.lifeState.state, "InsufficientData");
 
     // 3. Short sleep (4.5h) lowers SleepRecovery adequacy
     const sleepShort = sleepRecoveryEngine.compute(
       [
-        { date: "2026-11-18", observedAtMs: REF_TS - 2 * DAY_MS, hours: 4.5, quality: sig(0.4), bedtimeLocalMinutes: 1400, wakeLocalMinutes: 350 },
-        { date: "2026-11-19", observedAtMs: REF_TS - 1 * DAY_MS, hours: 4.5, quality: sig(0.4), bedtimeLocalMinutes: 1400, wakeLocalMinutes: 350 },
-        { date: "2026-11-20", observedAtMs: REF_TS, hours: 4.5, quality: sig(0.4), bedtimeLocalMinutes: 1400, wakeLocalMinutes: 350 },
+        { date: "2026-11-18", observedAtMs: REF_TS - 2 * DAY_MS, hours: 4.5, qualityRaw: 2, qualityScale: 5, sleepTime: "23:20", wakeTime: "05:50" },
+        { date: "2026-11-19", observedAtMs: REF_TS - 1 * DAY_MS, hours: 4.5, qualityRaw: 2, qualityScale: 5, sleepTime: "23:20", wakeTime: "05:50" },
+        { date: "2026-11-20", observedAtMs: REF_TS, hours: 4.5, qualityRaw: 2, qualityScale: 5, sleepTime: "23:20", wakeTime: "05:50" },
       ],
       REF_TS
     );
@@ -94,13 +96,13 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
       latestStrainSignal: sig(0.85),
       completedTasksToday: [{ effortPoints: 2.0, completedAtMs: REF_TS - 3600_000 }],
     });
-    assert.ok(capLow.rawCapacity < 0.4);
+    assert.ok(capLow.rawCapacity !== null && capLow.rawCapacity < 0.4);
 
     // 6. Recurring habit goal pressure
     const habitLogs = [
-      { userId: "sim", date: "2026-11-18", habits: { reading: false }, mental: { stress: 4, scaleVersion: 5 } },
-      { userId: "sim", date: "2026-11-19", habits: { reading: false }, mental: { stress: 4, scaleVersion: 5 } },
-      { userId: "sim", date: "2026-11-20", habits: { reading: false }, mental: { stress: 5, scaleVersion: 5 } },
+      { userId: "sim", date: "2026-11-18", habits: { reading: false }, mental: { stress: 4, scaleVersion: 5 as const } },
+      { userId: "sim", date: "2026-11-19", habits: { reading: false }, mental: { stress: 4, scaleVersion: 5 as const } },
+      { userId: "sim", date: "2026-11-20", habits: { reading: false }, mental: { stress: 5, scaleVersion: 5 as const } },
     ];
     const habitRes = habitGoalPressureEngine.evaluate(
       { goalId: "h1", title: "Daily Reading", linkedHabitKey: "reading", cadence: { frequency: "daily", targetPerWeek: 7 } },
@@ -129,6 +131,60 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
     const demDeep = demandAggregator.compute(deepTasks, capLow, "2026-11-20");
     assert.ok(demDeep.immediateEffortPts > demTrivial.immediateEffortPts);
 
+    // 8. Blocked DAG / Dependency Pressure via ExecutionGraphSnapshot
+    const blockedGraph: any = {
+      userId: "sim-dag",
+      timestamp: REF_TS,
+      readyNodes: [
+        {
+          id: "t-ready",
+          entityType: "task",
+          title: "Ready Prerequisite",
+          status: "pending",
+          priority: "high",
+          metadata: { energyCost: 4, estimatedDuration: 60, dueDate: "2026-11-20" },
+        },
+      ],
+      blockedNodes: [
+        {
+          node: {
+            id: "t-blocked",
+            entityType: "task",
+            title: "Blocked Milestone",
+            status: "pending",
+            priority: "high",
+            metadata: { energyCost: 5, estimatedDuration: 90, dueDate: "2026-11-20" },
+          },
+          blockedBy: ["t-ready"],
+          reason: "Waiting on prerequisite",
+        },
+      ],
+      edges: [],
+      criticalPath: [],
+      bottlenecks: [],
+      pressures: [
+        {
+          goalId: "g-dag",
+          goalTitle: "Ship DAG Feature",
+          pressureScore: 76,
+          urgency: 0.8,
+          friction: 0.7,
+          capacityMatch: 0.4,
+          momentum: 0.3,
+          factors: ["Blocked milestone"],
+        },
+      ],
+    };
+    const wm = WorldModelV2.getInstance();
+    const dagSnap = wm.computeKernelSnapshot({
+      userId: "sim-dag",
+      observations: [makeObs("MorningEnergy", 0.65), makeObs("HighPhysiologicalStress", 0.45)],
+      graphSnapshot: blockedGraph,
+      generationTimestamp: REF_TS,
+    });
+    assert.equal(dagSnap.executionGraphSummary.readyCount, 1);
+    assert.equal(dagSnap.executionGraphSummary.blockedCount, 1);
+    assert.ok((dagSnap.subsystems.demand?.uniquePendingTaskCount ?? 0) >= 2);
     // 9. Unified global pressure deduplication
     const globalP = unifiedGlobalGoalPressureEngine.compute([habitRes], demDeep);
     assert.ok(globalP.globalPressureScore > 0 && globalP.globalPressureScore <= 100);
@@ -136,11 +192,11 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
     // 10. Irregular sleep timing (5+ nights) lowers regularity score
     const irreg = sleepRecoveryEngine.compute(
       [
-        { date: "2026-11-16", observedAtMs: REF_TS - 4 * DAY_MS, hours: 7.5, quality: sig(0.7), sleepTime: "23:00", wakeTime: "06:30" },
-        { date: "2026-11-17", observedAtMs: REF_TS - 3 * DAY_MS, hours: 7.5, quality: sig(0.7), sleepTime: "02:30", wakeTime: "10:00" },
-        { date: "2026-11-18", observedAtMs: REF_TS - 2 * DAY_MS, hours: 7.5, quality: sig(0.7), sleepTime: "22:30", wakeTime: "06:00" },
-        { date: "2026-11-19", observedAtMs: REF_TS - 1 * DAY_MS, hours: 7.5, quality: sig(0.7), sleepTime: "03:00", wakeTime: "10:30" },
-        { date: "2026-11-20", observedAtMs: REF_TS, hours: 7.5, quality: sig(0.7), sleepTime: "22:00", wakeTime: "05:30" },
+        { date: "2026-11-16", observedAtMs: REF_TS - 4 * DAY_MS, hours: 7.5, qualityRaw: 3.5, qualityScale: 5, sleepTime: "23:00", wakeTime: "06:30" },
+        { date: "2026-11-17", observedAtMs: REF_TS - 3 * DAY_MS, hours: 7.5, qualityRaw: 3.5, qualityScale: 5, sleepTime: "02:30", wakeTime: "10:00" },
+        { date: "2026-11-18", observedAtMs: REF_TS - 2 * DAY_MS, hours: 7.5, qualityRaw: 3.5, qualityScale: 5, sleepTime: "22:30", wakeTime: "06:00" },
+        { date: "2026-11-19", observedAtMs: REF_TS - 1 * DAY_MS, hours: 7.5, qualityRaw: 3.5, qualityScale: 5, sleepTime: "03:00", wakeTime: "10:30" },
+        { date: "2026-11-20", observedAtMs: REF_TS, hours: 7.5, qualityRaw: 3.5, qualityScale: 5, sleepTime: "22:00", wakeTime: "05:30" },
       ],
       REF_TS
     );
@@ -157,11 +213,11 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
         candidateState: "Recovery",
         candidateScore: 0.78,
         confidence: 0.85,
-        capacity: 0.75,
-        strain: 0.2,
-        sleepRecovery: 0.85,
+        capacityScore: 0.75,
+        strainScore: 0.2,
+        sleepRecoveryScore: 0.85,
         executionVelocity: 0.5,
-        mood: 0.8,
+        moodScore: 0.8,
         reason: "Recovery",
       });
     }
@@ -170,11 +226,11 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
       candidateState: "Burnout",
       candidateScore: 0.90,
       confidence: 0.80,
-      capacity: 0.15,
-      strain: 0.92,
-      sleepRecovery: 0.25,
+      capacityScore: 0.15,
+      strainScore: 0.92,
+      sleepRecoveryScore: 0.25,
       executionVelocity: 0.1,
-      mood: 0.2,
+      moodScore: 0.2,
       reason: "Acute burnout",
     });
     const blocks = stateHistoryEngine.compressSequence(evals);
@@ -183,7 +239,7 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
     const eras = lifeEraEngine.segment(blocks);
     assert.ok(eras.length >= 1);
 
-    // 12-13. Mid-day sleep shift + pre-checkin task feedback suppression
+    // 12. Mid-day sleep shift & reschedule preserves completed Slot 0 and respects bedtime ceiling
     const wake = parseLocalToUTC("2026-11-20", "08:00", "UTC").getTime();
     const sched = dailyCheckinScheduler.computeSchedule({
       userId: "sim",
@@ -192,6 +248,27 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
       timezone: "UTC",
       energyCheckinCount: 4,
     });
+    sched.slots[0] = {
+      ...sched.slots[0],
+      status: "COMPLETED",
+      completedAtUtc: wake + 10 * 60_000,
+    };
+    const rescheduled = dailyCheckinScheduler.rescheduleMidDay(
+      sched,
+      parseLocalToUTC("2026-11-20", "13:00", "UTC").getTime(),
+      "23:00",
+      3,
+      "UTC"
+    );
+    assert.equal(rescheduled.slots[0].status, "COMPLETED");
+    assert.equal(rescheduled.configuredCount, 3);
+    assert.ok(
+      rescheduled.slots
+        .filter((s) => s.status === "PENDING")
+        .every((s) => s.scheduledAtUtc < rescheduled.targetSleepTimestampUtc)
+    );
+
+    // 13. Pre-checkin task feedback suppression suppresses at most 1 nearby slot
     const suppressed = checkinSuppressionEngine.suppressForTaskFeedback(
       sched,
       "evt-fb",
@@ -200,14 +277,35 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
     );
     assert.equal(suppressed.slots[2].status, "SUPPRESSED");
 
-    // 14. Repeated coding task cost learning
-    const est1 = taskEnergyEstimator.estimate({
-      title: "Implement kernel module",
+    // 14-15. Repeated coding task cost learning + single-outlier dampening
+    let learnedStat: any = null;
+    for (let k = 0; k < 5; k++) {
+      learnedStat = taskEnergyEstimator.updateArchetypeFromFeedback(
+        learnedStat,
+        4,
+        "coding",
+        90,
+        REF_TS + k * 60_000
+      );
+    }
+    const estLearned = taskEnergyEstimator.estimate({
       categoryKey: "coding",
-      estimatedDurationMinutes: 90,
-      learnedArchetypes: [],
+      estimatedDuration: 90,
+      learnedProfile: { learnedTaskArchetypes: [learnedStat] },
     });
-    assert.ok(est1.energyCost >= 1 && est1.energyCost <= 5);
+    assert.equal(estLearned.source, "LEARNED_PERSONAL");
+    assert.equal(estLearned.energyCost, 4);
+
+    // Single outlier (1) should be dampened and flagged as pendingOutlierValue without collapsing learnedCost
+    const afterOutlier = taskEnergyEstimator.updateArchetypeFromFeedback(
+      learnedStat,
+      1,
+      "coding",
+      90,
+      REF_TS + 6 * 60_000
+    )!;
+    assert.equal(afterOutlier.pendingOutlierValue, 1);
+    assert.ok(afterOutlier.learnedCost >= 3.5);
   });
 
   await t.test("90-Day Replay Determinism: identical inputs produce bit-identical outputs", () => {
@@ -220,11 +318,11 @@ test("Phase 6: 16-Scenario Pipeline Simulation Matrix & 90-Day Replay Determinis
         candidateState: cycle,
         candidateScore: 0.78,
         confidence: 0.85,
-        capacity: cycle === "FocusedExecution" ? 0.82 : 0.65,
-        strain: cycle === "FocusedExecution" ? 0.55 : 0.30,
-        sleepRecovery: 0.78,
+        capacityScore: cycle === "FocusedExecution" ? 0.82 : 0.65,
+        strainScore: cycle === "FocusedExecution" ? 0.55 : 0.30,
+        sleepRecoveryScore: 0.78,
         executionVelocity: 0.75,
-        mood: 0.72,
+        moodScore: 0.72,
         reason: `Day ${i + 1}`,
       };
     });

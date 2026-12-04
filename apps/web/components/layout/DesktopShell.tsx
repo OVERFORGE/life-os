@@ -6,10 +6,11 @@ import { TopNavigation } from "./TopNavigation";
 import { OfflineBanner } from "./OfflineBanner";
 import { CommandPalette } from "../ui/CommandPalette";
 import { AmbientActiveExecutionBanner } from "@/components/surface/AmbientActiveExecutionBanner";
+import { isElectronDesktop } from "@/lib/desktopBridge";
 import { usePathname, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-const PUBLIC_PATHS = ["/", "/login", "/desktop-login", "/desktop-callback", "/hud"];
+const PUBLIC_PATHS = ["/", "/login", "/desktop-login", "/desktop-callback", "/hud", "/tray"];
 
 export function DesktopShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -66,8 +67,8 @@ export function DesktopShell({ children }: { children: ReactNode }) {
     }
   }, [status, session, isPublic, router]);
 
-  // For Desktop HUD overlay, ensure 100% transparent background for Dynamic Ledge notch
-  if (pathname === "/hud") {
+  // For Desktop HUD and Right-Edge Tray overlays, ensure 100% transparent background
+  if (pathname === "/hud" || pathname === "/tray") {
     return (
       <div className="w-screen h-screen bg-transparent overflow-hidden select-none">
         {children}
@@ -118,9 +119,9 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         </div>
       </div>
       
-      {/* Global Modals & Ambient Interaction Layer */}
+      {/* Global Modals & Ambient Interaction Layer (Browser fallback only; Desktop uses native Right-Edge Tray) */}
       <CommandPalette />
-      <AmbientActiveExecutionBanner />
+      {!isElectronDesktop() && <AmbientActiveExecutionBanner />}
       
     </div>
   );

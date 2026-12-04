@@ -67,11 +67,12 @@ export async function POST() {
       candidateState,
       candidateScore,
       confidence,
-      capacity: e,
-      strain: s,
-      sleepRecovery: sleepScore,
+      skipStateHistoryCommit: presentCount < 2,
+      capacityScore: e,
+      strainScore: s,
+      sleepRecoveryScore: sleepScore,
       executionVelocity: null,
-      mood: m,
+      moodScore: m,
       reason: `Replayed from DailyLog (${log.date})`,
     };
   });
@@ -79,55 +80,123 @@ export async function POST() {
   const blocks = stateHistoryEngine.compressSequence(evaluations);
   const eras = lifeEraEngine.segment(blocks);
 
+  const snapshotDocs = evaluations.map((ev) => ({
+    userId,
+    date: ev.date,
+    candidateState: ev.candidateState,
+    committedState: ev.candidateState,
+    candidateScore: ev.candidateScore,
+    confidence: ev.confidence,
+    skipStateHistoryCommit: Boolean(ev.skipStateHistoryCommit),
+    capacityScore: ev.capacityScore ?? null,
+    strainScore: ev.strainScore ?? null,
+    sleepRecoveryScore: ev.sleepRecoveryScore ?? null,
+    moodScore: ev.moodScore ?? null,
+    executionVelocity: ev.executionVelocity ?? null,
+    evidence: ev.reason ? [ev.reason] : [],
+  }));
+
+  const historyDocs = blocks.map((b) => ({
+    userId,
+    state: b.state,
+    startDate: b.startDate,
+    endDate: b.endDate,
+    durationDays: b.durationDays,
+    contextMode: b.contextMode ?? null,
+    confidence: b.confidence,
+    avgCapacity: b.avgCapacity,
+    avgStrain: b.avgStrain,
+    avgSleepRecovery: b.avgSleepRecovery,
+    avgExecutionVelocity: b.avgExecutionVelocity,
+    avgMood: b.avgMood,
+    pendingCandidateState: b.pendingCandidateState ?? null,
+    pendingDays: b.pendingDays ?? 0,
+    lastCommittedScore: b.lastCommittedScore ?? b.confidence,
+    reason: b.reason,
+  }));
+
+  const eraDocs = eras.map((era) => ({
+    userId,
+    eraId: era.eraId,
+    fromDate: era.fromDate,
+    toDate: era.toDate,
+    dominantState: era.dominantState,
+    direction: era.direction,
+    volatility: era.volatility,
+    stability: era.stability,
+    confidence: era.confidence,
+    title: era.narrative.title,
+    subtitle: era.narrative.subtitle,
+    theme: era.narrative.theme,
+    story: era.narrative.story,
+    risks: era.narrative.risks,
+    opportunities: era.narrative.opportunities,
+    summaryVector: era.summaryVector,
+  }));
+
+  // Validate all replacement documents in memory BEFORE touching existing history
+  try {
+    await Promise.all([
+      ...snapshotDocs.map((d) => new StateDailySnapshotModel(d).validate()),
+      ...historyDocs.map((d) => new StateHistoryModel(d).validate()),
+      ...eraDocs.map((d) => new LifeEraModel(d).validate()),
+    ]);
+  } catch (err: any) {
+    return Response.json(
+      { ok: false, error: err?.message || "Rebuild validation failed; existing history preserved" },
+      { status: 400 }
+    );
+  }
+
+  // Idempotent upserts first, then prune stale records only after upserts succeed
+  if (snapshotDocs.length > 0) {
+    await StateDailySnapshotModel.bulkWrite(
+      snapshotDocs.map((doc) => ({
+        updateOne: {
+          filter: { userId, date: doc.date },
+          update: { $set: doc },
+          upsert: true,
+        },
+      }))
+    );
+  }
+  if (historyDocs.length > 0) {
+    await StateHistoryModel.bulkWrite(
+      historyDocs.map((doc) => ({
+        updateOne: {
+          filter: { userId, startDate: doc.startDate },
+          update: { $set: doc },
+          upsert: true,
+        },
+      }))
+    );
+  }
+  if (eraDocs.length > 0) {
+    await LifeEraModel.bulkWrite(
+      eraDocs.map((doc) => ({
+        updateOne: {
+          filter: { userId, eraId: doc.eraId },
+          update: { $set: doc },
+          upsert: true,
+        },
+      }))
+    );
+  }
+
   await Promise.all([
-    StateHistoryModel.deleteMany({ userId }),
-    LifeEraModel.deleteMany({ userId }),
-    StateDailySnapshotModel.deleteMany({ userId }),
+    StateDailySnapshotModel.deleteMany({
+      userId,
+      date: { $nin: snapshotDocs.map((d) => d.date) },
+    }),
+    StateHistoryModel.deleteMany({
+      userId,
+      startDate: { $nin: historyDocs.map((d) => d.startDate) },
+    }),
+    LifeEraModel.deleteMany({
+      userId,
+      eraId: { $nin: eraDocs.map((d) => d.eraId) },
+    }),
   ]);
-
-  if (evaluations.length > 0) {
-    await StateDailySnapshotModel.insertMany(
-      evaluations.map((ev) => ({
-        userId,
-        date: ev.date,
-        lifeState: ev.candidateState,
-        confidence: ev.confidence,
-        capacityRaw: ev.capacity,
-        strainRaw: ev.strain,
-        sleepRecovery: ev.sleepRecovery,
-      }))
-    );
-  }
-
-  if (blocks.length > 0) {
-    await StateHistoryModel.insertMany(
-      blocks.map((b) => ({
-        userId,
-        state: b.state,
-        startDate: b.startDate,
-        endDate: b.endDate,
-        durationDays: b.durationDays,
-        confidence: b.confidence,
-        avgCapacity: b.avgCapacity,
-        avgStrain: b.avgStrain,
-        avgSleepRecovery: b.avgSleepRecovery,
-        avgExecutionVelocity: b.avgExecutionVelocity,
-        avgMood: b.avgMood,
-        pendingDays: 0,
-        lastCommittedScore: b.confidence,
-        reason: b.reason,
-      }))
-    );
-  }
-
-  if (eras.length > 0) {
-    await LifeEraModel.insertMany(
-      eras.map((era) => ({
-        userId,
-        ...era,
-      }))
-    );
-  }
 
   return Response.json({
     ok: true,

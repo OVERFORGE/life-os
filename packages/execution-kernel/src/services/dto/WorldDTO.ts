@@ -44,4 +44,11 @@ export interface WorldDTO {
   }[];
   insights: string[];
   suggestions: string[];
+  personalBaseline?: any;
+  sleepRecovery?: any;
+  capacity?: any;
+  demand?: any;
+  globalGoalPressure?: any;
+  cognitiveState?: any;
+  trajectoryForecast?: any;
 }

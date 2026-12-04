@@ -249,30 +249,30 @@ export class ContextProjectionSerializer {
         { name: "schedule", text: schedStr, priority: 1 },
         { name: "cognitive", text: cogStr, priority: 2 },
         { name: "physical", text: physStr, priority: 3 },
-        ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 4 }] : []),
-        ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 5 }] : []),
-        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 6 }] : []),
-        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 7 }] : []),
+        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 4 }] : []),
+        ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 5 }] : []),
+        ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 6 }] : []),
+        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 7 }] : []),
       ];
     } else if (targetDomain === "HEALTH") {
       discretionarySections = [
         { name: "physical", text: physStr, priority: 1 },
         { name: "cognitive", text: cogStr, priority: 2 },
         { name: "schedule", text: schedStr, priority: 3 },
-        ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 4 }] : []),
-        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 5 }] : []),
-        ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 6 }] : []),
-        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 7 }] : []),
+        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 4 }] : []),
+        ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 5 }] : []),
+        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 6 }] : []),
+        ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 7 }] : []),
       ];
     } else if (targetDomain === "TASKS") {
       discretionarySections = [
         ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 1 }] : []),
         ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 2 }] : []),
         { name: "schedule", text: schedStr, priority: 3 },
-        { name: "cognitive", text: cogStr, priority: 4 },
-        { name: "physical", text: physStr, priority: 5 },
-        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 6 }] : []),
-        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 7 }] : []),
+        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 4 }] : []),
+        { name: "cognitive", text: cogStr, priority: 5 },
+        { name: "physical", text: physStr, priority: 6 },
+        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 7 }] : []),
       ];
     } else {
       // GENERAL
@@ -280,10 +280,10 @@ export class ContextProjectionSerializer {
         { name: "cognitive", text: cogStr, priority: 1 },
         { name: "physical", text: physStr, priority: 2 },
         { name: "schedule", text: schedStr, priority: 3 },
-        ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 4 }] : []),
-        ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 5 }] : []),
-        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 6 }] : []),
-        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 7 }] : []),
+        ...(memoryStr ? [{ name: "rememberedConstraints", text: memoryStr, priority: 4 }] : []),
+        ...(behavStr ? [{ name: "behavioral", text: behavStr, priority: 5 }] : []),
+        ...(goalStr ? [{ name: "goalPressures", text: goalStr, priority: 6 }] : []),
+        ...(activeInterventionStr ? [{ name: "activeInterventions", text: activeInterventionStr, priority: 7 }] : []),
       ];
     }
 

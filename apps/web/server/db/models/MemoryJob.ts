@@ -1,9 +1,27 @@
 import mongoose, { Schema, Document, Model } from "mongoose";
 
+export interface IMemoryInferenceEventDoc {
+  eventId: string;
+  operation: "extract" | "classify_contradiction" | "consolidate";
+  provider: string;
+  modelId: string;
+  promptVersion: string;
+  temperature: number;
+  schemaVersion: number;
+  inputHash: string;
+  rawStructuredOutput: unknown;
+  invokedAt: Date;
+  status: "COMPLETED" | "FAILED" | "REPLAYED";
+}
+
 export interface IMemoryJobDoc extends Document {
   jobId: string;
   userId: mongoose.Types.ObjectId;
   conversationId?: string;
+  causalSeq?: number;
+  occurredAt?: Date;
+  completedAt?: Date;
+  inferenceLog?: IMemoryInferenceEventDoc[];
   turn: {
     userId: string;
     userMessage: string;
@@ -15,6 +33,11 @@ export interface IMemoryJobDoc extends Document {
       primaryClassification?: string;
       operationsCount?: number;
       hasOperations?: boolean;
+      memorySignals?: {
+        containsPersonalContext: boolean;
+        isTransientOnly: boolean;
+        suggestedSensitivity?: "normal" | "sensitive";
+      };
     };
     explicitMemory?: {
       content: string;
@@ -53,6 +76,20 @@ const MemoryJobSchema = new Schema<IMemoryJobDoc>(
       type: String,
       default: "default",
     },
+    causalSeq: {
+      type: Number,
+    },
+    occurredAt: {
+      type: Date,
+      default: Date.now,
+    },
+    completedAt: {
+      type: Date,
+    },
+    inferenceLog: {
+      type: [Schema.Types.Mixed],
+      default: undefined,
+    },
     turn: {
       userId: { type: String, required: true },
       userMessage: { type: String, required: true },
@@ -64,6 +101,11 @@ const MemoryJobSchema = new Schema<IMemoryJobDoc>(
         primaryClassification: { type: String },
         operationsCount: { type: Number },
         hasOperations: { type: Boolean },
+        memorySignals: {
+          containsPersonalContext: { type: Boolean },
+          isTransientOnly: { type: Boolean },
+          suggestedSensitivity: { type: String, enum: ["normal", "sensitive"] },
+        },
       },
       explicitMemory: {
         content: { type: String },
@@ -112,6 +154,17 @@ const MemoryJobSchema = new Schema<IMemoryJobDoc>(
 MemoryJobSchema.index({ status: 1, heartbeatAt: 1 });
 MemoryJobSchema.index({ status: 1, nextRetryTimestamp: 1 });
 MemoryJobSchema.index({ userId: 1, status: 1 });
+MemoryJobSchema.index({ userId: 1, status: 1, causalSeq: 1, occurredAt: 1, jobId: 1 });
+MemoryJobSchema.index(
+  { completedAt: 1 },
+  {
+    expireAfterSeconds: 30 * 24 * 60 * 60,
+    partialFilterExpression: {
+      status: { $in: ["COMPLETED", "DEAD_LETTER"] },
+      completedAt: { $type: "date" },
+    },
+  }
+);
 
 export const MemoryJob: Model<IMemoryJobDoc> =
   (mongoose.models.MemoryJob as Model<IMemoryJobDoc>) ||

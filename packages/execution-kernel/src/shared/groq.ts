@@ -169,7 +169,28 @@ function isRateLimitError(err: any): boolean {
     const status = err?.status ?? err?.statusCode ?? err?.response?.status;
     const code = String(err?.error?.code ?? err?.code ?? "").toLowerCase();
     const msg = String(err?.message ?? "").toLowerCase();
-    return status === 429 || code.includes("rate_limit") || msg.includes("rate limit");
+    return (
+        status === 429 ||
+        status === 413 ||
+        code.includes("rate_limit") ||
+        msg.includes("rate limit") ||
+        msg.includes("tokens per minute") ||
+        msg.includes("request too large")
+    );
+}
+
+function parseRetryAfterMs(err: any, defaultMs: number = 15_000): number {
+    const rawHeader =
+        err?.headers?.["retry-after"] ??
+        (typeof err?.headers?.get === "function" ? err.headers.get("retry-after") : undefined) ??
+        err?.response?.headers?.["retry-after"];
+    if (rawHeader !== undefined && rawHeader !== null) {
+        const secs = Number(rawHeader);
+        if (!Number.isNaN(secs) && secs > 0) {
+            return Math.min(25_000, Math.max(5_000, Math.round(secs * 1000)));
+        }
+    }
+    return defaultMs;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -233,7 +254,7 @@ export async function groqChat({
                 const callPromise = client.chat.completions.create(requestPayload, signal ? { signal } : undefined);
                 const response: any = await raceWithTimeoutAndAbort(
                     callPromise,
-                    4500,
+                    12000,
                     `Groq call to ${targetModel} timed out`,
                     signal
                 );
@@ -263,7 +284,7 @@ export async function groqChat({
                     markModelUnsupported(targetModel);
                 } else if (isRateLimitError(err)) {
                     quotaDegraded = true;
-                    markModelRateLimited(targetModel, 60_000);
+                    markModelRateLimited(targetModel, parseRetryAfterMs(err, 15_000));
                     if (process.env.NODE_ENV !== "test" && i + 1 < modelsToTry.length) {
                         await sleepMs(300);
                     }
@@ -287,7 +308,7 @@ export async function groqChat({
             });
             const geminiRes: any = await raceWithTimeoutAndAbort(
                 geminiPromise,
-                5000,
+                12000,
                 "Gemini fallback timed out",
                 signal
             );
@@ -338,7 +359,6 @@ export async function groqChat({
         quotaDegraded,
         timestamp: Date.now(),
     });
-    throw new Error(`All LLM models failed across Groq and Gemini tiers for prompt`);
     const outErr: any = new Error(
         quotaDegraded
             ? "All LLM models failed due to provider rate limits across Groq and Gemini tiers"
@@ -356,9 +376,19 @@ export async function groqChat({
  * model that emits chain-of-thought before the actual JSON output.
  */
 export function cleanLLMResponse(raw: string): string {
-    return raw
-        .replace(/<think>[\s\S]*?<\/think>/gi, "") // strip <think> blocks
-        .replace(/```json/g, "")
+    let cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, "");
+    // Handle truncated thinking models where <think> was opened but never closed
+    if (/<think>/i.test(cleaned)) {
+        const idx = cleaned.search(/<think>/i);
+        const afterThink = cleaned.slice(idx);
+        if (!afterThink.includes("{")) {
+            cleaned = cleaned.slice(0, idx);
+        } else {
+            cleaned = cleaned.replace(/<\/?think>/gi, "");
+        }
+    }
+    return cleaned
+        .replace(/```json/gi, "")
         .replace(/```/g, "")
         .trim();
 }
@@ -498,7 +528,7 @@ export async function groqChatTextStream({
 
                 const stream: any = await raceWithTimeoutAndAbort(
                     client.chat.completions.create(requestPayload, signal ? { signal } : undefined),
-                    6000,
+                    12000,
                     `Groq stream init to ${targetModel} timed out`,
                     signal
                 );
@@ -552,7 +582,7 @@ export async function groqChatTextStream({
                     markModelUnsupported(targetModel);
                 } else if (isRateLimitError(err)) {
                     quotaDegraded = true;
-                    markModelRateLimited(targetModel, 60_000);
+                    markModelRateLimited(targetModel, parseRetryAfterMs(err, 15_000));
                     if (process.env.NODE_ENV !== "test" && i + 1 < modelsToTry.length) {
                         await sleepMs(300);
                     }
@@ -577,7 +607,7 @@ export async function groqChatTextStream({
                     model: geminiModel,
                     contents: prompt,
                 }),
-                6000,
+                12000,
                 "Gemini stream init timed out",
                 signal
             );

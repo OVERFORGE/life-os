@@ -1,48 +1,56 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Activity,
   Bed,
   Moon,
   Sun,
   Smile,
   Heart,
-  Zap,
   Brain,
   Dumbbell,
   Footprints,
-  Clock,
-  Flame,
-  Coffee,
-  Utensils,
-  Droplet,
   Hourglass,
   Shield,
   Download,
   Plus,
   ChevronRight,
-  ChevronDown,
-  ChevronUp,
-  Check,
-  X,
-  Play,
-  Trash2,
+  Droplet,
+  Utensils,
   Sparkles,
-  Layers,
-  Calendar,
-  ArrowRight,
   Settings,
-  AlertCircle,
-  FileText,
-  Search,
-  CheckCircle2,
+  ArrowRight,
+  X,
+  CloudOff,
 } from "lucide-react";
 import { getTodayDateString } from "@/utils/date";
 import { useReactiveInvalidation } from "@/features/runtime/hooks/useReactiveInvalidation";
+import {
+  CACHE_TTLS,
+  getCacheEntry,
+  invalidateCacheByTags,
+  setCacheEntry,
+} from "@/lib/clientCache";
+import {
+  getOfflineQueue,
+  getPendingOfflineCount,
+  submitWithOfflineFallback,
+  subscribeOfflineQueue,
+} from "@/lib/offlineSyncQueue";
+import { GymProtocolPanel } from "@/features/vitals/GymProtocolPanel";
+import { NutritionHubPanel } from "@/features/vitals/NutritionHubPanel";
+import type { PhysicalActivityItem } from "@/app/api/vitals/activity/route";
 
 /* ---------------- Types ---------------- */
+
+interface EnergyCheckinItem {
+  timestampUtc: number;
+  energy: number;
+  mood?: number;
+  strain?: number;
+  source?: string;
+}
 
 interface DailyLogData {
   date?: string;
@@ -53,6 +61,7 @@ interface DailyLogData {
     anxiety?: number;
     focus?: number;
     notes?: string;
+    energyCheckins?: EnergyCheckinItem[];
   };
   sleep?: {
     hours?: number;
@@ -70,27 +79,6 @@ interface DailyLogData {
     bodyFeeling?: string;
     painNote?: string;
   };
-  work?: {
-    deepWorkHours?: number;
-    coded?: boolean;
-    executioners?: boolean;
-    studied?: boolean;
-    mainWork?: string;
-  };
-  habits?: {
-    gym?: boolean;
-    reading?: boolean;
-    meditation?: boolean;
-    coding?: boolean;
-    content?: boolean;
-    learning?: boolean;
-    noFap?: boolean;
-  };
-  planning?: {
-    plannedTasks?: number;
-    completedTasks?: number;
-    reasonNotCompleted?: string;
-  };
   reflection?: {
     win?: string;
     mistake?: string;
@@ -100,218 +88,534 @@ interface DailyLogData {
   signals?: Record<string, any>;
 }
 
-interface WorkoutSessionItem {
-  _id: string;
-  splitDayName?: string;
-  workoutType?: string;
-  date: string | Date;
-  dateOnly?: string;
-  durationSeconds: number;
-  calories?: number;
-  exercises?: any[];
-  status?: string;
+interface ActivityPayload {
+  googleFitConnected: boolean;
+  minWalkMinutes: number;
+  activities: PhysicalActivityItem[];
+  summary: {
+    totalCount: number;
+    gymCount: number;
+    walkCount: number;
+    totalMinutes: number;
+  };
 }
 
-interface NutritionDayLog {
-  date: string;
-  meals: Array<{
-    mealType: string;
-    foodItemId?: any;
-    amount: number;
-    macros?: {
-      calories?: number;
-      protein?: number;
-      carbs?: number;
-      fats?: number;
-    };
-  }>;
-  dailyTotals: {
-    calories: number;
-    protein: number;
-    carbs: number;
-    fats: number;
-  };
+const ENERGY_WORDS: Record<number, string> = {
+  1: "Drained",
+  2: "Low",
+  3: "Steady",
+  4: "Sharp",
+  5: "Peak",
+};
+
+const STRESS_WORDS: Record<number, string> = {
+  1: "Calm",
+  2: "Mild",
+  3: "Moderate",
+  4: "Elevated",
+  5: "High",
+};
+
+const MOOD_WORDS: Record<number, string> = {
+  1: "Low",
+  2: "Off",
+  3: "Neutral",
+  4: "Good",
+  5: "Great",
+};
+
+const SLEEP_QUALITY_WORDS: Record<number, string> = {
+  1: "Poor",
+  2: "Light",
+  3: "Okay",
+  4: "Good",
+  5: "Deep",
+};
+
+function energyLabel(score?: number | null): string {
+  if (!score || !Number.isFinite(score)) return "—";
+  const clamped = Math.max(1, Math.min(5, Math.round(score)));
+  return ENERGY_WORDS[clamped] || "Steady";
+}
+
+function stressLabel(score?: number | null): string {
+  if (!score || !Number.isFinite(score)) return "—";
+  const clamped = Math.max(1, Math.min(5, Math.round(score)));
+  return STRESS_WORDS[clamped] || "Calm";
+}
+
+function moodLabel(score?: number | null): string {
+  if (!score || !Number.isFinite(score)) return "—";
+  const clamped = Math.max(1, Math.min(5, Math.round(score)));
+  return MOOD_WORDS[clamped] || "Neutral";
+}
+
+function sleepQualityLabel(score?: number | null): string {
+  if (!score || !Number.isFinite(score)) return "—";
+  const clamped = Math.max(1, Math.min(5, Math.round(score)));
+  return SLEEP_QUALITY_WORDS[clamped] || "Okay";
+}
+
+function formatShortTime(tsMs: number): string {
+  try {
+    return new Date(tsMs).toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+function formatActivityWhen(iso: string, todayStr: string): string {
+  try {
+    const d = new Date(iso);
+    const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
+    const timeStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (dStr === todayStr) return `Today · ${timeStr}`;
+
+    const yest = new Date();
+    yest.setDate(yest.getDate() - 1);
+    const yStr = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(
+      yest.getDate()
+    ).padStart(2, "0")}`;
+    if (dStr === yStr) return `Yesterday · ${timeStr}`;
+
+    const dayStr = d.toLocaleDateString("en-US", { weekday: "short" });
+    return `${dayStr} · ${timeStr}`;
+  } catch {
+    return "";
+  }
+}
+
+function toLocalDateIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
 }
 
 export default function VitalsPage() {
   const router = useRouter();
   const todayStr = useMemo(() => getTodayDateString(), []);
 
-  // View state: "overview" (default) | "gym" | "nutrition"
   const [activeView, setActiveView] = useState<"overview" | "gym" | "nutrition">("overview");
   const [timeframe, setTimeframe] = useState<"today" | "7d" | "30d">("today");
 
-  // Loading & data states
-  const [loading, setLoading] = useState(true);
+  const [isOnline, setIsOnline] = useState(true);
+  const [pendingGymCount, setPendingGymCount] = useState(0);
+  const [pendingNutritionCount, setPendingNutritionCount] = useState(0);
+
   const [todayLog, setTodayLog] = useState<DailyLogData>({});
   const [historyLogs, setHistoryLogs] = useState<DailyLogData[]>([]);
-  const [sessions, setSessions] = useState<WorkoutSessionItem[]>([]);
+  const [activityData, setActivityData] = useState<ActivityPayload | null>(null);
+  const [energyHistory, setEnergyHistory] = useState<any>(null);
+  const [sessions, setSessions] = useState<any[]>([]);
   const [routines, setRoutines] = useState<any[]>([]);
   const [gyms, setGyms] = useState<any[]>([]);
-  const [nutritionLog, setNutritionLog] = useState<NutritionDayLog | null>(null);
+  const [nutritionLog, setNutritionLog] = useState<any | null>(null);
   const [foodLibrary, setFoodLibrary] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [healthContext, setHealthContext] = useState<any>(null);
+  const [userProfile, setUserProfile] = useState<any>(null);
 
-  // Modals
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [isSleepHistoryOpen, setIsSleepHistoryOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
-  const [isAddSessionOpen, setIsAddSessionOpen] = useState(false);
-  const [isAddFoodModalOpen, setIsAddFoodModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [hydrationCount, setHydrationCount] = useState<number>(0);
 
-  // Quick hydration state (0 to 8)
-  const [hydrationCount, setHydrationCount] = useState<number>(3);
-
-  // Checkin Modal Form State
-  const [checkinForm, setCheckinForm] = useState({
-    sleepHours: 7.33,
-    sleepTime: "23:15",
-    wakeTime: "06:35",
-    sleepQuality: 4,
-    morningEnergy: 4,
-    moodScore: 4,
-    moodNote: "Clear head after morning outdoor air.",
-    middayEnergy: 4,
-    middayNote: "",
-    breakfastNote: "Steel-cut oats with almonds & black coffee",
-    dietNote: "",
+  const [checkinForm, setCheckinForm] = useState<{
+    sleepHours: number | "";
+    sleepTime: string;
+    wakeTime: string;
+    sleepQuality: number | "";
+    morningEnergy: number | "";
+    moodScore: number | "";
+    stressScore: number | "";
+    moodNote: string;
+    breakfastNote: string;
+    reflectionWin: string;
+    reflectionBothering: string;
+  }>({
+    sleepHours: "",
+    sleepTime: "",
+    wakeTime: "",
+    sleepQuality: "",
+    morningEnergy: "",
+    moodScore: "",
+    stressScore: "",
+    moodNote: "",
+    breakfastNote: "",
     reflectionWin: "",
-    reflectionLearned: "",
     reflectionBothering: "",
-    stressNote: "",
   });
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
+  }, []);
+
+  const syncCheckinFormFromLog = useCallback((d: DailyLogData) => {
+    const waterVal = d.signals?.water ?? d.signals?.hydration;
+    if (typeof waterVal === "number") {
+      setHydrationCount(Math.min(8, Math.max(0, waterVal)));
+    }
+    setCheckinForm((prev) => ({
+      ...prev,
+      sleepHours: d.sleep?.hours ?? prev.sleepHours,
+      sleepTime: d.sleep?.sleepTime || prev.sleepTime,
+      wakeTime: d.sleep?.wakeTime || prev.wakeTime,
+      sleepQuality: d.sleep?.quality ?? prev.sleepQuality,
+      morningEnergy: d.mental?.energy ?? prev.morningEnergy,
+      moodScore: d.mental?.mood ?? prev.moodScore,
+      stressScore: d.mental?.stress ?? prev.stressScore,
+      moodNote: d.mental?.notes ?? prev.moodNote,
+      breakfastNote: d.physical?.dietNote ?? prev.breakfastNote,
+      reflectionWin: d.reflection?.win ?? prev.reflectionWin,
+      reflectionBothering: d.reflection?.bothering ?? prev.reflectionBothering,
+    }));
+  }, []);
+
+  // Read ?view=gym|nutrition on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const v = new URLSearchParams(window.location.search).get("view");
+    if (v === "gym" || v === "nutrition" || v === "overview") {
+      setActiveView(v);
+    }
+  }, []);
+
+  const switchView = (view: "overview" | "gym" | "nutrition") => {
+    setActiveView(view);
+    if (typeof window !== "undefined") {
+      const url = view === "overview" ? "/vitals" : `/vitals?view=${view}`;
+      window.history.replaceState(null, "", url);
+    }
   };
 
-  /* ---------------- Fetch All Telemetry ---------------- */
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [
-        todayRes,
-        dashRes,
-        sessRes,
-        routRes,
-        invRes,
-        nutRes,
-        libRes,
-        tplRes,
-        healthRes,
-      ] = await Promise.allSettled([
-        fetch("/api/daily-log/today"),
-        fetch("/api/daily-log/dashboard"),
-        fetch("/api/gym/session"),
-        fetch("/api/gym/routines"),
-        fetch("/api/gym/inventory"),
-        fetch(`/api/nutrition/log?date=${todayStr}`),
-        fetch("/api/nutrition/library"),
-        fetch("/api/nutrition/templates"),
-        fetch("/api/health/context"),
-      ]);
+  const refreshQueueCounts = useCallback(() => {
+    setPendingGymCount(getPendingOfflineCount("gym"));
+    setPendingNutritionCount(getPendingOfflineCount("nutrition"));
+  }, []);
 
-      if (todayRes.status === "fulfilled" && todayRes.value.ok) {
-        const d = await todayRes.value.json();
-        if (d && !d.error) {
-          setTodayLog(d);
-          const waterVal = d.signals?.water || d.signals?.hydration;
-          if (typeof waterVal === "number") {
-            setHydrationCount(Math.min(8, Math.max(0, waterVal)));
-          }
-          setCheckinForm((prev) => ({
-            ...prev,
-            sleepHours: d.sleep?.hours ?? prev.sleepHours,
-            sleepTime: d.sleep?.sleepTime || prev.sleepTime,
-            wakeTime: d.sleep?.wakeTime || prev.wakeTime,
-            sleepQuality: d.sleep?.quality || prev.sleepQuality,
-            morningEnergy: d.mental?.energy ?? prev.morningEnergy,
-            moodScore: d.mental?.mood ?? prev.moodScore,
-            moodNote: d.mental?.notes || prev.moodNote,
-            breakfastNote: d.physical?.dietNote || prev.breakfastNote,
-            reflectionWin: d.reflection?.win || prev.reflectionWin,
-            reflectionLearned: d.reflection?.learned || prev.reflectionLearned,
-            reflectionBothering: d.reflection?.bothering || prev.reflectionBothering,
-          }));
-        }
-      }
+  const useIsomorphicLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-      if (dashRes.status === "fulfilled" && dashRes.value.ok) {
-        const d = await dashRes.value.json();
-        if (Array.isArray(d)) setHistoryLogs(d);
-      }
+  useIsomorphicLayoutEffect(() => {
+    setIsOnline(typeof navigator === "undefined" ? true : navigator.onLine);
+    refreshQueueCounts();
 
-      if (sessRes.status === "fulfilled" && sessRes.value.ok) {
-        const d = await sessRes.value.json();
-        if (Array.isArray(d)) setSessions(d);
-      }
-
-      if (routRes.status === "fulfilled" && routRes.value.ok) {
-        const d = await routRes.value.json();
-        if (Array.isArray(d)) setRoutines(d);
-      }
-
-      if (invRes.status === "fulfilled" && invRes.value.ok) {
-        const d = await invRes.value.json();
-        setGyms(d.userGyms || []);
-      }
-
-      if (nutRes.status === "fulfilled" && nutRes.value.ok) {
-        const d = await nutRes.value.json();
-        if (d.success && d.log) setNutritionLog(d.log);
-      }
-
-      if (libRes.status === "fulfilled" && libRes.value.ok) {
-        const d = await libRes.value.json();
-        if (d.foods && Array.isArray(d.foods)) setFoodLibrary(d.foods);
-      }
-
-      if (tplRes.status === "fulfilled" && tplRes.value.ok) {
-        const d = await tplRes.value.json();
-        if (d.templates && Array.isArray(d.templates)) setTemplates(d.templates);
-      }
-
-      if (healthRes.status === "fulfilled" && healthRes.value.ok) {
-        const d = await healthRes.value.json();
-        if (d.success && d.data) setHealthContext(d.data);
-      }
-    } catch (e) {
-      console.error("[Vitals] Load telemetry error:", e);
-    } finally {
-      setLoading(false);
+    const cToday = getCacheEntry<DailyLogData>("vitals:today");
+    if (cToday?.data) {
+      setTodayLog(cToday.data);
+      syncCheckinFormFromLog(cToday.data);
     }
-  }, [todayStr]);
+
+    const cHistory = getCacheEntry<DailyLogData[]>("vitals:history");
+    if (cHistory?.data) setHistoryLogs(cHistory.data);
+
+    const cActivity = getCacheEntry<ActivityPayload>("vitals:activity");
+    if (cActivity?.data) setActivityData(cActivity.data);
+
+    const cEnergy = getCacheEntry<any>("vitals:energy-1d");
+    if (cEnergy?.data) setEnergyHistory(cEnergy.data);
+
+    const cSessions = getCacheEntry<any[]>("gym:sessions");
+    if (cSessions?.data) setSessions(cSessions.data);
+
+    const cRoutines = getCacheEntry<any[]>("gym:routines");
+    if (cRoutines?.data) setRoutines(cRoutines.data);
+
+    const cInv = getCacheEntry<any>("gym:inventory");
+    if (cInv?.data?.userGyms) setGyms(cInv.data.userGyms);
+
+    const cNut = getCacheEntry<any>(`nutrition:log:${todayStr}`);
+    if (cNut?.data) setNutritionLog(cNut.data);
+
+    const cLib = getCacheEntry<any[]>("nutrition:library");
+    if (cLib?.data) setFoodLibrary(cLib.data);
+
+    const cTpl = getCacheEntry<any[]>("nutrition:templates");
+    if (cTpl?.data) setTemplates(cTpl.data);
+
+    const cHealth = getCacheEntry<any>("vitals:health-context");
+    if (cHealth?.data) setHealthContext(cHealth.data);
+
+    const cUser = getCacheEntry<any>("settings:user");
+    if (cUser?.data) setUserProfile(cUser.data);
+  }, [todayStr, refreshQueueCounts, syncCheckinFormFromLog]);
 
   useEffect(() => {
-    loadData();
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const unsubQueue = subscribeOfflineQueue(refreshQueueCounts);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      unsubQueue();
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [refreshQueueCounts]);
+
+  const loadData = useCallback(
+    async (force = false) => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const daysParam = timeframe === "30d" ? 30 : 7;
+
+      const tasks: Array<Promise<void>> = [];
+
+      const need = (key: string) => force || !getCacheEntry(key)?.isFresh;
+
+      if (need("vitals:today")) {
+        tasks.push(
+          fetch("/api/daily-log/today")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d && !d.error) {
+                setTodayLog(d);
+                syncCheckinFormFromLog(d);
+                setCacheEntry("vitals:today", d, {
+                  ...CACHE_TTLS.vitals,
+                  tags: ["daily-log", "vitals", "dashboard"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("vitals:history")) {
+        tasks.push(
+          fetch("/api/daily-log/dashboard")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (Array.isArray(d)) {
+                setHistoryLogs(d);
+                setCacheEntry("vitals:history", d, {
+                  ...CACHE_TTLS.vitals,
+                  tags: ["daily-log", "vitals"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("vitals:activity")) {
+        tasks.push(
+          fetch(`/api/vitals/activity?days=${daysParam}&timezone=${encodeURIComponent(tz)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.ok) {
+                setActivityData(d);
+                setCacheEntry("vitals:activity", d, {
+                  ...CACHE_TTLS.activity,
+                  tags: ["activity", "gym", "vitals", "health"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("vitals:energy-1d")) {
+        tasks.push(
+          fetch(`/api/telemetry/energy-history?range=1d&timezone=${encodeURIComponent(tz)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d) {
+                setEnergyHistory(d);
+                setCacheEntry("vitals:energy-1d", d, {
+                  ...CACHE_TTLS.telemetry,
+                  tags: ["telemetry", "daily-log", "vitals", "dashboard"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("gym:sessions")) {
+        tasks.push(
+          fetch("/api/gym/session")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (Array.isArray(d)) {
+                setSessions(d);
+                setCacheEntry("gym:sessions", d, {
+                  ...CACHE_TTLS.gym,
+                  tags: ["gym", "vitals", "activity"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("gym:routines")) {
+        tasks.push(
+          fetch("/api/gym/routines")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (Array.isArray(d)) {
+                setRoutines(d);
+                setCacheEntry("gym:routines", d, {
+                  ...CACHE_TTLS.gym,
+                  tags: ["gym", "vitals"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("gym:inventory")) {
+        tasks.push(
+          fetch("/api/gym/inventory")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d) {
+                setGyms(d.userGyms || []);
+                setCacheEntry("gym:inventory", d, {
+                  ...CACHE_TTLS.gym,
+                  tags: ["gym", "vitals"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need(`nutrition:log:${todayStr}`)) {
+        tasks.push(
+          fetch(`/api/nutrition/log?date=${todayStr}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.success) {
+                const nextLog = d.log || {
+                  date: todayStr,
+                  meals: [],
+                  dailyTotals: { calories: 0, protein: 0, carbs: 0, fats: 0 },
+                };
+                setNutritionLog(nextLog);
+                setCacheEntry(`nutrition:log:${todayStr}`, nextLog, {
+                  ...CACHE_TTLS.nutrition,
+                  tags: ["nutrition", "vitals", "daily-log"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("nutrition:library")) {
+        tasks.push(
+          fetch("/api/nutrition/library")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.foods && Array.isArray(d.foods)) {
+                setFoodLibrary(d.foods);
+                setCacheEntry("nutrition:library", d.foods, {
+                  ...CACHE_TTLS.nutrition,
+                  tags: ["nutrition", "vitals"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("nutrition:templates")) {
+        tasks.push(
+          fetch("/api/nutrition/templates")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.templates && Array.isArray(d.templates)) {
+                setTemplates(d.templates);
+                setCacheEntry("nutrition:templates", d.templates, {
+                  ...CACHE_TTLS.nutrition,
+                  tags: ["nutrition", "vitals"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("vitals:health-context")) {
+        tasks.push(
+          fetch("/api/health/context")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.success && d.data) {
+                setHealthContext(d.data);
+                setCacheEntry("vitals:health-context", d.data, {
+                  ...CACHE_TTLS.vitals,
+                  tags: ["health", "vitals", "nutrition"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      await Promise.allSettled(tasks);
+    },
+    [todayStr, timeframe, syncCheckinFormFromLog]
+  );
+
+  useEffect(() => {
+    void loadData(false);
   }, [loadData]);
 
   useReactiveInvalidation({
-    tags: ["daily-log", "dashboard", "world", "nutrition", "health"],
-    onInvalidate: loadData,
+    tags: ["daily-log", "dashboard", "world", "nutrition", "health", "gym", "telemetry", "activity", "all"],
+    onInvalidate: () => {
+      void loadData(true);
+    },
   });
+
+  useEffect(() => {
+    const onOfflineSynced = () => {
+      refreshQueueCounts();
+      void loadData(true);
+    };
+    window.addEventListener("lifeos:offline-synced", onOfflineSynced);
+    return () => window.removeEventListener("lifeos:offline-synced", onOfflineSynced);
+  }, [loadData, refreshQueueCounts]);
 
   /* ---------------- Hydration Click ---------------- */
   const handleSetHydration = async (count: number) => {
     setHydrationCount(count);
-    showToast(`Hydration logged: ${count} glasses`);
-    try {
-      await fetch("/api/signals/log", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          date: todayStr,
-          key: "water",
-          value: count,
-        }),
-      });
-    } catch (e) {
-      console.error("Hydration sync error:", e);
-    }
+    const updatedToday: DailyLogData = {
+      ...todayLog,
+      signals: { ...(todayLog.signals || {}), water: count },
+    };
+    setTodayLog(updatedToday);
+    setCacheEntry("vitals:today", updatedToday, {
+      ...CACHE_TTLS.vitals,
+      tags: ["daily-log", "vitals", "dashboard"],
+    });
+
+    const res = await submitWithOfflineFallback({
+      domain: "vitals",
+      endpoint: "/api/signals/log",
+      method: "POST",
+      body: { date: todayStr, key: "water", value: count },
+      coalesceKey: `hydration:${todayStr}`,
+      invalidateTags: ["daily-log", "vitals", "dashboard"],
+    });
+    showToast(
+      res.queuedOffline
+        ? `Hydration logged: ${count} glasses (saved offline)`
+        : `Hydration logged: ${count} glasses`
+    );
   };
 
   /* ---------------- Submit Check-in Form ---------------- */
@@ -319,44 +623,80 @@ export default function VitalsPage() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      const payload = {
-        sleep: {
-          hours: Number(checkinForm.sleepHours) || 7.33,
-          sleepTime: checkinForm.sleepTime,
-          wakeTime: checkinForm.wakeTime,
-          quality: Number(checkinForm.sleepQuality) || 4,
-        },
-        mental: {
-          energy: Number(checkinForm.morningEnergy) || 4,
-          mood: Number(checkinForm.moodScore) || 4,
-          notes: checkinForm.moodNote,
-        },
-        physical: {
-          dietNote: checkinForm.breakfastNote,
-        },
-        reflection: {
-          win: checkinForm.reflectionWin,
-          learned: checkinForm.reflectionLearned,
-          bothering: checkinForm.reflectionBothering,
-        },
-      };
+      const sleepPayload: Record<string, any> = { morningQualityScale: 5 };
+      if (checkinForm.sleepHours !== "" && Number.isFinite(Number(checkinForm.sleepHours))) {
+        sleepPayload.hours = Number(checkinForm.sleepHours);
+      }
+      if (checkinForm.sleepTime) sleepPayload.sleepTime = checkinForm.sleepTime;
+      if (checkinForm.wakeTime) sleepPayload.wakeTime = checkinForm.wakeTime;
+      if (checkinForm.sleepQuality !== "" && Number.isFinite(Number(checkinForm.sleepQuality))) {
+        sleepPayload.quality = Number(checkinForm.sleepQuality);
+      }
 
-      const res = await fetch("/api/daily-log/today", {
+      const mentalPayload: Record<string, any> = { scaleVersion: 5 };
+      if (checkinForm.morningEnergy !== "" && Number.isFinite(Number(checkinForm.morningEnergy))) {
+        mentalPayload.energy = Number(checkinForm.morningEnergy);
+      }
+      if (checkinForm.moodScore !== "" && Number.isFinite(Number(checkinForm.moodScore))) {
+        mentalPayload.mood = Number(checkinForm.moodScore);
+      }
+      if (checkinForm.stressScore !== "" && Number.isFinite(Number(checkinForm.stressScore))) {
+        mentalPayload.stress = Number(checkinForm.stressScore);
+      }
+      if (checkinForm.moodNote) mentalPayload.notes = checkinForm.moodNote;
+
+      const payload: Record<string, any> = {};
+      if (Object.keys(sleepPayload).length > 1) payload.sleep = sleepPayload;
+      if (Object.keys(mentalPayload).length > 1) payload.mental = mentalPayload;
+      if (checkinForm.breakfastNote) {
+        payload.physical = { dietNote: checkinForm.breakfastNote };
+      }
+      if (checkinForm.reflectionWin || checkinForm.reflectionBothering) {
+        payload.reflection = {
+          ...(checkinForm.reflectionWin ? { win: checkinForm.reflectionWin } : {}),
+          ...(checkinForm.reflectionBothering
+            ? { bothering: checkinForm.reflectionBothering }
+            : {}),
+        };
+      }
+
+      const optimisticToday: DailyLogData = {
+        ...todayLog,
+        date: todayStr,
+        ...(payload.sleep ? { sleep: { ...(todayLog.sleep || {}), ...payload.sleep } } : {}),
+        ...(payload.mental ? { mental: { ...(todayLog.mental || {}), ...payload.mental } } : {}),
+        ...(payload.physical
+          ? { physical: { ...(todayLog.physical || {}), ...payload.physical } }
+          : {}),
+        ...(payload.reflection
+          ? { reflection: { ...(todayLog.reflection || {}), ...payload.reflection } }
+          : {}),
+      };
+      setTodayLog(optimisticToday);
+      setCacheEntry("vitals:today", optimisticToday, {
+        ...CACHE_TTLS.vitals,
+        tags: ["daily-log", "vitals", "dashboard"],
+      });
+
+      const res = await submitWithOfflineFallback({
+        domain: "vitals",
+        endpoint: "/api/daily-log/today",
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: payload,
+        coalesceKey: `daily_log:${todayStr}`,
+        invalidateTags: ["daily-log", "vitals", "telemetry", "dashboard", "world"],
       });
 
       if (res.ok) {
-        showToast("Check-in saved successfully!");
+        invalidateCacheByTags(["daily-log", "vitals", "telemetry", "dashboard", "world"]);
         setIsCheckInOpen(false);
-        await loadData();
+        showToast(res.queuedOffline ? "Check-in saved offline" : "Check-in saved");
+        if (!res.queuedOffline) {
+          void loadData(true);
+        }
       } else {
-        showToast("Error saving check-in");
+        showToast(res.error || "Error saving check-in");
       }
-    } catch (e) {
-      console.error(e);
-      showToast("Error saving check-in");
     } finally {
       setIsSubmitting(false);
     }
@@ -369,7 +709,7 @@ export default function VitalsPage() {
       userTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       todayLog,
       recentHistory: historyLogs,
-      recentWorkoutSessions: sessions.slice(0, 20),
+      recentActivity: activityData?.activities || [],
       todayNutrition: nutritionLog,
       healthContext,
     };
@@ -380,30 +720,30 @@ export default function VitalsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `lifeos-vitals-sovereign-${todayStr}.json`;
+    a.download = `lifeos-vitals-${todayStr}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast("Wellbeing log exported");
+    showToast("Vitals exported");
   };
 
-  /* ---------------- Sleep 7-day Horizon Stats ---------------- */
+  /* ---------------- Derived Sleep Telemetry (Real Only) ---------------- */
   const sleepHorizon = useMemo(() => {
-    // Generate last 7 days keys
-    const days: { dayLetter: string; dateStr: string; hours: number; isToday: boolean }[] = [];
+    const days: { dayLetter: string; dateStr: string; hours: number | null; isToday: boolean }[] =
+      [];
     const now = new Date();
 
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now);
       d.setDate(now.getDate() - i);
-      const iso = d.toISOString().split("T")[0];
+      const iso = toLocalDateIso(d);
       const dayLetter = ["S", "M", "T", "W", "T", "F", "S"][d.getDay()];
 
-      let hours = 0;
+      let hours: number | null = null;
       if (iso === todayStr) {
-        hours = todayLog.sleep?.hours ?? 7.33;
+        hours = typeof todayLog.sleep?.hours === "number" ? todayLog.sleep.hours : null;
       } else {
         const found = historyLogs.find((h) => h.date === iso);
-        hours = found?.sleep?.hours ?? (6.5 + ((i * 7) % 2) * 0.7);
+        hours = typeof found?.sleep?.hours === "number" ? found.sleep.hours : null;
       }
 
       days.push({
@@ -414,41 +754,98 @@ export default function VitalsPage() {
       });
     }
 
-    const total = days.reduce((acc, curr) => acc + curr.hours, 0);
-    const avg = total / days.length;
+    const logged = days.filter((d) => d.hours !== null) as Array<{ hours: number }>;
+    if (logged.length === 0) {
+      return { days, avgDisplay: "No data" };
+    }
+    const avg = logged.reduce((acc, c) => acc + c.hours, 0) / logged.length;
     const avgH = Math.floor(avg);
     const avgM = Math.round((avg - avgH) * 60);
-
-    return { days, avgH, avgM };
+    return { days, avgDisplay: `${avgH}h ${avgM}m` };
   }, [historyLogs, todayLog, todayStr]);
 
-  /* ---------------- Formatted Sleep Time Display ---------------- */
   const sleepHoursDisplay = useMemo(() => {
-    const hVal = todayLog.sleep?.hours ?? 7.33;
+    const hVal = todayLog.sleep?.hours;
+    if (typeof hVal !== "number" || !Number.isFinite(hVal)) return "—";
     const hrs = Math.floor(hVal);
     const mins = Math.round((hVal - hrs) * 60);
     return `${hrs}h ${mins.toString().padStart(2, "0")}m`;
   }, [todayLog]);
 
   const sleepRangeDisplay = useMemo(() => {
-    const asleep = todayLog.sleep?.sleepTime || "23:15";
-    const awake = todayLog.sleep?.wakeTime || "06:35";
-    return `Asleep ${asleep} • Awake ${awake}`;
+    const asleep = todayLog.sleep?.sleepTime;
+    const awake = todayLog.sleep?.wakeTime;
+    if (asleep && awake) return `${asleep} – ${awake}`;
+    if (asleep) return `Bed ${asleep}`;
+    if (awake) return `Woke ${awake}`;
+    return "Not logged";
   }, [todayLog]);
 
-  /* ---------------- Mood / Energy Labels ---------------- */
-  const moodRatingText = useMemo(() => {
-    const score = todayLog.mental?.mood ?? 4;
-    if (score >= 4) return "Calm";
-    if (score === 3) return "Focused";
-    return "Reflective";
+  /* ---------------- Derived Energy, Stress & Mood Telemetry (Real Only) ---------------- */
+  const energyCheckinsToday = useMemo(() => {
+    const raw = Array.isArray(todayLog.mental?.energyCheckins)
+      ? [...todayLog.mental!.energyCheckins]
+      : [];
+    return raw.sort((a, b) => b.timestampUtc - a.timestampUtc);
   }, [todayLog]);
 
-  const energyLevel = useMemo(() => {
-    return todayLog.mental?.energy ?? 4;
-  }, [todayLog]);
+  const latestEnergyScore = useMemo(() => {
+    if (energyCheckinsToday.length > 0) return energyCheckinsToday[0].energy;
+    if (typeof todayLog.mental?.energy === "number") return todayLog.mental.energy;
+    const pct = energyHistory?.summary?.currentEnergyPct;
+    if (typeof pct === "number") return Math.max(1, Math.min(5, Math.round((pct / 100) * 4 + 1)));
+    return null;
+  }, [energyCheckinsToday, todayLog, energyHistory]);
 
-  /* ---------------- Formatted Date Header ---------------- */
+  const latestStressScore = useMemo(() => {
+    const withStrain = energyCheckinsToday.find((c) => typeof c.strain === "number");
+    if (withStrain?.strain) return withStrain.strain;
+    if (typeof todayLog.mental?.stress === "number") return todayLog.mental.stress;
+    return null;
+  }, [energyCheckinsToday, todayLog]);
+
+  const latestMoodScore = useMemo(() => {
+    const withMood = energyCheckinsToday.find((c) => typeof c.mood === "number");
+    if (withMood?.mood) return withMood.mood;
+    if (typeof todayLog.mental?.mood === "number") return todayLog.mental.mood;
+    return null;
+  }, [energyCheckinsToday, todayLog]);
+
+  /* ---------------- Merged Physical Activity (Backend + Offline Queue) ---------------- */
+  const mergedActivities = useMemo<PhysicalActivityItem[]>(() => {
+    const base = activityData?.activities || [];
+    const queuedGym: PhysicalActivityItem[] = getOfflineQueue()
+      .filter((q) => q.domain === "gym" && q.endpoint === "/api/gym/session" && q.method === "POST")
+      .map((q) => {
+        const b = (q.body || {}) as any;
+        const iso = new Date(q.createdAt).toISOString();
+        return {
+          id: q.id,
+          source: "offline",
+          kind: "gym",
+          title: b.splitDayName || b.workoutType || "Gym Session",
+          startTimeIso: iso,
+          dateOnly: iso.slice(0, 10),
+          durationMinutes: Math.max(1, Math.round((b.durationSeconds || 0) / 60)),
+          exercisesCount: Array.isArray(b.exercises) ? b.exercises.length : 0,
+          pendingSync: true,
+        };
+      });
+
+    return [...queuedGym, ...base].sort(
+      (a, b) => new Date(b.startTimeIso).getTime() - new Date(a.startTimeIso).getTime()
+    );
+  }, [activityData, pendingGymCount]);
+
+  const activityCounts = useMemo(() => {
+    const gymCount = mergedActivities.filter((a) => a.kind === "gym").length;
+    const walkCount = mergedActivities.filter((a) => a.kind === "walk").length;
+    return { gymCount, walkCount };
+  }, [mergedActivities]);
+
+  const calorieTarget =
+    userProfile?.targetCalories || userProfile?.maintenanceCalories || 2200;
+
   const formattedTodayDate = useMemo(() => {
     return new Date().toLocaleDateString("en-US", {
       month: "short",
@@ -456,9 +853,41 @@ export default function VitalsPage() {
     });
   }, []);
 
+  const topSummarySentence = useMemo(() => {
+    const parts: string[] = [];
+    if (sleepHoursDisplay !== "—") {
+      parts.push(`${sleepHoursDisplay} sleep logged`);
+    }
+    if (latestEnergyScore !== null) {
+      parts.push(`energy is ${energyLabel(latestEnergyScore).toLowerCase()}`);
+    }
+    if (latestStressScore !== null) {
+      parts.push(`stress is ${stressLabel(latestStressScore).toLowerCase()}`);
+    }
+    if (mergedActivities.length > 0) {
+      parts.push(
+        `${activityCounts.gymCount} ${
+          activityCounts.gymCount === 1 ? "workout" : "workouts"
+        } and ${activityCounts.walkCount} ${
+          activityCounts.walkCount === 1 ? "walk" : "walks"
+        } in the last ${timeframe === "30d" ? "30" : "7"} days`
+      );
+    }
+    if (parts.length === 0) {
+      return "Log a check-in, workout, or meal to see today's vitals.";
+    }
+    return parts.join(" · ") + ".";
+  }, [
+    sleepHoursDisplay,
+    latestEnergyScore,
+    latestStressScore,
+    mergedActivities.length,
+    activityCounts,
+    timeframe,
+  ]);
+
   return (
     <div className="flex-1 h-full w-full overflow-y-auto bg-[#111113] text-[#F7F5F0] custom-h-scrollbar font-sans selection:bg-[#D98B2B]/30 select-none">
-      
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed top-5 right-5 z-50 bg-[#17171A] border border-[#D98B2B]/60 text-[#F7F5F0] text-xs px-4 py-2.5 rounded-full shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
@@ -467,28 +896,28 @@ export default function VitalsPage() {
         </div>
       )}
 
-      {/* Main Canvas Container */}
       <div className="max-w-[1280px] mx-auto px-6 py-6 md:py-8 flex flex-col gap-6">
-
-        {/* ========================================================= */}
-        {/* TOP BAR / HEADER                                          */}
-        {/* ========================================================= */}
+        {/* TOP BAR */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-          
-          {/* Title + Sub-navigation Tabs */}
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-6 flex-wrap">
             <div className="flex items-center gap-2.5">
               <span className="w-2 h-2 rounded-full bg-[#D98B2B] shadow-[0_0_8px_#D98B2B]" />
               <h1 className="text-xl md:text-2xl font-bold tracking-tight text-[#F7F5F0]">
                 Vitals
               </h1>
+              {!isOnline && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] font-medium text-[#ffb86c]">
+                  <CloudOff size={11} />
+                  Offline
+                </span>
+              )}
             </div>
 
-            {/* Sub-navigation: Overview | Gym Protocol | Nutrition Hub */}
             <div className="flex items-center bg-[#17171A] border border-[#23242A] p-1 rounded-full text-xs">
               <button
-                onClick={() => setActiveView("overview")}
-                className={`px-3.5 py-1.5 rounded-full font-medium transition-all ${
+                type="button"
+                onClick={() => switchView("overview")}
+                className={`px-3.5 py-1.5 rounded-full font-medium transition-all cursor-pointer ${
                   activeView === "overview"
                     ? "bg-[#23242A] text-[#F7F5F0] shadow-sm font-semibold"
                     : "text-[#85827A] hover:text-[#F7F5F0]"
@@ -497,8 +926,9 @@ export default function VitalsPage() {
                 Overview
               </button>
               <button
-                onClick={() => setActiveView("gym")}
-                className={`px-3.5 py-1.5 rounded-full font-medium transition-all ${
+                type="button"
+                onClick={() => switchView("gym")}
+                className={`px-3.5 py-1.5 rounded-full font-medium transition-all cursor-pointer ${
                   activeView === "gym"
                     ? "bg-[#23242A] text-[#D98B2B] shadow-sm font-semibold"
                     : "text-[#85827A] hover:text-[#F7F5F0]"
@@ -507,8 +937,9 @@ export default function VitalsPage() {
                 Gym Protocol
               </button>
               <button
-                onClick={() => setActiveView("nutrition")}
-                className={`px-3.5 py-1.5 rounded-full font-medium transition-all ${
+                type="button"
+                onClick={() => switchView("nutrition")}
+                className={`px-3.5 py-1.5 rounded-full font-medium transition-all cursor-pointer ${
                   activeView === "nutrition"
                     ? "bg-[#23242A] text-[#D98B2B] shadow-sm font-semibold"
                     : "text-[#85827A] hover:text-[#F7F5F0]"
@@ -519,44 +950,26 @@ export default function VitalsPage() {
             </div>
           </div>
 
-          {/* Right Filters & Check-in CTA */}
           <div className="flex items-center gap-3">
-            {/* Timeframe Tabs */}
             <div className="flex items-center bg-[#17171A] border border-[#23242A] p-1 rounded-full text-xs">
-              <button
-                onClick={() => setTimeframe("today")}
-                className={`px-3 py-1 rounded-full transition-all ${
-                  timeframe === "today"
-                    ? "bg-[#23242A] text-[#F7F5F0] font-medium"
-                    : "text-[#85827A] hover:text-[#F7F5F0]"
-                }`}
-              >
-                Today
-              </button>
-              <button
-                onClick={() => setTimeframe("7d")}
-                className={`px-3 py-1 rounded-full transition-all ${
-                  timeframe === "7d"
-                    ? "bg-[#23242A] text-[#F7F5F0] font-medium"
-                    : "text-[#85827A] hover:text-[#F7F5F0]"
-                }`}
-              >
-                Last 7 Days
-              </button>
-              <button
-                onClick={() => setTimeframe("30d")}
-                className={`px-3 py-1 rounded-full transition-all ${
-                  timeframe === "30d"
-                    ? "bg-[#23242A] text-[#F7F5F0] font-medium"
-                    : "text-[#85827A] hover:text-[#F7F5F0]"
-                }`}
-              >
-                30 Days
-              </button>
+              {(["today", "7d", "30d"] as const).map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setTimeframe(tf)}
+                  className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    timeframe === tf
+                      ? "bg-[#23242A] text-[#F7F5F0] font-medium"
+                      : "text-[#85827A] hover:text-[#F7F5F0]"
+                  }`}
+                >
+                  {tf === "today" ? "Today" : tf === "7d" ? "7 Days" : "30 Days"}
+                </button>
+              ))}
             </div>
 
-            {/* Check In Action Button */}
             <button
+              type="button"
               onClick={() => setIsCheckInOpen(true)}
               className="px-4 py-1.5 rounded-full bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
             >
@@ -567,161 +980,109 @@ export default function VitalsPage() {
         </div>
 
         {/* ========================================================= */}
-        {/* VIEW 1: OVERVIEW (Screenshot 1 & 2 Replication)           */}
+        {/* VIEW 1: OVERVIEW                                          */}
         {/* ========================================================= */}
         {activeView === "overview" && (
           <div className="flex flex-col gap-6">
-
-            {/* ----------------------------------------------------- */}
-            {/* BANNER: TODAY'S GROUNDED OBSERVATION                  */}
-            {/* ----------------------------------------------------- */}
+            {/* SUMMARY BANNER */}
             <div className="relative w-full bg-[#17171A] border border-[#23242A] rounded-2xl p-5 md:p-6 overflow-hidden shadow-xl">
-              
-              {/* Subtle background coordinate grid lines */}
-              <div
-                className="absolute inset-0 pointer-events-none opacity-30"
-                style={{
-                  backgroundImage: `
-                    linear-gradient(to right, rgba(217, 139, 43, 0.05) 1px, transparent 1px),
-                    linear-gradient(to bottom, rgba(217, 139, 43, 0.05) 1px, transparent 1px)
-                  `,
-                  backgroundSize: "32px 32px",
-                }}
-              />
-
               <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                
-                {/* Left Observation Text */}
-                <div className="lg:col-span-7 flex flex-col gap-3">
+                <div className="lg:col-span-7 flex flex-col gap-2">
                   <div className="flex items-center gap-2">
                     <Sparkles size={14} className="text-[#D98B2B]" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-[#D98B2B]">
-                      TODAY&apos;S GROUNDED OBSERVATION
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[#D98B2B]">
+                      Today
                     </span>
-                    <span className="text-xs text-[#85827A]">
-                      · Self-Reported &amp; Local Logs
-                    </span>
+                    <span className="text-xs text-[#85827A]">· {formattedTodayDate}</span>
                   </div>
-
                   <p className="text-sm md:text-[15px] text-[#D8D5CD] leading-relaxed">
-                    You logged {sleepHoursDisplay} of sleep last night and reported steady morning energy. Physical activity was recorded yesterday, with an evening walk planned today.
+                    {topSummarySentence}
                   </p>
-
-                  <div className="flex flex-wrap items-center gap-4 text-xs text-[#85827A] pt-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#D98B2B]" />
-                      <span>Circadian cadence intact</span>
-                    </div>
-                    <span className="text-[#32343D]">/</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#85827A]" />
-                      <span>No elevated friction noted</span>
-                    </div>
-                  </div>
                 </div>
 
-                {/* Right 3 Metric Blocks */}
                 <div className="lg:col-span-5 grid grid-cols-3 gap-3 border-t lg:border-t-0 lg:border-l border-[#23242A] pt-4 lg:pt-0 lg:pl-6">
-                  
-                  {/* SLEEP REST */}
+                  {/* SLEEP */}
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-1.5 text-xs text-[#85827A]">
-                      <span className="uppercase text-[11px] font-semibold tracking-wider">SLEEP REST</span>
+                      <span className="uppercase text-[11px] font-semibold tracking-wider">
+                        Sleep
+                      </span>
                       <Moon size={12} className="text-[#D98B2B]" />
                     </div>
                     <div className="text-base md:text-lg font-bold text-[#F7F5F0]">
                       {sleepHoursDisplay}
                     </div>
                     <div className="text-[11px] text-[#85827A] font-mono">
-                      {todayLog.sleep?.sleepTime || "23:15"} – {todayLog.sleep?.wakeTime || "06:35"}
-                    </div>
-                    <div className="text-[10px] text-[#66635B] mt-0.5">
-                      Steady schedule
+                      {sleepRangeDisplay}
                     </div>
                   </div>
 
-                  {/* MORNING ENERGY */}
+                  {/* ENERGY */}
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-1.5 text-xs text-[#85827A]">
-                      <span className="uppercase text-[11px] font-semibold tracking-wider">MORNING ENERGY</span>
+                      <span className="uppercase text-[11px] font-semibold tracking-wider">
+                        Energy
+                      </span>
                       <Sun size={12} className="text-[#D98B2B]" />
                     </div>
                     <div className="text-base md:text-lg font-bold text-[#F7F5F0]">
-                      {energyLevel} / 5
+                      {energyLabel(latestEnergyScore)}
                     </div>
                     <div className="text-[11px] text-[#85827A] font-mono">
-                      Recorded 09:15
-                    </div>
-                    <div className="text-[10px] text-[#66635B] mt-0.5">
-                      High · Clear head
+                      {latestEnergyScore !== null ? `${latestEnergyScore} / 5` : "Not logged"}
                     </div>
                   </div>
 
-                  {/* MOOD & STRESS */}
+                  {/* STRESS */}
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-1.5 text-xs text-[#85827A]">
-                      <span className="uppercase text-[11px] font-semibold tracking-wider">MOOD &amp; STRESS</span>
+                      <span className="uppercase text-[11px] font-semibold tracking-wider">
+                        Stress
+                      </span>
                       <Smile size={12} className="text-[#D98B2B]" />
                     </div>
                     <div className="text-base md:text-lg font-bold text-[#F7F5F0]">
-                      {moodRatingText}
+                      {stressLabel(latestStressScore)}
                     </div>
                     <div className="text-[11px] text-[#85827A] font-mono">
-                      Low friction
-                    </div>
-                    <div className="text-[10px] text-[#66635B] mt-0.5">
-                      Grounded focus
+                      {latestStressScore !== null ? `${latestStressScore} / 5` : "Not logged"}
                     </div>
                   </div>
-
                 </div>
-
               </div>
             </div>
 
-            {/* ----------------------------------------------------- */}
-            {/* GRID 2x3: 6 CORE TELEMETRY CARDS                      */}
-            {/* ----------------------------------------------------- */}
+            {/* 2x3 CORE TELEMETRY CARDS */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-
               {/* CARD 1: Sleep & Rest */}
               <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
                 <div className="flex flex-col gap-4">
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Bed size={16} />
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-[#F7F5F0]">Sleep &amp; Rest</h3>
-                        <p className="text-[10px] text-[#85827A] uppercase tracking-wider font-mono">
-                          SELF-REPORTED · LOCAL BEDTIME
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Sleep &amp; Rest</h3>
                     </div>
                     <span className="text-xs text-[#85827A] font-medium">
                       {formattedTodayDate}
                     </span>
                   </div>
 
-                  {/* Big Number & Sub stats */}
                   <div className="flex items-baseline justify-between pt-2">
                     <div>
                       <div className="text-3xl font-extrabold text-[#F7F5F0] tracking-tight">
                         {sleepHoursDisplay}
                       </div>
-                      <p className="text-xs text-[#85827A] mt-1 font-mono">
-                        {sleepRangeDisplay}
-                      </p>
+                      <p className="text-xs text-[#85827A] mt-1 font-mono">{sleepRangeDisplay}</p>
                     </div>
 
                     <div className="text-right">
                       <div className="text-[10px] uppercase tracking-wider text-[#85827A] font-mono">
-                        TARGET RANGE
+                        Quality
                       </div>
                       <div className="text-xs font-semibold text-[#D8D5CD] mt-0.5">
-                        7.0h – 8.0h
+                        {sleepQualityLabel(todayLog.sleep?.quality)}
                       </div>
                     </div>
                   </div>
@@ -730,28 +1091,44 @@ export default function VitalsPage() {
                   <div className="pt-2 flex flex-col gap-2">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="uppercase text-[10px] font-bold tracking-wider text-[#85827A] font-mono">
-                        7-DAY HORIZON
+                        Last 7 Days
                       </span>
                       <span className="text-[#85827A] text-[11px] font-mono">
-                        Avg {sleepHorizon.avgH}h {sleepHorizon.avgM}m
+                        Avg {sleepHorizon.avgDisplay}
                       </span>
                     </div>
 
                     <div className="flex items-end justify-between gap-1.5 h-16 pt-2">
                       {sleepHorizon.days.map((d, idx) => {
-                        const heightPct = Math.min(100, Math.max(20, (d.hours / 9) * 100));
+                        const hasVal = d.hours !== null;
+                        const heightPct = hasVal
+                          ? Math.min(100, Math.max(18, ((d.hours as number) / 9) * 100))
+                          : 12;
                         return (
-                          <div key={idx} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
+                          <div
+                            key={idx}
+                            className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
+                          >
                             <div
                               style={{ height: `${heightPct}%` }}
                               className={`w-full rounded-sm transition-all ${
-                                d.isToday
+                                !hasVal
+                                  ? "bg-[#23242A]/40"
+                                  : d.isToday
                                   ? "bg-[#D98B2B] shadow-[0_0_8px_rgba(217,139,43,0.4)]"
-                                  : "bg-[#23242A] hover:bg-[#32343D]"
+                                  : "bg-[#2E3038] hover:bg-[#3A3D47]"
                               }`}
-                              title={`${d.dateStr}: ${d.hours.toFixed(1)}h`}
+                              title={
+                                hasVal
+                                  ? `${d.dateStr}: ${(d.hours as number).toFixed(1)}h`
+                                  : `${d.dateStr}: Not logged`
+                              }
                             />
-                            <span className={`text-[10px] font-mono ${d.isToday ? "text-[#D98B2B] font-bold" : "text-[#66635B]"}`}>
+                            <span
+                              className={`text-[10px] font-mono ${
+                                d.isToday ? "text-[#D98B2B] font-bold" : "text-[#66635B]"
+                              }`}
+                            >
                               {d.dayLetter}
                             </span>
                           </div>
@@ -761,14 +1138,17 @@ export default function VitalsPage() {
                   </div>
                 </div>
 
-                {/* Card Action Link */}
-                <div className="pt-5 border-t border-[#23242A]/80 mt-4">
+                <div className="pt-4 border-t border-[#23242A]/80 mt-4">
                   <button
+                    type="button"
                     onClick={() => setIsSleepHistoryOpen(true)}
                     className="w-full flex items-center justify-between text-xs text-[#85827A] hover:text-[#F7F5F0] transition-colors group cursor-pointer"
                   >
-                    <span>Inspect Sleep History</span>
-                    <ArrowRight size={13} className="transition-transform group-hover:translate-x-1 text-[#D98B2B]" />
+                    <span>Sleep details</span>
+                    <ArrowRight
+                      size={13}
+                      className="transition-transform group-hover:translate-x-1 text-[#D98B2B]"
+                    />
                   </button>
                 </div>
               </div>
@@ -776,198 +1156,229 @@ export default function VitalsPage() {
               {/* CARD 2: Energy & Mood */}
               <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
                 <div className="flex flex-col gap-4">
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Brain size={16} />
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-[#F7F5F0]">Energy &amp; Mood</h3>
-                        <p className="text-[10px] text-[#85827A] uppercase tracking-wider font-mono">
-                          LOGGED TODAY · 09:15
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Energy &amp; Mood</h3>
                     </div>
+                    {latestMoodScore !== null && (
+                      <span className="text-xs text-[#85827A]">
+                        Mood: <strong className="text-[#F7F5F0]">{moodLabel(latestMoodScore)}</strong>
+                      </span>
+                    )}
                   </div>
 
-                  {/* Morning Check-in Row */}
-                  <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#D98B2B]" />
+                  {energyCheckinsToday.length > 0 ? (
+                    <div className="flex flex-col gap-2.5">
+                      {energyCheckinsToday.slice(0, 3).map((ck, idx) => (
+                        <div
+                          key={`${ck.timestampUtc}-${idx}`}
+                          className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  idx === 0 ? "bg-[#D98B2B]" : "bg-[#66635B]"
+                                }`}
+                              />
+                              <span className="text-xs font-semibold text-[#F7F5F0]">
+                                {energyLabel(ck.energy)}
+                              </span>
+                              <span className="text-[11px] font-mono text-[#85827A]">
+                                {formatShortTime(ck.timestampUtc)}
+                              </span>
+                            </div>
+                            {typeof ck.strain === "number" && (
+                              <div className="text-[11px] text-[#85827A] mt-0.5 pl-3.5">
+                                Stress: {stressLabel(ck.strain)}
+                              </div>
+                            )}
+                          </div>
+                          <span className="text-[11px] font-mono text-[#D98B2B] bg-[#D98B2B]/10 px-2 py-0.5 rounded-md shrink-0">
+                            {ck.energy} / 5
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : latestEnergyScore !== null ? (
+                    <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3.5 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-[#F7F5F0]">
-                          09:15 Morning Check-in
+                          {energyLabel(latestEnergyScore)}
+                        </span>
+                        <span className="text-[11px] font-mono text-[#D98B2B] bg-[#D98B2B]/10 px-2 py-0.5 rounded-md">
+                          {latestEnergyScore} / 5
                         </span>
                       </div>
-                      <span className="text-[10px] font-mono text-[#D98B2B] bg-[#D98B2B]/10 px-2 py-0.5 rounded-md">
-                        Level {energyLevel} / 5
-                      </span>
+                      {latestStressScore !== null && (
+                        <div className="text-xs text-[#85827A]">
+                          Stress: {stressLabel(latestStressScore)}
+                        </div>
+                      )}
+                      {todayLog.mental?.notes && (
+                        <p className="text-[11px] text-[#85827A] italic">
+                          &quot;{todayLog.mental.notes}&quot;
+                        </p>
+                      )}
                     </div>
-                    <div className="text-xs text-[#D8D5CD]">
-                      Mood: <span className="text-[#F7F5F0] font-medium">Grounded &amp; Focused</span>
+                  ) : (
+                    <div className="bg-[#111113]/40 border border-[#23242A] border-dashed rounded-xl p-4 flex flex-col gap-2 text-center">
+                      <p className="text-xs text-[#85827A]">No energy check-in logged today.</p>
+                      <button
+                        type="button"
+                        onClick={() => setIsCheckInOpen(true)}
+                        className="mx-auto px-3.5 py-1.5 rounded-lg bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Log check-in
+                      </button>
                     </div>
-                    <p className="text-[11px] text-[#85827A] italic">
-                      &quot;{checkinForm.moodNote}&quot;
-                    </p>
-                  </div>
-
-                  {/* Midday Check-in Row */}
-                  <div className="bg-[#111113]/40 border border-[#23242A] border-dashed rounded-xl p-3 flex flex-col gap-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#66635B]" />
-                        <span className="text-xs font-semibold text-[#85827A]">
-                          14:00 Midday Check-in
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-mono text-[#85827A] bg-[#23242A] px-2 py-0.5 rounded-md">
-                        READY
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-[#66635B]">
-                      Unrecorded · Take a moment to check in on your energy.
-                    </p>
-                    <button
-                      onClick={() => setIsCheckInOpen(true)}
-                      className="mt-1 w-full py-1.5 rounded-lg bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-medium transition-colors cursor-pointer text-center"
-                    >
-                      Log Midday Status
-                    </button>
-                  </div>
+                  )}
                 </div>
 
-                {/* Card Footer */}
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#66635B] font-mono">
-                  <span>Cadence: 2 Check-ins / day</span>
-                  <span>Self-Reported Only</span>
+                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                  <span>
+                    {energyCheckinsToday.length}{" "}
+                    {energyCheckinsToday.length === 1 ? "check-in" : "check-ins"} today
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsCheckInOpen(true)}
+                    className="text-[#D98B2B] hover:text-[#ffb86c] font-medium cursor-pointer"
+                  >
+                    + Log
+                  </button>
                 </div>
               </div>
 
-              {/* CARD 3: Physical Activity */}
+              {/* CARD 3: Physical Activity (Gym + Google Fit Continuous Walks >= 10m) */}
               <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
                 <div className="flex flex-col gap-4">
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Footprints size={16} />
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-[#F7F5F0]">Physical Activity</h3>
-                        <p className="text-[10px] text-[#85827A] uppercase tracking-wider font-mono">
-                          LOGGED SESSIONS
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Physical Activity</h3>
                     </div>
                     <button
-                      onClick={() => setActiveView("gym")}
+                      type="button"
+                      onClick={() => switchView("gym")}
                       className="text-xs text-[#D98B2B] hover:text-[#ffb86c] font-semibold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={12} />
-                      <span>ADD</span>
+                      <span>Gym</span>
                     </button>
                   </div>
 
-                  {/* Activity Items List */}
-                  <div className="flex flex-col gap-2.5 pt-1">
-                    {/* Item 1: Strength & Mobility */}
-                    <div className="p-2.5 rounded-xl bg-[#111113]/80 border border-[#23242A] flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-1.5 rounded-lg bg-[#23242A] text-[#D98B2B]">
-                          <Dumbbell size={14} />
-                        </div>
-                        <div>
-                          <div className="text-xs font-semibold text-[#F7F5F0]">Strength &amp; Mobility</div>
-                          <div className="text-[10px] text-[#85827A]">Yesterday · 17:30</div>
-                        </div>
-                      </div>
-                      <span className="text-xs font-mono text-[#D8D5CD]">45 mins</span>
+                  {mergedActivities.length === 0 ? (
+                    <div className="py-6 text-center bg-[#111113]/50 border border-[#23242A] border-dashed rounded-xl px-3">
+                      <p className="text-xs text-[#85827A]">
+                        No workouts or walks (10m+) logged recently.
+                      </p>
                     </div>
-
-                    {/* Item 2: Zone 2 Outdoor Walk */}
-                    <div className="p-2.5 rounded-xl bg-[#111113]/80 border border-[#23242A] flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-1.5 rounded-lg bg-[#23242A] text-[#85827A]">
-                          <Footprints size={14} />
-                        </div>
-                        <div>
-                          <div className="text-xs font-semibold text-[#F7F5F0]">Zone 2 Outdoor Walk</div>
-                          <div className="text-[10px] text-[#85827A]">Monday · 07:45</div>
-                        </div>
-                      </div>
-                      <span className="text-xs font-mono text-[#D8D5CD]">35 mins</span>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {mergedActivities.slice(0, 4).map((act) => {
+                        const isGym = act.kind === "gym";
+                        return (
+                          <div
+                            key={act.id}
+                            className="p-2.5 rounded-xl bg-[#111113]/80 border border-[#23242A] flex items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className={`p-1.5 rounded-lg bg-[#23242A] shrink-0 ${
+                                  isGym ? "text-[#D98B2B]" : "text-emerald-400"
+                                }`}
+                              >
+                                {isGym ? <Dumbbell size={14} /> : <Footprints size={14} />}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-semibold text-[#F7F5F0] truncate">
+                                    {act.title}
+                                  </span>
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#1E1F24] text-[#85827A] shrink-0">
+                                    {act.pendingSync
+                                      ? "Offline"
+                                      : act.source === "google_fit"
+                                      ? "Google Fit"
+                                      : "Gym"}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-[#85827A] truncate">
+                                  {formatActivityWhen(act.startTimeIso, todayStr)}
+                                  {act.steps ? ` · ${act.steps.toLocaleString()} steps` : ""}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="text-xs font-mono text-[#D8D5CD] shrink-0">
+                              {act.durationMinutes} min
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
-
-                    {/* Item 3: Restorative Evening Walk */}
-                    <div className="p-2.5 rounded-xl bg-[#111113]/40 border border-[#23242A] border-dashed flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-1.5 rounded-lg bg-[#23242A] text-[#85827A]">
-                          <Clock size={14} />
-                        </div>
-                        <div>
-                          <div className="text-xs font-semibold text-[#85827A]">Restorative Evening Walk</div>
-                          <div className="text-[10px] text-[#66635B]">Scheduled · Linked with Timeline</div>
-                        </div>
-                      </div>
-                      <span className="text-xs font-mono text-[#85827A]">30m</span>
-                    </div>
-                  </div>
+                  )}
                 </div>
 
-                {/* Card Footer */}
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#66635B] font-mono">
-                  <span>Weekly Target: 4 Sessions</span>
-                  <span className="text-[#D98B2B] font-semibold">2 / 4 Completed</span>
+                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                  <span>
+                    {activityCounts.gymCount} workouts · {activityCounts.walkCount} walks
+                  </span>
+                  <span className={activityData?.googleFitConnected ? "text-emerald-400" : ""}>
+                    {activityData?.googleFitConnected ? "Google Fit synced" : "Local"}
+                  </span>
                 </div>
               </div>
 
               {/* CARD 4: Nutrition & Water */}
               <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
                 <div className="flex flex-col gap-4">
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Utensils size={16} />
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-[#F7F5F0]">Nutrition &amp; Water</h3>
-                        <p className="text-[10px] text-[#85827A] uppercase tracking-wider font-mono">
-                          MANUAL LOG
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Nutrition &amp; Water</h3>
                     </div>
                     <button
-                      onClick={() => setActiveView("nutrition")}
+                      type="button"
+                      onClick={() => switchView("nutrition")}
                       className="text-xs text-[#D98B2B] hover:text-[#ffb86c] font-semibold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={12} />
-                      <span>ADD NOTE</span>
+                      <span>Log</span>
                     </button>
                   </div>
 
-                  {/* Breakfast Item */}
-                  <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex flex-col gap-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#F7F5F0]">Breakfast Logged</span>
-                      <span className="font-mono text-[#85827A]">08:30</span>
+                  <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold text-[#F7F5F0]">
+                        {Math.round(nutritionLog?.dailyTotals?.calories || 0)} kcal
+                      </div>
+                      <div className="text-[11px] text-[#85827A] mt-0.5 font-mono">
+                        P {Math.round(nutritionLog?.dailyTotals?.protein || 0)}g · C{" "}
+                        {Math.round(nutritionLog?.dailyTotals?.carbs || 0)}g · F{" "}
+                        {Math.round(nutritionLog?.dailyTotals?.fats || 0)}g
+                      </div>
                     </div>
-                    <p className="text-xs text-[#D8D5CD]">
-                      {checkinForm.breakfastNote}
-                    </p>
+                    <span className="text-[11px] text-[#85827A]">
+                      {nutritionLog?.meals?.length || 0} meals
+                    </span>
                   </div>
 
-                  {/* Hydration Interactive Droplets */}
                   <div className="pt-1 flex flex-col gap-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-[#F7F5F0]">Hydration</span>
+                      <span className="font-medium text-[#F7F5F0]">Water</span>
                       <span className="text-xs text-[#85827A] font-mono">
-                        {hydrationCount} glasses recorded
+                        {hydrationCount} / 8 glasses
                       </span>
                     </div>
 
-                    {/* 8 Clickable Droplet Icons */}
                     <div className="flex items-center justify-between gap-1.5 p-2 bg-[#111113]/60 rounded-xl border border-[#23242A]">
                       {[1, 2, 3, 4, 5, 6, 7, 8].map((drop) => {
                         const filled = drop <= hydrationCount;
@@ -975,7 +1386,7 @@ export default function VitalsPage() {
                           <button
                             key={drop}
                             type="button"
-                            onClick={() => handleSetHydration(drop)}
+                            onClick={() => void handleSetHydration(drop)}
                             title={`Log ${drop} glasses`}
                             className={`p-1.5 rounded-lg transition-all cursor-pointer ${
                               filled
@@ -994,515 +1405,220 @@ export default function VitalsPage() {
                   </div>
                 </div>
 
-                {/* Card Footer */}
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#66635B] font-mono">
-                  <span>Lunch: Unlogged</span>
-                  <span>Routine window: 13:00</span>
+                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                  <span>Target: {calorieTarget.toLocaleString()} kcal</span>
+                  <button
+                    type="button"
+                    onClick={() => switchView("nutrition")}
+                    className="text-[#D98B2B] hover:text-[#ffb86c] font-medium cursor-pointer"
+                  >
+                    Open Nutrition →
+                  </button>
                 </div>
               </div>
 
-              {/* CARD 5: Recovery & Pacing */}
+              {/* CARD 5: Rest & Recovery */}
               <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
                 <div className="flex flex-col gap-4">
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Hourglass size={16} />
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-[#F7F5F0]">Rest &amp; Recovery</h3>
-                        <p className="text-[10px] text-[#85827A] uppercase tracking-wider font-mono">
-                          REST BOUNDARIES
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Rest &amp; Recovery</h3>
                     </div>
                     <button
+                      type="button"
                       onClick={() => router.push("/settings")}
                       className="p-1 rounded-lg text-[#85827A] hover:text-[#F7F5F0] transition-colors cursor-pointer"
-                      title="Adjust Rest Boundaries"
+                      title="Settings"
                     >
                       <Settings size={14} />
                     </button>
                   </div>
 
-                  {/* Boundary Status Box */}
-                  <div className="flex flex-col gap-2 pt-1">
-                    <span className="text-[10px] uppercase font-bold tracking-wider text-[#D98B2B] font-mono">
-                      BOUNDARY STATUS
-                    </span>
-                    <p className="text-xs text-[#D8D5CD] leading-relaxed">
-                      Consistent rest boundary held for 3 consecutive evenings. No late screen activity logged past 22:30.
-                    </p>
-                  </div>
-
-                  {/* Supports Trajectory Tag */}
-                  <div className="p-2.5 rounded-xl bg-[#111113]/80 border border-[#23242A] flex items-center gap-2.5">
-                    <div className="p-1.5 rounded-lg bg-[#23242A] text-[#D98B2B]">
-                      <Sparkles size={13} />
+                  <div className="flex flex-col gap-2">
+                    <div className="p-3 rounded-xl bg-[#111113]/80 border border-[#23242A] flex items-center justify-between">
+                      <span className="text-xs text-[#85827A]">7-day sleep avg</span>
+                      <span className="text-xs font-mono font-semibold text-[#F7F5F0]">
+                        {sleepHorizon.avgDisplay}
+                      </span>
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[10px] uppercase font-mono text-[#85827A]">
-                        SUPPORTS TRAJECTORY
-                      </div>
-                      <div className="text-xs font-semibold text-[#F7F5F0] truncate">
-                        Cognitive Cadence &amp; Restorative Health
-                      </div>
+                    <div className="p-3 rounded-xl bg-[#111113]/80 border border-[#23242A] flex items-center justify-between">
+                      <span className="text-xs text-[#85827A]">Body feeling</span>
+                      <span className="text-xs font-semibold text-[#F7F5F0]">
+                        {todayLog.physical?.bodyFeeling || "Not logged"}
+                      </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Card Footer */}
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#66635B] font-mono">
-                  <span>Evening Lock scheduled: 21:45</span>
-                  <span className="text-emerald-400 font-semibold">Active</span>
+                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                  <span>Sleep quality: {sleepQualityLabel(todayLog.sleep?.quality)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsCheckInOpen(true)}
+                    className="text-[#D98B2B] hover:text-[#ffb86c] font-medium cursor-pointer"
+                  >
+                    Update
+                  </button>
                 </div>
               </div>
 
               {/* CARD 6: Stress Reflection */}
               <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
                 <div className="flex flex-col gap-4">
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Heart size={16} />
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-[#F7F5F0]">Stress Reflection</h3>
-                        <p className="text-[10px] text-[#85827A] uppercase tracking-wider font-mono">
-                          {checkinForm.reflectionBothering ? "RECORDED" : "UNRECORDED"}
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Stress &amp; Notes</h3>
                     </div>
-                    <span className="text-xs text-[#85827A] font-mono">–</span>
+                    <span className="text-xs text-[#85827A] font-mono">
+                      {latestStressScore !== null ? stressLabel(latestStressScore) : "—"}
+                    </span>
                   </div>
 
-                  {/* Reflection Body (Unrecorded Zen State vs Recorded) */}
-                  {!checkinForm.reflectionBothering ? (
+                  {!todayLog.reflection?.bothering && !todayLog.reflection?.win ? (
                     <div className="py-4 flex flex-col items-center justify-center text-center gap-2">
                       <div className="w-10 h-10 rounded-full bg-[#111113] border border-[#23242A] flex items-center justify-center text-[#85827A]">
                         <Smile size={18} />
                       </div>
                       <div className="text-xs font-semibold text-[#D8D5CD] mt-1">
-                        Not recorded yet today
+                        No notes recorded today
                       </div>
-                      <p className="text-[11px] text-[#85827A] max-w-xs leading-relaxed">
-                        No stress check-in logged for {formattedTodayDate}. Record how you&apos;re feeling whenever you like.
-                      </p>
                       <button
+                        type="button"
                         onClick={() => setIsCheckInOpen(true)}
-                        className="mt-2 px-3.5 py-1.5 rounded-full bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-medium transition-colors cursor-pointer"
+                        className="mt-1 px-3.5 py-1.5 rounded-full bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-medium transition-colors cursor-pointer"
                       >
                         + Add Note
                       </button>
                     </div>
                   ) : (
                     <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex flex-col gap-2">
-                      <div className="text-xs text-[#D8D5CD] italic">
-                        &quot;{checkinForm.reflectionBothering}&quot;
-                      </div>
-                      {checkinForm.reflectionWin && (
+                      {todayLog.reflection?.bothering && (
+                        <div className="text-xs text-[#D8D5CD] italic">
+                          &quot;{todayLog.reflection.bothering}&quot;
+                        </div>
+                      )}
+                      {todayLog.reflection?.win && (
                         <div className="text-[11px] text-[#85827A]">
-                          Win: {checkinForm.reflectionWin}
+                          Win: {todayLog.reflection.win}
                         </div>
                       )}
                     </div>
                   )}
                 </div>
 
-                {/* Card Footer */}
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#66635B] font-mono">
-                  <span>Voluntary · No streaks enforced</span>
-                  <span>Neutral</span>
+                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                  <span>{formattedTodayDate}</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsCheckInOpen(true)}
+                    className="text-[#D98B2B] hover:text-[#ffb86c] font-medium cursor-pointer"
+                  >
+                    Edit note
+                  </button>
                 </div>
               </div>
-
             </div>
 
-            {/* ----------------------------------------------------- */}
-            {/* BOTTOM SOVEREIGN FOOTER BAR (Screenshot 2)            */}
-            {/* ----------------------------------------------------- */}
+            {/* FOOTER BAR */}
             <div className="w-full bg-[#17171A] border border-[#23242A] rounded-2xl px-5 py-4 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-lg text-xs">
-              
-              {/* Left Sovereign Note */}
               <div className="flex items-center gap-2.5 text-[#85827A]">
                 <Shield size={16} className="text-[#D98B2B] shrink-0" />
-                <span>
-                  <strong className="text-[#D8D5CD] font-medium">Privacy First:</strong> All health entries stay private on your account and are never shared.
-                </span>
+                <span>All health logs stay private to your account.</span>
               </div>
 
-              {/* Right Action Buttons */}
               <div className="flex items-center gap-4 shrink-0">
                 <button
+                  type="button"
                   onClick={handleExportWellbeing}
                   className="flex items-center gap-1.5 text-[#85827A] hover:text-[#F7F5F0] transition-colors cursor-pointer font-medium"
                 >
                   <Download size={13} />
-                  <span>Export Wellbeing Log</span>
+                  <span>Export JSON</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setIsHistoryModalOpen(true)}
                   className="flex items-center gap-1.5 text-[#D98B2B] hover:text-[#ffb86c] transition-colors cursor-pointer font-medium"
                 >
-                  <span>View Complete History (30 Days)</span>
+                  <span>30-Day History</span>
                   <ChevronRight size={14} />
                 </button>
               </div>
-
             </div>
-
           </div>
         )}
 
         {/* ========================================================= */}
-        {/* VIEW 2: GYM PROTOCOL (Revamped to Studio UI)              */}
+        {/* VIEW 2: GYM PROTOCOL                                      */}
         {/* ========================================================= */}
         {activeView === "gym" && (
-          <div className="flex flex-col gap-6 animate-in fade-in duration-200">
-            
-            {/* Gym Header Banner */}
-            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Dumbbell size={16} className="text-[#D98B2B]" />
-                  <h2 className="text-lg font-bold text-[#F7F5F0]">Workouts &amp; Strength Progress</h2>
-                </div>
-                <p className="text-xs text-[#85827A] mt-1">
-                  Autonomous split pacing, overload detection, and routine tracking.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => router.push("/gym/create-routine")}
-                  className="px-4 py-2 rounded-full bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-semibold flex items-center gap-1.5 transition-all"
-                >
-                  <Plus size={14} />
-                  <span>New Routine</span>
-                </button>
-                <button
-                  onClick={() => router.push("/gym/progress")}
-                  className="px-4 py-2 rounded-full bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md"
-                >
-                  <Flame size={14} />
-                  <span>Progression Intelligence</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Split Columns: Routines & This Week's Sessions */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              
-              {/* Left: Routines & Quick Start */}
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold uppercase tracking-wider text-[#D8D5CD] flex items-center gap-2">
-                    <Play size={14} className="text-[#D98B2B] fill-[#D98B2B]" />
-                    <span>Routines &amp; Splits</span>
-                  </h3>
-                  <span className="text-xs text-[#85827A] font-mono">{routines.length} registered</span>
-                </div>
-
-                {routines.length === 0 ? (
-                  <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-8 text-center text-xs text-[#85827A]">
-                    No routines created yet. Create a split routine to start a guided session.
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    {routines.map((r) => (
-                      <div
-                        key={r._id}
-                        className="bg-[#17171A] border border-[#23242A] hover:border-[#32343D] rounded-2xl p-4 transition-all"
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <h4 className="text-sm font-bold text-[#F7F5F0]">{r.routineName}</h4>
-                          <span className="text-[10px] font-mono text-[#85827A] bg-[#23242A] px-2 py-0.5 rounded-md">
-                            {r.splitDays?.length || 0} SPLITS
-                          </span>
-                        </div>
-
-                        <div className="flex flex-col gap-2 mt-3">
-                          {r.splitDays?.map((day: any, idx: number) => (
-                            <div
-                              key={idx}
-                              onClick={() =>
-                                router.push(
-                                  `/gym/live-session?routineId=${r._id}&dayName=${encodeURIComponent(
-                                    day.dayName
-                                  )}`
-                                )
-                              }
-                              className="p-3 bg-[#111113] border border-[#23242A] hover:border-[#D98B2B]/40 rounded-xl flex items-center justify-between cursor-pointer group transition-all"
-                            >
-                              <div>
-                                <div className="text-xs font-semibold text-[#D98B2B] group-hover:text-[#ffb86c]">
-                                  {day.dayName}
-                                </div>
-                                <div className="text-[10px] text-[#85827A]">
-                                  {day.exercises?.length || 0} exercises configured
-                                </div>
-                              </div>
-                              <div className="w-7 h-7 rounded-full bg-[#D98B2B]/20 group-hover:bg-[#D98B2B] flex items-center justify-center text-[#D98B2B] group-hover:text-[#111113] transition-colors">
-                                <Play size={11} className="fill-current ml-0.5" />
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Right: Logged Sessions History */}
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold uppercase tracking-wider text-[#D8D5CD] flex items-center gap-2">
-                    <Clock size={14} className="text-[#D98B2B]" />
-                    <span>Recent Workout Sessions</span>
-                  </h3>
-                  <span className="text-xs text-[#85827A] font-mono">{sessions.length} logged</span>
-                </div>
-
-                {sessions.length === 0 ? (
-                  <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-8 text-center text-xs text-[#85827A]">
-                    No sessions logged yet. Complete a workout or log past exercises.
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    {sessions.slice(0, 5).map((s) => {
-                      const durMins = Math.floor(s.durationSeconds / 60);
-                      return (
-                        <div
-                          key={s._id}
-                          className="bg-[#17171A] border border-[#23242A] rounded-2xl p-4 flex items-center justify-between"
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="p-2 rounded-xl bg-[#23242A] text-[#D98B2B]">
-                              <Dumbbell size={16} />
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-[#F7F5F0]">
-                                {s.splitDayName || s.workoutType || "Freestyle Session"}
-                              </div>
-                              <div className="text-[10px] text-[#85827A] flex items-center gap-2 mt-0.5 font-mono">
-                                <span>{new Date(s.date).toLocaleDateString()}</span>
-                                <span>·</span>
-                                <span>{durMins} mins</span>
-                                <span>·</span>
-                                <span>{s.exercises?.length || 0} exercises</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="text-right">
-                            <span className="text-xs font-mono font-bold text-[#D98B2B]">
-                              {s.calories ? `${s.calories} kcal` : "Completed"}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-            </div>
-
-          </div>
+          <GymProtocolPanel
+            routines={routines}
+            gyms={gyms}
+            sessions={sessions}
+            pendingSyncCount={pendingGymCount}
+            isOnline={isOnline}
+            onRoutinesChange={setRoutines}
+            onGymsChange={setGyms}
+            onSessionsChange={setSessions}
+            onRefresh={() => void loadData(true)}
+            onToast={showToast}
+          />
         )}
 
         {/* ========================================================= */}
-        {/* VIEW 3: NUTRITION HUB (Revamped to Studio UI)             */}
+        {/* VIEW 3: NUTRITION HUB                                     */}
         {/* ========================================================= */}
         {activeView === "nutrition" && (
-          <div className="flex flex-col gap-6 animate-in fade-in duration-200">
-            
-            {/* Nutrition Header Banner */}
-            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Utensils size={16} className="text-[#D98B2B]" />
-                  <h2 className="text-lg font-bold text-[#F7F5F0]">Nutrition &amp; Daily Targets</h2>
-                </div>
-                <p className="text-xs text-[#85827A] mt-1">
-                  Macro targets, micronutrient balances, and meal cadence tracker.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => router.push("/nutrition/library")}
-                  className="px-4 py-2 rounded-full bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-semibold flex items-center gap-1.5 transition-all"
-                >
-                  <Search size={14} />
-                  <span>Food Library</span>
-                </button>
-                <button
-                  onClick={() => router.push("/nutrition/daily-log")}
-                  className="px-4 py-2 rounded-full bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md"
-                >
-                  <Plus size={14} />
-                  <span>Log Food Item</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Macro Totals Card */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              
-              {/* Calories */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#85827A]">
-                  CALORIES CONSUMED
-                </span>
-                <div className="text-2xl font-extrabold text-[#F7F5F0]">
-                  {nutritionLog?.dailyTotals?.calories || 0}{" "}
-                  <span className="text-xs font-normal text-[#85827A]">/ 2,200 kcal</span>
-                </div>
-                <div className="w-full bg-[#23242A] h-1.5 rounded-full overflow-hidden mt-1">
-                  <div
-                    style={{
-                      width: `${Math.min(100, ((nutritionLog?.dailyTotals?.calories || 0) / 2200) * 100)}%`,
-                    }}
-                    className="h-full bg-[#D98B2B] rounded-full"
-                  />
-                </div>
-              </div>
-
-              {/* Protein */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#85827A]">
-                  PROTEIN
-                </span>
-                <div className="text-2xl font-extrabold text-[#F7F5F0]">
-                  {Math.round(nutritionLog?.dailyTotals?.protein || 0)}{" "}
-                  <span className="text-xs font-normal text-[#85827A]">/ 160g</span>
-                </div>
-                <div className="w-full bg-[#23242A] h-1.5 rounded-full overflow-hidden mt-1">
-                  <div
-                    style={{
-                      width: `${Math.min(100, ((nutritionLog?.dailyTotals?.protein || 0) / 160) * 100)}%`,
-                    }}
-                    className="h-full bg-emerald-400 rounded-full"
-                  />
-                </div>
-              </div>
-
-              {/* Carbs */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#85827A]">
-                  CARBOHYDRATES
-                </span>
-                <div className="text-2xl font-extrabold text-[#F7F5F0]">
-                  {Math.round(nutritionLog?.dailyTotals?.carbs || 0)}{" "}
-                  <span className="text-xs font-normal text-[#85827A]">/ 220g</span>
-                </div>
-                <div className="w-full bg-[#23242A] h-1.5 rounded-full overflow-hidden mt-1">
-                  <div
-                    style={{
-                      width: `${Math.min(100, ((nutritionLog?.dailyTotals?.carbs || 0) / 220) * 100)}%`,
-                    }}
-                    className="h-full bg-sky-400 rounded-full"
-                  />
-                </div>
-              </div>
-
-              {/* Fats */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#85827A]">
-                  FATS
-                </span>
-                <div className="text-2xl font-extrabold text-[#F7F5F0]">
-                  {Math.round(nutritionLog?.dailyTotals?.fats || 0)}{" "}
-                  <span className="text-xs font-normal text-[#85827A]">/ 65g</span>
-                </div>
-                <div className="w-full bg-[#23242A] h-1.5 rounded-full overflow-hidden mt-1">
-                  <div
-                    style={{
-                      width: `${Math.min(100, ((nutritionLog?.dailyTotals?.fats || 0) / 65) * 100)}%`,
-                    }}
-                    className="h-full bg-amber-400 rounded-full"
-                  />
-                </div>
-              </div>
-
-            </div>
-
-            {/* Meals Logged Today */}
-            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col gap-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-[#F7F5F0]">Meals Recorded Today</h3>
-                <span className="text-xs text-[#85827A] font-mono">
-                  {nutritionLog?.meals?.length || 0} meals logged
-                </span>
-              </div>
-
-              {(!nutritionLog?.meals || nutritionLog.meals.length === 0) ? (
-                <div className="py-8 text-center text-xs text-[#85827A]">
-                  No individual food items logged for today yet.
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {nutritionLog.meals.map((m, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3 bg-[#111113] border border-[#23242A] rounded-xl flex items-center justify-between"
-                    >
-                      <div>
-                        <div className="text-xs font-semibold text-[#F7F5F0] capitalize">
-                          {m.mealType}: {m.foodItemId?.name || "Food Item"}
-                        </div>
-                        <div className="text-[10px] text-[#85827A] font-mono">
-                          {m.amount}g · {m.macros?.calories || 0} kcal · P: {m.macros?.protein || 0}g · C: {m.macros?.carbs || 0}g · F: {m.macros?.fats || 0}g
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-          </div>
+          <NutritionHubPanel
+            todayStr={todayStr}
+            nutritionLog={nutritionLog}
+            foodLibrary={foodLibrary}
+            templates={templates}
+            calorieTarget={calorieTarget}
+            pendingSyncCount={pendingNutritionCount}
+            isOnline={isOnline}
+            onNutritionLogChange={setNutritionLog}
+            onRefresh={() => void loadData(true)}
+            onToast={showToast}
+          />
         )}
-
       </div>
 
-      {/* ========================================================= */}
-      {/* MODAL 1: CHECK IN MODAL                                   */}
-      {/* ========================================================= */}
+      {/* CHECK IN MODAL */}
       {isCheckInOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#17171A] border border-[#23242A] rounded-3xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 flex flex-col gap-6 shadow-2xl custom-h-scrollbar">
-            
-            {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[#23242A]">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-[#D98B2B]/20 text-[#D98B2B]">
                   <Sparkles size={16} />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-[#F7F5F0]">Daily Vital Check-In</h2>
-                  <p className="text-xs text-[#85827A]">Record sleep, energy, mood, and reflections</p>
+                  <h2 className="text-base font-bold text-[#F7F5F0]">Daily Check-In</h2>
+                  <p className="text-xs text-[#85827A]">Sleep, energy, mood, and notes</p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsCheckInOpen(false)}
-                className="p-1 rounded-full text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors"
+                className="p-1 rounded-full text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
 
             <form onSubmit={handleSaveCheckIn} className="flex flex-col gap-5">
-              
-              {/* Sleep Section */}
               <div className="flex flex-col gap-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-[#D98B2B] font-mono">
-                  1. SLEEP &amp; REST
+                  1. Sleep
                 </span>
                 <div className="grid grid-cols-3 gap-3">
                   <div>
@@ -1511,117 +1627,151 @@ export default function VitalsPage() {
                       type="number"
                       step="0.1"
                       value={checkinForm.sleepHours}
-                      onChange={(e) => setCheckinForm({ ...checkinForm, sleepHours: parseFloat(e.target.value) || 0 })}
+                      onChange={(e) =>
+                        setCheckinForm({
+                          ...checkinForm,
+                          sleepHours: e.target.value === "" ? "" : parseFloat(e.target.value),
+                        })
+                      }
                       className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-[#85827A] block mb-1">Asleep Time</label>
+                    <label className="text-[11px] text-[#85827A] block mb-1">Bedtime</label>
                     <input
                       type="time"
                       value={checkinForm.sleepTime}
-                      onChange={(e) => setCheckinForm({ ...checkinForm, sleepTime: e.target.value })}
+                      onChange={(e) =>
+                        setCheckinForm({ ...checkinForm, sleepTime: e.target.value })
+                      }
                       className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-[#85827A] block mb-1">Awake Time</label>
+                    <label className="text-[11px] text-[#85827A] block mb-1">Wake Time</label>
                     <input
                       type="time"
                       value={checkinForm.wakeTime}
-                      onChange={(e) => setCheckinForm({ ...checkinForm, wakeTime: e.target.value })}
+                      onChange={(e) =>
+                        setCheckinForm({ ...checkinForm, wakeTime: e.target.value })
+                      }
                       className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Energy & Mood Section */}
               <div className="flex flex-col gap-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-[#D98B2B] font-mono">
-                  2. ENERGY &amp; COGNITIVE STATE
+                  2. Energy &amp; Mood
                 </span>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-[11px] text-[#85827A] block mb-1">
-                      Morning Energy (1-5): {checkinForm.morningEnergy}
+                      Energy: {checkinForm.morningEnergy ? energyLabel(Number(checkinForm.morningEnergy)) : "—"}
                     </label>
                     <input
                       type="range"
                       min="1"
                       max="5"
-                      value={checkinForm.morningEnergy}
-                      onChange={(e) => setCheckinForm({ ...checkinForm, morningEnergy: parseInt(e.target.value) })}
+                      value={checkinForm.morningEnergy || 3}
+                      onChange={(e) =>
+                        setCheckinForm({
+                          ...checkinForm,
+                          morningEnergy: parseInt(e.target.value, 10),
+                        })
+                      }
                       className="w-full accent-[#D98B2B] cursor-pointer"
                     />
                   </div>
                   <div>
                     <label className="text-[11px] text-[#85827A] block mb-1">
-                      Mood Score (1-5): {checkinForm.moodScore}
+                      Mood: {checkinForm.moodScore ? moodLabel(Number(checkinForm.moodScore)) : "—"}
                     </label>
                     <input
                       type="range"
                       min="1"
                       max="5"
-                      value={checkinForm.moodScore}
-                      onChange={(e) => setCheckinForm({ ...checkinForm, moodScore: parseInt(e.target.value) })}
+                      value={checkinForm.moodScore || 3}
+                      onChange={(e) =>
+                        setCheckinForm({ ...checkinForm, moodScore: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full accent-[#D98B2B] cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#85827A] block mb-1">
+                      Stress: {checkinForm.stressScore ? stressLabel(Number(checkinForm.stressScore)) : "—"}
+                    </label>
+                    <input
+                      type="range"
+                      min="1"
+                      max="5"
+                      value={checkinForm.stressScore || 2}
+                      onChange={(e) =>
+                        setCheckinForm({
+                          ...checkinForm,
+                          stressScore: parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="w-full accent-[#D98B2B] cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#85827A] block mb-1">
+                      Sleep Quality:{" "}
+                      {checkinForm.sleepQuality
+                        ? sleepQualityLabel(Number(checkinForm.sleepQuality))
+                        : "—"}
+                    </label>
+                    <input
+                      type="range"
+                      min="1"
+                      max="5"
+                      value={checkinForm.sleepQuality || 3}
+                      onChange={(e) =>
+                        setCheckinForm({
+                          ...checkinForm,
+                          sleepQuality: parseInt(e.target.value, 10),
+                        })
+                      }
                       className="w-full accent-[#D98B2B] cursor-pointer"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-[11px] text-[#85827A] block mb-1">Mood Note / Sensations</label>
+                  <label className="text-[11px] text-[#85827A] block mb-1">Note</label>
                   <input
                     type="text"
                     value={checkinForm.moodNote}
                     onChange={(e) => setCheckinForm({ ...checkinForm, moodNote: e.target.value })}
-                    placeholder="e.g. Clear head after morning outdoor air."
+                    placeholder="Optional note"
                     className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
                   />
                 </div>
               </div>
 
-              {/* Nutrition & Breakfast */}
               <div className="flex flex-col gap-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-[#D98B2B] font-mono">
-                  3. NUTRITION NOTE
+                  3. Reflection (Optional)
                 </span>
-                <div>
-                  <label className="text-[11px] text-[#85827A] block mb-1">Meals / Breakfast Log</label>
-                  <input
-                    type="text"
-                    value={checkinForm.breakfastNote}
-                    onChange={(e) => setCheckinForm({ ...checkinForm, breakfastNote: e.target.value })}
-                    placeholder="e.g. Steel-cut oats with almonds & black coffee"
-                    className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
-                  />
-                </div>
+                <input
+                  type="text"
+                  value={checkinForm.reflectionBothering}
+                  onChange={(e) =>
+                    setCheckinForm({ ...checkinForm, reflectionBothering: e.target.value })
+                  }
+                  placeholder="Anything on your mind?"
+                  className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
+                />
               </div>
 
-              {/* Reflections */}
-              <div className="flex flex-col gap-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#D98B2B] font-mono">
-                  4. DAILY REFLECTION (OPTIONAL)
-                </span>
-                <div>
-                  <label className="text-[11px] text-[#85827A] block mb-1">Stress Note / What was bothering you?</label>
-                  <input
-                    type="text"
-                    value={checkinForm.reflectionBothering}
-                    onChange={(e) => setCheckinForm({ ...checkinForm, reflectionBothering: e.target.value })}
-                    placeholder="Leave empty if frictionless"
-                    className="w-full bg-[#111113] border border-[#23242A] rounded-xl px-3 py-2 text-xs text-[#F7F5F0] focus:border-[#D98B2B] outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Actions */}
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#23242A]">
                 <button
                   type="button"
                   onClick={() => setIsCheckInOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors"
+                  className="px-4 py-2 rounded-xl text-xs text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1630,31 +1780,26 @@ export default function VitalsPage() {
                   disabled={isSubmitting}
                   className="px-5 py-2 rounded-xl bg-[#D98B2B] hover:bg-[#EAA13F] text-[#111113] text-xs font-bold transition-all shadow-md cursor-pointer"
                 >
-                  {isSubmitting ? "Saving..." : "Save Check-In"}
+                  {isSubmitting ? "Saving..." : "Save"}
                 </button>
               </div>
-
             </form>
-
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* MODAL 2: 30-DAY COMPLETE HISTORY MODAL                    */}
-      {/* ========================================================= */}
+      {/* 30-DAY HISTORY MODAL */}
       {isHistoryModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#17171A] border border-[#23242A] rounded-3xl w-full max-w-4xl max-h-[85vh] overflow-y-auto p-6 flex flex-col gap-6 shadow-2xl custom-h-scrollbar">
-            
             <div className="flex items-center justify-between pb-3 border-b border-[#23242A]">
               <div>
-                <h2 className="text-base font-bold text-[#F7F5F0]">30-Day Complete Wellbeing History</h2>
-                <p className="text-xs text-[#85827A]">Historical logs recorded sovereignly</p>
+                <h2 className="text-base font-bold text-[#F7F5F0]">30-Day History</h2>
               </div>
               <button
+                type="button"
                 onClick={() => setIsHistoryModalOpen(false)}
-                className="p-1 rounded-full text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors"
+                className="p-1 rounded-full text-[#85827A] hover:text-[#F7F5F0] hover:bg-[#23242A] transition-colors cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -1668,8 +1813,8 @@ export default function VitalsPage() {
                     <th className="py-2.5 px-3">Sleep</th>
                     <th className="py-2.5 px-3">Energy</th>
                     <th className="py-2.5 px-3">Mood</th>
-                    <th className="py-2.5 px-3">Hydration</th>
-                    <th className="py-2.5 px-3">Physical Note</th>
+                    <th className="py-2.5 px-3">Water</th>
+                    <th className="py-2.5 px-3">Note</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#23242A]/60">
@@ -1696,25 +1841,23 @@ export default function VitalsPage() {
                 </tbody>
               </table>
             </div>
-
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* MODAL 3: SLEEP HISTORY INSPECT MODAL                      */}
-      {/* ========================================================= */}
+      {/* SLEEP HISTORY MODAL */}
       {isSleepHistoryOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#17171A] border border-[#23242A] rounded-3xl w-full max-w-lg p-6 flex flex-col gap-5 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-[#23242A]">
               <div className="flex items-center gap-2">
                 <Moon size={16} className="text-[#D98B2B]" />
-                <h3 className="text-base font-bold text-[#F7F5F0]">Sleep &amp; Circadian Rhythm</h3>
+                <h3 className="text-base font-bold text-[#F7F5F0]">Sleep Details</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setIsSleepHistoryOpen(false)}
-                className="p-1 rounded-full text-[#85827A] hover:text-[#F7F5F0]"
+                className="p-1 rounded-full text-[#85827A] hover:text-[#F7F5F0] cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -1722,31 +1865,33 @@ export default function VitalsPage() {
 
             <div className="flex flex-col gap-3 text-xs text-[#D8D5CD]">
               <div className="p-3 bg-[#111113] rounded-xl border border-[#23242A] flex justify-between items-center">
-                <span>7-Day Average Duration:</span>
+                <span>7-Day Average:</span>
                 <span className="font-mono font-bold text-[#F7F5F0]">
-                  {sleepHorizon.avgH}h {sleepHorizon.avgM}m
+                  {sleepHorizon.avgDisplay}
                 </span>
               </div>
               <div className="p-3 bg-[#111113] rounded-xl border border-[#23242A] flex justify-between items-center">
-                <span>Target Range:</span>
-                <span className="font-mono text-emerald-400">7.0h – 8.0h</span>
+                <span>Today&apos;s Sleep:</span>
+                <span className="font-mono text-[#D98B2B]">{sleepHoursDisplay}</span>
               </div>
               <div className="p-3 bg-[#111113] rounded-xl border border-[#23242A] flex justify-between items-center">
-                <span>Circadian Phase:</span>
-                <span className="font-mono text-[#D98B2B]">Optimal Synchronization</span>
+                <span>Quality:</span>
+                <span className="font-mono text-[#F7F5F0]">
+                  {sleepQualityLabel(todayLog.sleep?.quality)}
+                </span>
               </div>
             </div>
 
             <button
+              type="button"
               onClick={() => setIsSleepHistoryOpen(false)}
-              className="w-full py-2 bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] rounded-xl text-xs font-semibold"
+              className="w-full py-2 bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] rounded-xl text-xs font-semibold cursor-pointer"
             >
               Close
             </button>
           </div>
         </div>
       )}
-
     </div>
   );
 }

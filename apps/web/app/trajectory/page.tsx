@@ -19,6 +19,12 @@ import {
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
+import {
+  CACHE_TTLS,
+  getCacheEntry,
+  invalidateCacheByTags,
+  setCacheEntry,
+} from "@/lib/clientCache";
 import { CustomDatePicker } from "@/components/ui/CustomDateTimePicker";
 
 interface Milestone {
@@ -153,9 +159,17 @@ export default function TrajectoryPage() {
     queryFn: async () => {
       const res = await fetch("/api/goals/list");
       if (!res.ok) throw new Error("Failed to fetch goals");
-      return res.json();
+      const json = await res.json();
+      setCacheEntry("goals:list", json, {
+        ...CACHE_TTLS.goals,
+        tags: ["goals", "dashboard", "world"],
+      });
+      return json;
     },
-    refetchInterval: 15000,
+    initialData: () => getCacheEntry<TrajectoryGoal[]>("goals:list")?.data,
+    initialDataUpdatedAt: () => getCacheEntry<TrajectoryGoal[]>("goals:list")?.cachedAt,
+    staleTime: CACHE_TTLS.goals.ttlMs,
+    refetchInterval: 60000,
   });
 
   // Partition into Strategic Deliverable Goals vs Continuous Supporting Habits
@@ -240,6 +254,7 @@ export default function TrajectoryPage() {
       return res.json();
     },
     onSuccess: () => {
+      invalidateCacheByTags(["goals", "dashboard", "world"]);
       queryClient.invalidateQueries({ queryKey: queryKeys.goals() });
       setIsAddHabitModalOpen(false);
       setNewHabitTitle("");
@@ -277,6 +292,7 @@ export default function TrajectoryPage() {
       return res.json();
     },
     onSuccess: () => {
+      invalidateCacheByTags(["goals", "dashboard", "world"]);
       queryClient.invalidateQueries({ queryKey: queryKeys.goals() });
       setIsNewGoalModalOpen(false);
       setNewGoalTitle("");
@@ -311,6 +327,7 @@ export default function TrajectoryPage() {
       return res.json();
     },
     onSuccess: (data) => {
+      invalidateCacheByTags(["goals", "dashboard", "world"]);
       queryClient.invalidateQueries({ queryKey: queryKeys.goals() });
       if (data?.goal) {
         setSelectedGoalDetail((prev) => (prev ? { ...prev, milestones: data.goal.milestones } : null));

@@ -19,6 +19,7 @@ export * from "./consumers/CognitiveHistoryConsumer";
 export * from "./consumers/TemporalConflictConsumer";
 export * from "./consumers/BehavioralIntelligenceConsumer";
 export * from "./consumers/CadenceLearningConsumer";
+export * from "./consumers/MemoryEvidenceConsumer";
 export * from "./contracts/DeliveryContracts";
 export * from "./delivery/CanonicalDeliveryRegistry";
 export * from "./delivery/PublicationEligibilityGate";

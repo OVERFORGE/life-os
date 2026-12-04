@@ -55,6 +55,7 @@ export const createPersonaSchema = z.object({
   promptVersion: z.string().optional().default("v1.0.0"),
   personaVersion: z.string().optional().default("1.0.0"),
   schemaVersion: z.string().optional().default("1.0.0"),
+  simulationProfile: z.record(z.string(), z.unknown()).optional(),
 
   tags: z.array(z.string()).optional().default([]),
 });

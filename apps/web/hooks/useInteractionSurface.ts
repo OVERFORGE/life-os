@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback } from "react";
 import type {
   IInteractionSurfaceProjection,
   ISurfaceActionEnvelope,
@@ -7,7 +7,8 @@ import type {
   SurfaceActionType,
 } from "@life-os/execution-kernel";
 import { useSession } from "next-auth/react";
-import { updateTrayStatus } from "@/lib/desktopBridge";
+import { broadcastStateChange, updateTrayStatus } from "@/lib/desktopBridge";
+import { TabSyncCoordinator } from "@/features/runtime/services/TabSyncCoordinator";
 
 function computeClientActionIdempotencyKey(
   userId: string,
@@ -15,13 +16,14 @@ function computeClientActionIdempotencyKey(
   entityId: string,
   seed: string
 ): string {
-  const raw = `${userId}:${actionType}:${entityId}:${seed}`;
+  const bucket = Math.floor(Date.now() / 10_000);
+  const raw = `${userId}:${actionType}:${entityId}:${seed}:${bucket}`;
   let hash = 0;
   for (let i = 0; i < raw.length; i++) {
     hash = (hash << 5) - hash + raw.charCodeAt(i);
     hash |= 0;
   }
-  return `idemp_web_${Math.abs(hash).toString(16)}_${Date.now().toString(36)}`;
+  return `idemp_web_${Math.abs(hash).toString(16)}_${bucket.toString(36)}`;
 }
 
 interface SessionUserWithId {
@@ -41,8 +43,6 @@ export function useInteractionSurface() {
   const [syncStatus, setSyncStatus] = useState<SurfaceSyncStatus>("IDLE");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const eventSourceRef = useRef<EventSource | null>(null);
-
   // Sync state to native Desktop System Tray if running under desktop runtime
   useEffect(() => {
     if (projection?.activeExecution) {
@@ -50,61 +50,87 @@ export function useInteractionSurface() {
       const remainingMins = Math.max(0, Math.ceil(exec.remainingSeconds / 60));
       updateTrayStatus({
         title: exec.title,
-        tooltip: `LifeOS — Active: ${exec.title} (${remainingMins}m left)`
+        tooltip:
+          exec.status === "PAUSED"
+            ? `LifeOS — Paused: ${exec.title}`
+            : `LifeOS — Active: ${exec.title} (${remainingMins}m left)`,
       });
     } else {
       updateTrayStatus({
         title: "LifeOS",
-        tooltip: "LifeOS: Calm"
+        tooltip: "LifeOS: Calm",
       });
     }
   }, [projection]);
 
-  // 1. Initial State Hydration
+  // 1. Authoritative Hydration (replaces duplicate EventSource stream)
   const hydrate = useCallback(async () => {
     try {
       setSyncStatus("SYNCING");
-      const res = await fetch("/api/surface/state");
+      const res = await fetch("/api/surface/state", { cache: "no-store" });
       if (res.ok) {
         const json = await res.json();
         if (json?.data) {
           setProjection(json.data);
+          setErrorMessage(null);
         }
+        setSyncStatus("IDLE");
+      } else if (res.status === 401) {
+        setSyncStatus("IDLE");
+      } else {
+        setSyncStatus("OFFLINE");
       }
-      setSyncStatus("IDLE");
     } catch (err) {
       console.warn("[useInteractionSurface] Hydration failed:", err);
       setSyncStatus("OFFLINE");
     }
   }, []);
 
-  // 2. Connect to SSE Stream for live cross-device updates
+  // 2. Subscribe to shared reactive invalidations + periodic due-time check (zero extra SSE sockets)
   useEffect(() => {
     queueMicrotask(() => {
       void hydrate();
     });
 
-    const es = new EventSource("/api/surface/events");
-    eventSourceRef.current = es;
-
-    es.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        if (payload?.projection) {
-          setProjection(payload.projection);
-        }
-      } catch {
-        // Ignore ping comments
+    const onInvalidate = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      const tags: string[] = Array.isArray(detail?.tags) ? detail.tags : [];
+      if (
+        tags.length === 0 ||
+        tags.includes("surface") ||
+        tags.includes("tasks") ||
+        tags.includes("dashboard") ||
+        tags.includes("all")
+      ) {
+        void hydrate();
       }
     };
 
-    es.onerror = () => {
-      setSyncStatus("OFFLINE");
+    const onProjectionSync = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail?.projection) {
+        setProjection(detail.projection);
+        setSyncStatus("IDLE");
+      }
     };
 
+    const onFocus = () => {
+      void hydrate();
+    };
+
+    window.addEventListener("lifeos:invalidate", onInvalidate);
+    window.addEventListener("lifeos:projection_sync", onProjectionSync);
+    window.addEventListener("focus", onFocus);
+
+    const timer = setInterval(() => {
+      void hydrate();
+    }, 30_000);
+
     return () => {
-      es.close();
-      eventSourceRef.current = null;
+      window.removeEventListener("lifeos:invalidate", onInvalidate);
+      window.removeEventListener("lifeos:projection_sync", onProjectionSync);
+      window.removeEventListener("focus", onFocus);
+      clearInterval(timer);
     };
   }, [hydrate]);
 
@@ -123,7 +149,7 @@ export function useInteractionSurface() {
       const seed =
         projection.activeExecution?.idempotencySeed ||
         entityId ||
-        `seed_${Date.now()}`;
+        "surface";
 
       const idempotencyKey = computeClientActionIdempotencyKey(
         userId,
@@ -152,7 +178,10 @@ export function useInteractionSurface() {
       try {
         const res = await fetch("/api/kernel/dispatch", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          },
           body: JSON.stringify(envelope),
         });
 
@@ -169,6 +198,9 @@ export function useInteractionSurface() {
             setErrorMessage(result.errorMessage || "Reconciliation required");
           } else {
             setSyncStatus("IDLE");
+            const tags = ["surface", "tasks", "dashboard"];
+            TabSyncCoordinator.getInstance().broadcastInvalidation(tags, Date.now());
+            void broadcastStateChange({ tags, deliverySeq: Date.now() });
           }
 
           return result;
@@ -204,11 +236,12 @@ export function useInteractionSurface() {
         completedAtMs: Date.now(),
         completionNote,
       }),
-    deferExecution: (entityId: string, deferMinutes: number = 15) =>
+    deferExecution: (entityId: string, deferMinutes: number = 15, mode?: "extend" | "defer") =>
       dispatchAction("defer_execution", entityId, {
         deferMinutes,
+        mode,
         reason: `Deferred ${deferMinutes}m from web bar`,
-      }),
+      } as any),
     pauseExecution: (entityId: string) =>
       dispatchAction("pause_execution", entityId, {
         pausedAtMs: Date.now(),

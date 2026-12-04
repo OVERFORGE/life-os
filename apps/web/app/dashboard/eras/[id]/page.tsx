@@ -21,7 +21,9 @@ export default function EraDetailPage() {
     fetch("/api/insights/eras")
       .then((r) => r.json())
       .then((d) => {
-        const found = (d.eras || []).find((e: any) => e.id === id);
+        const found = (d.eras || []).find(
+          (e: any) => e.id === id || e.eraId === id || String(e._id) === id
+        );
         setEra(found || null);
       })
       .finally(() => setLoading(false));
@@ -35,7 +37,7 @@ export default function EraDetailPage() {
     return <div className="p-6 text-red-400">Era not found.</div>;
   }
 
-  const totalDays = era.phases.reduce(
+  const totalDays = (era.phases || []).reduce(
     (a: number, b: any) => a + (b.durationDays || 0),
     0
   );

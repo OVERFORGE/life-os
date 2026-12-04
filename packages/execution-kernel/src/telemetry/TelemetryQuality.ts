@@ -85,8 +85,9 @@ export function calculateCanonicalTelemetryQuality(input: {
       : 1.0;
 
   const baseQuality =
-    TELEMETRY_QUALITY_CONSTANTS.DAY_COVERAGE_BASE_WEIGHT * dayCoverage +
-    TELEMETRY_QUALITY_CONSTANTS.FIELD_COMPLETENESS_WEIGHT * fieldCompleteness;
+    dayCoverage *
+    (TELEMETRY_QUALITY_CONSTANTS.DAY_COVERAGE_BASE_WEIGHT +
+      TELEMETRY_QUALITY_CONSTANTS.FIELD_COMPLETENESS_WEIGHT * fieldCompleteness);
 
   const overallConfidence =
     observedDaysCount === 0

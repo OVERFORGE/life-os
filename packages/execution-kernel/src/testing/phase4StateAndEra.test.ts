@@ -26,6 +26,8 @@ test("Phase 4: CognitiveState, LifeState V3, StateHistory, LifeEra & WorldModelV
       normalizedValue: 0.95, // high density 10h ago
       rawValue: 0.95,
       unit: "ratio",
+      metadata: {},
+      ownership: { sourceCollection: "test", sourceEntityId: "obs-old", originatingSubsystem: "test", createdAt: REF_TS },
     });
     const newerObs = createFrozenObservation({
       id: "obs-new",
@@ -38,6 +40,8 @@ test("Phase 4: CognitiveState, LifeState V3, StateHistory, LifeEra & WorldModelV
       normalizedValue: 0.20, // low density 1h ago
       rawValue: 0.20,
       unit: "ratio",
+      metadata: {},
+      ownership: { sourceCollection: "test", sourceEntityId: "obs-new", originatingSubsystem: "test", createdAt: REF_TS },
     });
     const focusObs = createFrozenObservation({
       id: "obs-focus",
@@ -50,6 +54,8 @@ test("Phase 4: CognitiveState, LifeState V3, StateHistory, LifeEra & WorldModelV
       normalizedValue: 0.85,
       rawValue: 4.4,
       unit: "points",
+      metadata: {},
+      ownership: { sourceCollection: "test", sourceEntityId: "obs-focus", originatingSubsystem: "test", createdAt: REF_TS },
     });
 
     const cap = capacityEstimator.compute({
@@ -70,6 +76,7 @@ test("Phase 4: CognitiveState, LifeState V3, StateHistory, LifeEra & WorldModelV
       capacity: cap,
     });
 
+    assert.ok(cap.rawCapacity !== null);
     assert.equal(cog.energy.estimate, Number(cap.rawCapacity.toFixed(3)));
     assert.equal(cog.capacityReference, cap.rawCapacity);
     assert.ok(cog.cognitiveLoad.estimate < 0.5, `Expected low cognitiveLoad from newest obs, got ${cog.cognitiveLoad.estimate}`);
@@ -155,6 +162,8 @@ test("Phase 4: CognitiveState, LifeState V3, StateHistory, LifeEra & WorldModelV
         normalizedValue: 0.75,
         rawValue: 4,
         unit: "points",
+        metadata: {},
+        ownership: { sourceCollection: "test", sourceEntityId: "obs-e1", originatingSubsystem: "test", createdAt: REF_TS },
       }),
     ];
     const snapA = WorldModelV2.getInstance().computeKernelSnapshot({

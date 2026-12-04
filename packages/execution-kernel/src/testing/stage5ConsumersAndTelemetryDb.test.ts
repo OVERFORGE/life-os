@@ -213,6 +213,12 @@ describe("Stage 5 Increment 5.2: Consumers, CognitiveStateEngine & Telemetry Ext
         return { status: "SUCCEEDED" };
       },
     });
+    registry.register({
+      name: "StateHistoryConsumer",
+      targetCategories: ["DOMAIN_EVENT"],
+      targetTypes: ["domain.daily_log.updated"],
+      process: async () => ({ status: "SUCCEEDED" }),
+    });
 
     const envelope = {
       eventId: "evt_isolation_test_1",

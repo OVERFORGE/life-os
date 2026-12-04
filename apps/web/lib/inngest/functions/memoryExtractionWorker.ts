@@ -2,11 +2,13 @@ import { inngest } from "../client";
 import { connectDB } from "@/server/db/connect";
 import {
   DurableMemoryJobQueue,
+  MemoryConsolidationEngine,
   createTraceContext,
   runWithTraceContext,
   recordTraceStep,
   TracePersistenceService,
 } from "@life-os/execution-kernel";
+import { PersonalMemory } from "@/server/db/models/PersonalMemory";
 
 export const memoryExtractionFunction = inngest.createFunction(
   {
@@ -77,6 +79,30 @@ export const memorySweeperFunction = inngest.createFunction(
         maxJobs: 20,
         staleTimeoutMs: 30000,
       });
+    });
+  }
+);
+
+export const memoryConsolidationCronFunction = inngest.createFunction(
+  {
+    id: "memory-sleep-time-consolidation",
+    name: "Sleep-Time Personal Memory Consolidation",
+    retries: 1,
+    triggers: [{ cron: "0 3 * * *" }],
+  },
+  async ({ step }: { step: any }) => {
+    return await step.run("run-sleep-time-consolidation", async () => {
+      await connectDB();
+      const userIds = (await PersonalMemory.distinct("userId", { isArchived: false }))
+        .slice(0, 50)
+        .map((id) => String(id));
+      const engine = MemoryConsolidationEngine.getInstance();
+      let consolidatedUsers = 0;
+      for (const uid of userIds) {
+        await engine.runConsolidation(uid);
+        consolidatedUsers++;
+      }
+      return { consolidatedUsers };
     });
   }
 );

@@ -751,12 +751,21 @@ export class ConversationService {
       primaryClassification?: string;
       operationsCount?: number;
       hasOperations?: boolean;
+      memorySignals?: {
+        containsPersonalContext: boolean;
+        isTransientOnly: boolean;
+        suggestedSensitivity?: "normal" | "sensitive";
+      };
     }
   ): void {
     if (mongoose.connection && mongoose.connection.readyState === 1) {
       runAutomation(input.userId).catch((autoErr) => {
         console.error("Background automation warning:", autoErr);
       });
+    }
+
+    if (input.incognito === true) {
+      return;
     }
 
     DurableMemoryJobQueue.getInstance()
@@ -766,6 +775,7 @@ export class ConversationService {
         assistantResponse: response,
         conversationId: input.conversationId,
         requestId,
+        incognito: input.incognito,
         semanticTurnMeta,
       })
       .catch((queueErr) => {
@@ -801,12 +811,17 @@ export class ConversationService {
       ]).catch(() => { });
     }
 
+    if (input.incognito === true) {
+      return;
+    }
+
     DurableMemoryJobQueue.getInstance()
       .enqueueTurn({
         userId: input.userId,
         userMessage: input.message,
         assistantResponse: response,
         conversationId: input.conversationId,
+        incognito: input.incognito,
       })
       .catch((queueErr) => {
         console.warn("[CONVERSATION_SERVICE] Memory queue enqueue warning:", queueErr);

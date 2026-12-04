@@ -97,9 +97,7 @@ import { BehaviorEvolution } from "./learning/BehaviorEvolution";
 import { BehavioralProfile, UserBehavioralProfile } from "./learning/BehaviorProfile";
 import { LearningSignal, LearningSignalType } from "./learning/LearningSignal";
 import { LearningHistory, LearningRecord } from "./learning/LearningHistory";
-import { MemoryScoringEngine, MemoryScore, MemoryScoreFactors, ScorableMemoryItem } from "./learning/MemoryScoringEngine";
 import { HabitLearningEngine } from "./learning/HabitLearningEngine";
-import { AdaptiveContextEngine, RankedAdaptiveContextItem } from "./learning/AdaptiveContextEngine";
 import { LearningEngine, LearningEngineOutput } from "./learning/LearningEngine";
 
 // Phase 11 World Model V2 Exports
@@ -150,6 +148,7 @@ import { KernelDiagnosticsEngine } from "./diagnostics/KernelDiagnosticsEngine";
 export * from "./services";
 export * from "./telemetry/Observation";
 export * from "./telemetry/TelemetryQuality";
+export * from "./worldv2/CanonicalPipelineEvaluator";
 export * from "./telemetry/TelemetryWindowRegistry";
 export * from "./telemetry/ObservationMapper";
 export * from "./telemetry/InputAssembler";
@@ -226,9 +225,7 @@ export {
   BehaviorEvolution,
   BehavioralProfile,
   LearningHistory,
-  MemoryScoringEngine,
   HabitLearningEngine,
-  AdaptiveContextEngine,
   LearningEngine,
   LifeStateEngine,
   GoalPressureEngineV2,
@@ -329,10 +326,6 @@ export type {
   LearningSignal,
   LearningSignalType,
   LearningRecord,
-  MemoryScore,
-  MemoryScoreFactors,
-  ScorableMemoryItem,
-  RankedAdaptiveContextItem,
   LearningEngineOutput,
   LifeState,
   LifeStateResult,
@@ -365,6 +358,7 @@ export type {
 
 // Phase 1, 2 & 3 Memory & Personal Intelligence Exports
 export * from "./memory/PersonalMemoryContracts";
+export * from "./memory/SecretScrubber";
 export * from "./memory/EmbeddingProvider";
 export * from "./memory/MemoryRepository";
 export * from "./memory/EpistemicVerificationEngine";
@@ -373,6 +367,10 @@ export * from "./memory/MemoryFormationPipeline";
 export * from "./memory/DurableMemoryJobQueue";
 export * from "./memory/GoalPostMortemEngine";
 export * from "./memory/MemoryConsolidationEngine";
+export * from "./memory/MemoryEntityResolverService";
+export * from "./memory/MemoryGraphProjectionService";
+export * from "./memory/MemoryTimelineProjectionService";
+export * from "./memory/MemoryOwnershipService";
 export * from "./incidents/IncidentContracts";
 export * from "./incidents/IncidentService";
 export * from "./worldv2/GoalIntelligenceEngine";
@@ -439,5 +437,6 @@ export * from "./worldv2/DailyCheckinScheduler";
 export * from "./worldv2/CheckinSuppressionEngine";
 export * from "./events/consumers/StateHistoryConsumer";
 export * from "./telemetry/TelemetryQuality";
+export * from "./worldv2/CanonicalPipelineEvaluator";
 
 

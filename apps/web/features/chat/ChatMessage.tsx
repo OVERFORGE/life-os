@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -34,6 +35,9 @@ import {
   Sparkles,
   ChevronDown,
   ChevronUp,
+  BookmarkCheck,
+  RotateCcw,
+  Brain,
 } from "lucide-react";
 import { ToolActivityItem, ConfirmationItem, MissingConnectionItem, TurnStatus } from "./useChat";
 import { formatStatusPhaseLabel, type TaskDraftCardItem } from "./sseStreamParser";
@@ -59,6 +63,73 @@ type Props = {
   ) => Promise<void> | void;
 };
 
+function sanitizeActivityForDisplay(act: ToolActivityItem): ToolActivityItem {
+  const rawProvider = String(act.providerDisplayName || "").trim();
+  const rawMsg = String(act.humanMessage || "").trim();
+  const isRawInternal =
+    rawProvider === "external_capability_action" ||
+    act.providerId === "external_capability_action" ||
+    act.capabilityURN === "external_capability_action";
+  const isTechnicalMsg =
+    /Parameter\s+"[^"]+"|exceeds maximum|below minimum|Invalid value for|allowed enum|INVALID_PARAMETER|UNKNOWN_CAPABILITY_URN|additionalProperties|Validation failed|\bschema\b/i.test(
+      rawMsg
+    );
+
+  return {
+    ...act,
+    providerDisplayName: isRawInternal ? "LifeOS Kernel" : rawProvider || "LifeOS",
+    humanMessage: isTechnicalMsg ? "Couldn't complete that check." : rawMsg,
+  };
+}
+
+function CodeBlock({
+  language,
+  code,
+}: {
+  language?: string;
+  code: string;
+}) {
+  const [blockCopied, setBlockCopied] = useState(false);
+
+  const copyBlock = () => {
+    navigator.clipboard.writeText(code);
+    setBlockCopied(true);
+    setTimeout(() => setBlockCopied(false), 1800);
+  };
+
+  return (
+    <div className="my-3.5 rounded-xl bg-[#141417] border border-[#23242A] overflow-hidden">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#18191D] border-b border-[#23242A]/80">
+        <span className="text-[11px] font-mono text-[#85827A] lowercase">
+          {language || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={copyBlock}
+          className="flex items-center gap-1 text-[11px] text-[#85827A] hover:text-[#F7F5F0] transition-colors cursor-pointer"
+        >
+          {blockCopied ? (
+            <>
+              <Check className="w-3 h-3 text-[#6B8E7B]" />
+              <span className="text-[#6B8E7B]">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <div className="p-3.5 overflow-x-auto custom-h-scrollbar">
+        <code className="font-mono text-[13px] leading-relaxed text-[#F7F5F0] whitespace-pre">
+          {code}
+        </code>
+      </div>
+    </div>
+  );
+}
+
 export default function ChatMessage({
   role,
   content,
@@ -80,6 +151,45 @@ export default function ChatMessage({
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifyError, setSpotifyError] = useState<string | null>(null);
   const [expandedCards, setExpandedCards] = useState<Record<number, boolean>>({});
+  const [showActivityDetails, setShowActivityDetails] = useState(false);
+  const [showMemoryRecall, setShowMemoryRecall] = useState(false);
+  const [undoneMemoryId, setUndoneMemoryId] = useState<string | null>(null);
+
+  const rawActivities = (toolActivities || []).map(sanitizeActivityForDisplay);
+  const hasFailedMemoryFollowup = rawActivities.some(
+    (a) => a.state === "failed" && a.providerDisplayName === "LifeOS Kernel"
+  );
+  const normalizedActivities = rawActivities.filter((act) => {
+    // Collapse orphaned "started" memory check when a sanitized failure entry is present in legacy traces
+    if (
+      hasFailedMemoryFollowup &&
+      act.state === "started" &&
+      String(act.capabilityURN || "").includes("memory.search")
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const isRichCardActivity = (act: ToolActivityItem) =>
+    act.providerId === "spotify" ||
+    act.capabilityURN.includes("playback") ||
+    act.capabilityURN.includes("spotify") ||
+    (Array.isArray(act.details?.files) && act.details.files.length > 0);
+
+  const richToolActivities = normalizedActivities.filter(isRichCardActivity);
+  const compactToolActivities = normalizedActivities.filter((a) => !isRichCardActivity(a));
+
+  const memorySearchActivities = normalizedActivities.filter((t) =>
+    String(t.capabilityURN || "").includes("memory.search")
+  );
+  const memoryWriteActivity = normalizedActivities.find(
+    (t) =>
+      String(t.capabilityURN || "").includes("memory.save_explicit") ||
+      String(t.capabilityURN || "").includes("memory.correct")
+  );
+  const savedMemoryId =
+    (memoryWriteActivity?.details?.memoryId as string | undefined) || undefined;
 
   // Clean up <think> tags from model reasoning
   const displayContent = content.replace(/<think>[\s\S]*?<\/think>\n?/g, "").trim();
@@ -167,6 +277,8 @@ export default function ChatMessage({
       case "Users":
       case "UserCheck":
         return <Users className={className} />;
+      case "Brain":
+        return <Brain className={className} />;
       default:
         return <Plug className={className} />;
     }
@@ -186,7 +298,7 @@ export default function ChatMessage({
     if (turnStatus === "failed") {
       return (
         <div className="flex w-full justify-start py-2">
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#1b1b1d] border border-red-500/30 text-red-300 text-xs">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#17171A] border border-[#E85656]/30 text-[#E85656] text-xs">
             <AlertCircle size={14} />
             <span>{errorMessage || "Failed to generate response."}</span>
           </div>
@@ -194,13 +306,13 @@ export default function ChatMessage({
       );
     }
     return (
-      <div className="flex w-full justify-start py-3 animate-in fade-in duration-200">
-        <div className="flex items-center gap-2.5 px-4 py-2 rounded-2xl bg-[#1b1b1d] border border-[#26262a] text-[#C5C2BA] text-xs shadow-sm">
-          <div className="relative w-3.5 h-3.5 flex items-center justify-center">
+      <div className="flex w-full justify-start py-2 animate-in fade-in duration-200">
+        <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#17171A] border border-[#23242A] text-[#C5C2BA] text-xs">
+          <div className="relative w-3 h-3 flex items-center justify-center">
             <span className="absolute inset-0 rounded-full bg-[#ffb86c]/30 animate-ping" />
-            <span className="relative w-2 h-2 rounded-full bg-[#ffb86c]" />
+            <span className="relative w-1.5 h-1.5 rounded-full bg-[#ffb86c]" />
           </div>
-          <span className="font-mono text-[11px] text-[#F7F5F0]">
+          <span className="text-[12px] text-[#D8D5CD]">
             {formatStatusPhaseLabel(statusPhase)}
           </span>
         </div>
@@ -208,17 +320,97 @@ export default function ChatMessage({
     );
   }
 
+  const anyCompactRunning = compactToolActivities.some((a) => a.state === "started") && !displayContent;
+  const anyCompactFailed = compactToolActivities.some((a) => a.state === "failed");
+  const primaryCompactLabel = (() => {
+    if (compactToolActivities.length === 0) return "";
+    if (anyCompactRunning) {
+      const running = compactToolActivities.find((a) => a.state === "started");
+      return running?.humanMessage || "Checking context…";
+    }
+    if (anyCompactFailed) {
+      return compactToolActivities.length === 1
+        ? compactToolActivities[0].humanMessage || "Couldn't complete check"
+        : `${compactToolActivities.length} checks completed with a note`;
+    }
+    if (compactToolActivities.length === 1) {
+      return compactToolActivities[0].humanMessage || `${compactToolActivities[0].providerDisplayName} checked`;
+    }
+    return `${compactToolActivities.length} checks completed`;
+  })();
+
   return (
     <div className={`flex w-full ${isUser ? "justify-end" : "justify-start"} animate-in fade-in duration-200`}>
       <div
         className={`flex flex-col group w-full ${
-          isUser ? "items-end max-w-xl" : "items-start max-w-2xl"
+          isUser ? "items-end max-w-[78%] sm:max-w-2xl" : "items-start w-full"
         }`}
       >
-        {/* Tool Activity Cards */}
-        {!isUser && toolActivities && toolActivities.length > 0 && (
+        {/* Minimal Collapsible Activity Strip (Claude-style quiet status disclosure) */}
+        {!isUser && compactToolActivities.length > 0 && (
+          <div className="w-full mb-2.5">
+            <button
+              type="button"
+              onClick={() => setShowActivityDetails((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg text-[12px] text-[#85827A] hover:text-[#D8D5CD] hover:bg-[#17171A] transition-colors cursor-pointer"
+            >
+              {anyCompactRunning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#ffb86c] shrink-0" />
+              ) : anyCompactFailed ? (
+                <span className="w-2 h-2 rounded-full bg-[#E85656] shrink-0" />
+              ) : (
+                <Check className="w-3.5 h-3.5 text-[#6B8E7B] shrink-0" />
+              )}
+              <span className="truncate max-w-[420px]">{primaryCompactLabel}</span>
+              {showActivityDetails ? (
+                <ChevronUp className="w-3 h-3 opacity-70 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+              )}
+            </button>
+
+            {showActivityDetails && (
+              <div className="mt-1.5 rounded-xl bg-[#17171A] border border-[#23242A] divide-y divide-[#23242A]/70 overflow-hidden max-w-xl">
+                {compactToolActivities.map((act, idx) => {
+                  const isDone = act.state === "completed" || (act.state === "started" && Boolean(displayContent));
+                  const messagesList: any[] = Array.isArray(act.details?.messages) ? act.details.messages : [];
+                  const eventsList: any[] = Array.isArray(act.details?.events) ? act.details.events : [];
+                  return (
+                    <div key={`${act.id || act.providerId}_${idx}`} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-[#85827A] shrink-0">
+                          {renderToolIcon(act.iconName, "w-3.5 h-3.5")}
+                        </span>
+                        <div className="min-w-0">
+                          <span className="font-medium text-[#D8D5CD] mr-2">{act.providerDisplayName}</span>
+                          <span className="text-[#85827A] truncate">
+                            {act.humanMessage}
+                            {messagesList.length > 0 ? ` · ${messagesList.length} email${messagesList.length === 1 ? "" : "s"}` : ""}
+                            {eventsList.length > 0 ? ` · ${eventsList.length} event${eventsList.length === 1 ? "" : "s"}` : ""}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[11px] font-mono">
+                        {act.state === "failed" ? (
+                          <span className="text-[#E85656]">Issue</span>
+                        ) : isDone ? (
+                          <span className="text-[#6B8E7B]">Done</span>
+                        ) : (
+                          <span className="text-[#ffb86c]">Active</span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Rich Interactive Tool Cards (Spotify, File Lists) */}
+        {!isUser && richToolActivities.length > 0 && (
           <div className="w-full space-y-2 mb-3">
-            {toolActivities.map((act, idx) => {
+            {richToolActivities.map((act, idx) => {
               const isSpotify =
                 act.providerId === "spotify" ||
                 act.capabilityURN.includes("playback") ||
@@ -287,7 +479,7 @@ export default function ChatMessage({
                           </div>
                         )}
                         {act.state === "failed" && (
-                          <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-[10px] font-mono text-rose-400 font-medium">
+                          <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#E85656]/10 border border-[#E85656]/25 text-[10px] font-mono text-[#E85656] font-medium">
                             <AlertCircle className="w-2.5 h-2.5" />
                             <span>Failed</span>
                           </div>
@@ -341,7 +533,7 @@ export default function ChatMessage({
                               {act.details?.artistName || (device ? `Active on ${device}` : "Spotify Connect")}
                             </p>
                             {spotifyError && (
-                              <p className="text-[10px] text-rose-400 mt-0.5">{spotifyError}</p>
+                              <p className="text-[10px] text-[#E85656] mt-0.5">{spotifyError}</p>
                             )}
                           </div>
                         </div>
@@ -435,7 +627,7 @@ export default function ChatMessage({
                         </div>
                       )}
                       {act.state === "failed" && (
-                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-xs text-rose-400 font-medium">
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#E85656]/10 border border-[#E85656]/25 text-xs text-[#E85656] font-medium">
                           <AlertCircle className="w-3.5 h-3.5" />
                           <span className="text-[10px] font-mono">Failed</span>
                         </div>
@@ -565,7 +757,7 @@ export default function ChatMessage({
                   <span>Confirmed</span>
                 </div>
               ) : decision === "denied" ? (
-                <div className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs font-mono text-rose-400">
+                <div className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#E85656]/10 border border-[#E85656]/25 text-xs font-mono text-[#E85656]">
                   <AlertCircle className="w-3.5 h-3.5" />
                   <span>Declined</span>
                 </div>
@@ -605,29 +797,29 @@ export default function ChatMessage({
         {displayContent ? (
           isUser ? (
             /* User Message Bubble */
-            <div className="px-4 py-3 rounded-2xl bg-[#1b1b1d] border border-[#26262a] text-[14px] leading-relaxed text-[#F7F5F0] shadow-sm">
+            <div className="px-4 py-2.5 rounded-2xl bg-[#1C1C20] border border-[#27282F] text-[15px] leading-[1.6] text-[#F7F5F0] shadow-sm">
               {displayContent}
             </div>
           ) : (
-            /* Assistant Direct Markdown Stream (Stitch Canvas Style) */
-            <div className="text-[14px] sm:text-[15px] leading-relaxed text-[#e5e1e4] w-full py-1">
+            /* Assistant Direct Markdown Stream (Claude-inspired editorial typography) */
+            <div className="text-[15px] leading-[1.72] tracking-[-0.005em] text-[#E6E3DC] w-full py-0.5">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={{
                   table: ({ children }) => (
-                    <div className="w-full my-3 overflow-x-auto rounded-xl border border-[#23242A] bg-[#17171A] shadow-sm custom-h-scrollbar">
-                      <table className="w-full text-left text-xs border-collapse font-sans">
+                    <div className="w-full my-4 overflow-x-auto rounded-xl border border-[#23242A] bg-[#141417] custom-h-scrollbar">
+                      <table className="w-full text-left text-[13.5px] border-collapse font-sans">
                         {children}
                       </table>
                     </div>
                   ),
                   thead: ({ children }) => (
-                    <thead className="bg-[#111113] border-b border-[#23242A] text-[#ffb86c] uppercase text-[10px] tracking-wider font-mono">
+                    <thead className="bg-[#18191D] border-b border-[#23242A] text-[#C5C2BA] text-[12px] font-medium">
                       {children}
                     </thead>
                   ),
                   tbody: ({ children }) => (
-                    <tbody className="divide-y divide-[#23242A] text-[#C5C2BA]">
+                    <tbody className="divide-y divide-[#23242A]/80 text-[#D8D5CD]">
                       {children}
                     </tbody>
                   ),
@@ -637,17 +829,17 @@ export default function ChatMessage({
                     </tr>
                   ),
                   th: ({ children }) => (
-                    <th className="px-3.5 py-2.5 font-semibold font-mono text-[#ffb86c]">
+                    <th className="px-4 py-2.5 font-semibold text-[#F5E6C8]">
                       {children}
                     </th>
                   ),
                   td: ({ children }) => (
-                    <td className="px-3.5 py-2.5 text-[#C5C2BA] align-middle font-mono text-xs">
+                    <td className="px-4 py-2.5 text-[#D8D5CD] align-middle text-[13.5px]">
                       {children}
                     </td>
                   ),
                   blockquote: ({ children }) => (
-                    <blockquote className="my-2.5 border-l-2 border-[#ffb86c] bg-[#17171A] py-2 px-3.5 rounded-r-lg text-xs italic text-[#C5C2BA] leading-relaxed">
+                    <blockquote className="my-3.5 pl-4 py-1 border-l-2 border-[#D98B2B]/60 text-[14.5px] text-[#C5C2BA] leading-relaxed">
                       {children}
                     </blockquote>
                   ),
@@ -683,55 +875,51 @@ export default function ChatMessage({
 
                     if (inline) {
                       return (
-                        <code className="px-1.5 py-0.5 rounded bg-[#111113] text-[#ffb86c] font-mono text-[11px] border border-[#23242A]">
+                        <code className="px-1.5 py-0.5 rounded-md bg-[#1B1C21] text-[#F5E6C8] font-mono text-[13px] border border-[#282931]">
                           {children}
                         </code>
                       );
                     }
-                    return (
-                      <div className="my-2.5 rounded-xl bg-[#111113] border border-[#23242A] p-3.5 overflow-x-auto custom-h-scrollbar">
-                        <code className="font-mono text-xs text-[#F7F5F0]" {...props}>
-                          {children}
-                        </code>
-                      </div>
-                    );
+                    const langMatch = /language-(\w+)/.exec(className || "");
+                    const rawCode = String(children).replace(/\n$/, "");
+                    return <CodeBlock language={langMatch?.[1]} code={rawCode} />;
                   },
-                  hr: () => <hr className="my-3.5 border-t border-[#23242A]" />,
+                  hr: () => <hr className="my-5 border-t border-[#23242A]/80" />,
                   h1: ({ children }) => (
-                    <h1 className="text-base font-bold text-[#F7F5F0] mt-4 mb-2">
+                    <h1 className="text-[19px] font-semibold tracking-tight text-[#F7F5F0] mt-6 mb-2.5 first:mt-0">
                       {children}
                     </h1>
                   ),
                   h2: ({ children }) => (
-                    <h2 className="text-sm font-bold text-[#F7F5F0] mt-3.5 mb-1.5">
+                    <h2 className="text-[16.5px] font-semibold tracking-tight text-[#F7F5F0] mt-5 mb-2 first:mt-0 pb-1.5 border-b border-[#23242A]/70">
                       {children}
                     </h2>
                   ),
                   h3: ({ children }) => (
-                    <h3 className="text-xs font-bold text-[#ffb86c] uppercase tracking-wider font-mono mt-3 mb-1.5">
+                    <h3 className="text-[14.5px] font-semibold text-[#F5E6C8] mt-4 mb-1.5 first:mt-0">
                       {children}
                     </h3>
                   ),
                   h4: ({ children }) => (
-                    <h4 className="text-[11px] font-bold text-[#85827A] uppercase tracking-wider font-mono mt-2.5 mb-1">
+                    <h4 className="text-[13.5px] font-semibold text-[#C5C2BA] mt-3.5 mb-1">
                       {children}
                     </h4>
                   ),
                   ul: ({ children }) => (
-                    <ul className="list-disc ml-5 space-y-1.5 my-2.5 text-[#C5C2BA] text-xs sm:text-[13px]">
+                    <ul className="list-disc pl-5 space-y-2 my-3 text-[#DDD9D0] text-[15px] marker:text-[#85827A]">
                       {children}
                     </ul>
                   ),
                   ol: ({ children }) => (
-                    <ol className="list-decimal ml-5 space-y-1.5 my-2.5 text-[#C5C2BA] text-xs sm:text-[13px]">
+                    <ol className="list-decimal pl-5 space-y-2 my-3 text-[#DDD9D0] text-[15px] marker:text-[#85827A]">
                       {children}
                     </ol>
                   ),
                   li: ({ children }) => (
-                    <li className="leading-relaxed">{children}</li>
+                    <li className="leading-[1.68] pl-0.5">{children}</li>
                   ),
                   p: ({ children }) => (
-                    <p className="mb-2.5 last:mb-0 leading-relaxed text-[#e5e1e4] text-xs sm:text-[14px]">
+                    <p className="mb-3.5 last:mb-0 leading-[1.72] text-[#E6E3DC] text-[15px]">
                       {children}
                     </p>
                   ),
@@ -753,9 +941,75 @@ export default function ChatMessage({
         )}
 
         {!isUser && turnStatus === "failed" && (
-          <div className="mt-2 flex items-center gap-1.5 text-xs text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-2.5 py-1.5">
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-[#E85656] bg-[#E85656]/10 border border-[#E85656]/25 rounded-lg px-2.5 py-1.5">
             <AlertCircle size={13} />
             <span>{errorMessage || "Stream interrupted before completion."}</span>
+          </div>
+        )}
+
+        {/* In-Chat Memory Transparency Pills */}
+        {!isUser && (memorySearchActivities.length > 0 || memoryWriteActivity) && (
+          <div className="mt-2.5 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {memorySearchActivities.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowMemoryRecall((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#17171A] hover:bg-[#1E1F24] border border-[#23242A] text-[11px] text-[#9BA1A6] hover:text-[#FFFDFC] transition-colors cursor-pointer"
+                >
+                  <Sparkles size={11} className="text-[#ffb86c]" />
+                  <span>Recalled from your memories</span>
+                  {showMemoryRecall ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                </button>
+              )}
+
+              {memoryWriteActivity && (
+                <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#17171A] border border-[#23242A] text-[11px] text-[#C5C2BA]">
+                  <BookmarkCheck size={11} className="text-[#6B8E7B]" />
+                  <span>
+                    {undoneMemoryId
+                      ? "Removed from Memory"
+                      : String(memoryWriteActivity.capabilityURN || "").includes("correct")
+                        ? "Updated in Memory"
+                        : "Saved to Memory"}
+                  </span>
+                  {!undoneMemoryId && savedMemoryId && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch(
+                          `/api/memory/${encodeURIComponent(savedMemoryId)}?mode=hard`,
+                          { method: "DELETE" }
+                        );
+                        if (res.ok) {
+                          setUndoneMemoryId(savedMemoryId);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 text-[#ffb86c] hover:underline cursor-pointer"
+                    >
+                      <RotateCcw size={10} />
+                      <span>Undo</span>
+                    </button>
+                  )}
+                  <Link href="/memory" className="text-[#9BA1A6] hover:text-[#F7F5F0] underline">
+                    View
+                  </Link>
+                </div>
+              )}
+            </div>
+
+            {showMemoryRecall && memorySearchActivities.length > 0 && (
+              <div className="p-3 rounded-xl bg-[#17171A] border border-[#23242A] text-xs text-[#C5C2BA] space-y-1.5">
+                {memorySearchActivities.map((act, idx) => (
+                  <p key={idx} className="leading-relaxed">
+                    {act.humanMessage || "Checked your saved memories for context."}
+                  </p>
+                ))}
+                <Link href="/memory" className="inline-block text-[11px] text-[#ffb86c] hover:underline">
+                  Open Memory Space →
+                </Link>
+              </div>
+            )}
           </div>
         )}
 

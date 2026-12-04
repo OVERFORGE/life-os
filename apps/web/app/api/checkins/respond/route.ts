@@ -14,7 +14,7 @@ export async function POST(req: Request) {
 
   const userId = String(session.user.id);
   const body: any = await req.json().catch(() => ({}));
-  const { date, slotIndex, action, energy, sleepQuality, snoozeMinutes } = body;
+  const { date, slotIndex, action, energy, sleepQuality, sleepHours, strain, snoozeMinutes } = body;
 
   if (typeof slotIndex !== "number" || !["complete", "snooze", "skip"].includes(action)) {
     return NextResponse.json(
@@ -86,6 +86,14 @@ export async function POST(req: Request) {
     typeof sleepQuality === "number" && sleepQuality >= 1 && sleepQuality <= 5
       ? Math.round(sleepQuality)
       : undefined;
+  const clampedStrain =
+    typeof strain === "number" && strain >= 1 && strain <= 5
+      ? Math.round(strain)
+      : undefined;
+  const validSleepHours =
+    typeof sleepHours === "number" && sleepHours >= 1 && sleepHours <= 16
+      ? Number(sleepHours.toFixed(2))
+      : undefined;
 
   currentSlot.status = "COMPLETED";
   currentSlot.completedAtUtc = nowUtc;
@@ -106,6 +114,7 @@ export async function POST(req: Request) {
     {
       timestampUtc: nowUtc,
       energy: clampedEnergy,
+      ...(clampedStrain !== undefined ? { strain: clampedStrain } : {}),
       source: `checkin_slot_${slotIndex}`,
     },
   ];
@@ -116,9 +125,17 @@ export async function POST(req: Request) {
     "mental.energyCheckins": updatedCheckins,
   };
 
+  if (clampedStrain !== undefined) {
+    dotUpdates["mental.stress"] = clampedStrain;
+  }
+
   if (clampedSleepQuality !== undefined) {
     dotUpdates["sleep.quality"] = clampedSleepQuality;
     dotUpdates["sleep.morningQualityScale"] = 5;
+  }
+
+  if (validSleepHours !== undefined) {
+    dotUpdates["sleep.hours"] = validSleepHours;
   }
 
   await upsertDailyLogWithOutbox({

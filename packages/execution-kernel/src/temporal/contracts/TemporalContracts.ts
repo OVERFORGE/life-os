@@ -86,6 +86,7 @@ export interface TemporalSeriesTemplate {
 export type OccurrenceStatus =
   | "SCHEDULED"
   | "IN_PROGRESS"
+  | "PAUSED"
   | "COMPLETED"
   | "SKIPPED"
   | "CANCELLED"
@@ -129,6 +130,8 @@ export interface ExecutionChronicleEntry {
   startedAtMs: number;
   endedAtMs: number;
   durationMinutes: number;
+  isPaused?: boolean;
+  pausedAtMs?: number;
   interruptionsCount: number;
   completedWorkUnits?: string[];   // Specific deliverables or subtask titles verified complete
   notes?: string;

@@ -30,12 +30,16 @@ import { PersonalMemoryRecord } from "../memory/PersonalMemoryContracts";
 import { ContextModeRecord } from "../context/ContextModeContracts";
 import { KernelSnapshot } from "./KernelSnapshot";
 import { KernelSnapshotBuilder } from "./KernelSnapshotBuilder";
+import { evaluateCanonicalPipeline } from "./CanonicalPipelineEvaluator";
 
 export interface ComputeWorldModelInput {
   userId?: string;
   generationTimestamp?: number;
   quality?: TelemetryQuality;
   observations?: Observation[];
+  dailyLogs?: any[];
+  tasks?: any[];
+  goals?: any[];
   personalBaseline?: PersonalBaselineSnapshot | null;
   sleepRecovery?: SleepRecoverySnapshot | null;
   capacity?: CapacitySnapshot | null;
@@ -74,7 +78,7 @@ export class WorldModelV2 {
   computeKernelSnapshot(input: ComputeWorldModelInput): KernelSnapshot {
     const {
       userId = "default",
-      generationTimestamp = 1785096398950,
+      generationTimestamp = Date.now(),
       quality = {
         coverage: 1.0,
         completeness: 0.90,
@@ -84,165 +88,36 @@ export class WorldModelV2 {
         defects: { missingLogsCount: 0, hasSkippedDays: false, isStale: false, isSparse: false },
       },
       observations = [],
-      graphSnapshot = null,
-      repairDiagnostics = null,
-      stabilityScore = 100,
       profile = null,
       learningSignals = [],
-      contextMode,
     } = input;
 
-    // Wave 0 & 1: Canonical Capacity & Demand (from Telemetry + Baseline + SleepRecovery)
-    const obsToSig = (obs: Observation | undefined): SignalValue | null =>
-      obs
-        ? {
-          value: obs.normalizedValue,
-          status: "OBSERVED",
-          provenance: "DIRECT_USER",
-          confidence: obs.confidence,
-          observedAtMs: obs.timestamp,
-        }
-        : null;
-
-    const latestEnergyObs =
-      getLatestObservation(observations, "CheckinEnergy") ||
-      getLatestObservation(observations, "MorningEnergy");
-    const energySignal: SignalValue | null =
-      obsToSig(latestEnergyObs) ??
-      (() => {
-        const deficit = getLatestObservation(observations, "EnergyDeficit");
-        return deficit
-          ? {
-            value: Math.max(0, Math.min(1, 1 - deficit.normalizedValue)),
-            status: "OBSERVED",
-            provenance: "DIRECT_USER",
-            confidence: deficit.confidence,
-            observedAtMs: deficit.timestamp,
-          }
-          : null;
-      })();
-
-    const strainSignal = obsToSig(getLatestObservation(observations, "HighPhysiologicalStress"));
-
-    const capacity: CapacitySnapshot =
-      input.capacity ??
-      capacityEstimator.compute({
-        referenceTimestampMs: generationTimestamp,
-        latestEnergySignal: energySignal,
-        latestStrainSignal: strainSignal,
-        sleepRecovery: input.sleepRecovery ?? null,
-        personalBaseline: input.personalBaseline ?? null,
-      });
-
-    const demand: DemandSnapshot =
-      input.demand ??
-      demandAggregator.compute([], capacity, new Date(generationTimestamp).toISOString().slice(0, 10));
-
-    // Wave 2: Goal Intelligence (consumes Capacity directly — zero circularity!) & CognitiveState
-    const goalIntelligence = GoalIntelligenceEngine.getInstance().evaluateGoals({
-      graphSnapshot,
-      capacity,
-      activeIncidents: input.activeIncidents,
-      historicalMemories: input.historicalMemories,
-      contextMode,
-    });
-    const goalPressure = goalIntelligence.length > 0
-      ? goalIntelligence
-      : GoalPressureEngineV2.getInstance().calculatePressure(graphSnapshot);
-
-    const globalGoalPressure: GlobalGoalPressureResult =
-      unifiedGlobalGoalPressureEngine.compute(
-        goalPressure.map((g: any) => ({
-          goalId: g.goalId,
-          goalTitle: g.goalTitle,
-          nature: "finite_deliverable" as const,
-          priority: "medium" as const,
-          eligibility: "ACTIVE" as const,
-          pressureScore: g.pressureScore,
-          normalizedPressure: g.pressureScore / 100,
-          status: g.status || "aligned",
-          trend: g.trend,
-          remainingEffortPoints: 0,
-          progressPercent: 0,
-          confidence: 0.75,
-          axes: {
-            urgencyOrCadence: g.axes?.urgency ?? 0,
-            frictionOrSignalStrain: g.axes?.friction ?? 0,
-            capacityMismatch: 1 - (g.axes?.capacityMatch ?? 0.5),
-            demandLoad: demand.demandScore,
-            strategicConflict: 0,
-            momentum: g.axes?.momentum ?? 0.5,
-          },
-          factors: g.factors || [],
-          adaptations: g.adaptations || [],
-          explanation: g.explanation || "",
-        })),
-        demand
-      );
-
-    const cognitiveState = CognitiveStateEngine.getInstance().evaluate({
+    const evaluated = evaluateCanonicalPipeline({
+      ...input,
       userId,
-      observations,
-      currentTime: generationTimestamp,
-      capacity,
-      demand,
-      globalPressure: globalGoalPressure,
-      sleepRecovery: input.sleepRecovery ?? null,
-    });
-
-    // Wave 3: Canonical LifeStateEngine (receives Capacity, Demand, SleepRecovery, GlobalGoalPressure, CognitiveState)
-    const lifeStateEngine = LifeStateEngine.getInstance();
-    const lifeState = lifeStateEngine.evaluate({
-      graphSnapshot,
-      repairDiagnostics,
-      profile,
-      learningSignals,
-      observations,
-      telemetryQuality: quality,
-      stabilityScore,
-      contextMode,
-      capacity,
-      demand,
-      sleepRecovery: input.sleepRecovery ?? null,
-      globalGoalPressure,
-      cognitiveState,
-    });
-
-    // Wave 4: WorldTrendEngine & WorldPredictionEngineV2
-    const trendEngine = WorldTrendEngine.getInstance();
-    const trends = trendEngine.detectTrends({ profile, graphSnapshot });
-
-    const predictionEngine = WorldPredictionEngineV2.getInstance();
-    const predictions = predictionEngine.generatePredictions({
-      lifeState,
-      goalPressures: goalPressure,
-      profile,
-      trends,
       generationTimestamp,
+      quality,
+      observations,
     });
 
-    // Execution Graph Summary
-    const graphSummary: ExecutionGraphSummary = {
-      nodeCount: graphSnapshot?.nodeCount || 0,
-      edgeCount: graphSnapshot?.edgeCount || 0,
-      readyCount: graphSnapshot?.readyNodes.length || 0,
-      blockedCount: graphSnapshot?.blockedNodes.length || 0,
-      criticalPathLength: graphSnapshot?.criticalPath.length || 0,
-      stabilityScore: stabilityScore ?? 100,
-    };
-
-    // Invoke KernelSnapshotBuilder for assembly & deep freezing
     return KernelSnapshotBuilder.build({
       userId,
       generationTimestamp,
       quality,
       observations,
-      executionGraphSummary: graphSummary,
-      lifeState,
-      goalPressure,
+      executionGraphSummary: evaluated.graphSummary,
+      lifeState: evaluated.lifeState,
+      goalPressure: evaluated.goalPressure,
       learning: { activeProfile: profile, learnedPatterns: [], emittedSignals: learningSignals },
-      trends,
-      predictions,
+      trends: evaluated.trends,
+      predictions: evaluated.predictions,
+      personalBaseline: evaluated.personalBaseline,
+      sleepRecovery: evaluated.sleepRecovery,
+      capacity: evaluated.capacity,
+      demand: evaluated.demand,
+      globalGoalPressure: evaluated.globalGoalPressure,
+      cognitiveState: evaluated.cognitiveState,
+      trajectoryForecast: evaluated.trajectoryForecast,
     });
   }
 
@@ -269,6 +144,13 @@ export class WorldModelV2 {
       predictions: legacyPredictions,
       insights: [`User is in [${kernelSnapshot.subsystems.lifeState.state}] state.`],
       suggestions: legacyPredictions.map((p) => p.predictionText),
+      personalBaseline: kernelSnapshot.subsystems.personalBaseline ?? null,
+      sleepRecovery: kernelSnapshot.subsystems.sleepRecovery ?? null,
+      capacity: kernelSnapshot.subsystems.capacity ?? null,
+      demand: kernelSnapshot.subsystems.demand ?? null,
+      globalGoalPressure: kernelSnapshot.subsystems.globalGoalPressure ?? null,
+      cognitiveState: kernelSnapshot.subsystems.cognitiveState ?? null,
+      trajectoryForecast: kernelSnapshot.subsystems.trajectoryForecast ?? null,
     };
   }
 }

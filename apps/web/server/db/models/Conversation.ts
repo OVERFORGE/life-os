@@ -18,6 +18,7 @@ export interface IConversation extends Document {
   summary: string;
   archived: boolean;
   pinned: boolean;
+  incognito: boolean;
   messageCount: number;
   tokenEstimate: number;
   lastMessageAt: Date | null;
@@ -56,6 +57,10 @@ const ConversationSchema = new Schema<IConversation>(
       default: false,
     },
     pinned: {
+      type: Boolean,
+      default: false,
+    },
+    incognito: {
       type: Boolean,
       default: false,
     },

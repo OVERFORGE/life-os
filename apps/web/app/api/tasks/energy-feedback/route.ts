@@ -4,6 +4,7 @@ import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
 import { getTodayDateString } from "@/utils/date";
 import { Task } from "@/server/db/models/Task";
+import { User } from "@/server/db/models/User";
 import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
 import { upsertDailyLogWithOutbox } from "@/features/daily-log/services/dailyLogEngine";
 import {
@@ -69,6 +70,7 @@ export async function POST(req: Request) {
       taskId: aggregateId,
       userId,
       taskDifficulty: clampedDifficulty,
+      categoryKey: String(task.categoryKey || task.category || "general"),
       ...(clampedCurrentEnergy !== undefined ? { currentEnergy: clampedCurrentEnergy } : {}),
       ...(typeof actualDurationMinutes === "number" ? { actualDurationMinutes } : {}),
       reportedAtUtc: nowUtc,
@@ -98,7 +100,8 @@ export async function POST(req: Request) {
   // Suppress at most one nearby scheduled energy check-in ONLY if currentEnergy was reported
   let suppressedSlotIndex: number | null = null;
   if (hasCurrentEnergy && clampedCurrentEnergy !== undefined) {
-    const today = getTodayDateString();
+    const userDoc: any = await User.findById(userId).select("timezone").lean();
+    const today = getTodayDateString(userDoc?.timezone || undefined);
     const scheduleDoc: any =
       (await DailyCheckinScheduleModel.findOne({ userId, date: today })) ||
       (await DailyCheckinScheduleModel.findOne({ userId }).sort({ date: -1 }));

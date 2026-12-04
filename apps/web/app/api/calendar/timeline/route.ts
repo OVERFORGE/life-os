@@ -82,7 +82,8 @@ export async function GET(req: NextRequest) {
         Task.find({
           userId,
           dueDate: { $in: targetDays },
-          status: { $ne: "skipped" },
+          status: { $nin: ["skipped", "deleted", "archived"] },
+          deletedAt: null,
         }).lean(),
         TemporalSeriesTemplate.find({
           userId,
@@ -255,7 +256,8 @@ export async function GET(req: NextRequest) {
       Task.find({
         userId,
         dueDate: dateOnly,
-        status: { $ne: "skipped" },
+        status: { $nin: ["skipped", "deleted", "archived"] },
+        deletedAt: null,
       }).lean(),
       TemporalSeriesTemplate.find({
         userId,

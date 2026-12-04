@@ -12,7 +12,11 @@ export async function rebuildGoalStats(goalId: string) {
 
     if (isFinite) {
         const { Task } = await import("@/server/db/models/Task");
-        const linkedTasks = await Task.find({ userId, goalId: goal._id }).lean();
+        const linkedTasks = await Task.find({
+          userId,
+          goalId: goal._id,
+          status: { $nin: ["deleted", "archived"] },
+        }).lean();
         const totalTasks = linkedTasks.length;
         const completedTasks = linkedTasks.filter((t: any) => t.status === "completed").length;
 

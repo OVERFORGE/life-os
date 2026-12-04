@@ -221,7 +221,7 @@ export default function ConnectionsPage() {
     }
   }, []);
 
-  // Window focus listener: When switching back from Chrome to Tauri desktop, refresh immediately!
+  // Window focus listener: When switching back from Chrome to Electron desktop, refresh immediately!
   useEffect(() => {
     const onFocus = () => {
       loadConnections();

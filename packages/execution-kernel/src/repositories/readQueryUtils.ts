@@ -9,8 +9,9 @@ export type UserIdStorageMode = "MIXED" | "OBJECT_ID" | "STRING";
  * Fails closed when MongoDB is not connected (readyState !== 1).
  * Stage 1 read capabilities never return synthetic or mock data on DB disconnect.
  */
-export function assertReadDbReady(capabilityURN: string): void {
-  if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+export function assertReadDbReady(capabilityURN: string, model?: any): void {
+  const readyState = model?.db?.readyState ?? mongoose.connection?.readyState;
+  if (readyState !== 1) {
     throw new Error(
       `[READ_DB_DISCONNECTED]: Cannot execute '${capabilityURN}' because MongoDB is disconnected.`
     );

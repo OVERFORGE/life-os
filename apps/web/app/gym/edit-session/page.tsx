@@ -106,11 +106,11 @@ function EditSessionWorkoutInner() {
   return (
     <div className="h-full flex flex-col animate-in fade-in duration-300 max-w-7xl mx-auto w-full">
       {/* Header */}
-      <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#2A2B2F]">
+      <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#23242A]">
         <div className="flex items-center gap-4">
           <button
             onClick={() => router.back()}
-            className="flex items-center justify-center w-10 h-10 rounded-full bg-[#1F2023] border border-[#2A2B2F] hover:bg-[#2A2B2F] transition-colors shadow-sm"
+            className="flex items-center justify-center w-10 h-10 rounded-full bg-[#17171A] border border-[#23242A] hover:bg-[#23242A] transition-colors shadow-sm"
           >
             <ArrowLeft size={18} className="text-gray-300" />
           </button>
@@ -137,21 +137,21 @@ function EditSessionWorkoutInner() {
 
       {fetching ? (
         <div className="flex-1 flex items-center justify-center">
-          <div className="w-8 h-8 rounded-full border-2 border-[#E8414A] border-t-transparent animate-spin" />
+          <div className="w-8 h-8 rounded-full border-2 border-[#D98B2B] border-t-transparent animate-spin" />
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto px-6 md:px-12 py-8 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent pb-8">
           <div className="space-y-10">
             
-            <div className="bg-[#E8414A]/10 border border-[#E8414A]/30 p-5 rounded-2xl">
-               <div className="text-[10px] font-bold text-[#E8414A] uppercase tracking-widest mb-1.5">Editing Past Session</div>
+            <div className="bg-[#D98B2B]/10 border border-[#D98B2B]/30 p-5 rounded-2xl">
+               <div className="text-[10px] font-bold text-[#D98B2B] uppercase tracking-widest mb-1.5">Editing Past Session</div>
                <div className="text-sm font-semibold text-gray-100">Changes will instantly recalculate your volume metrics.</div>
             </div>
 
             {/* Split Name Editor */}
             <div>
               <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-3 ml-2">Workout Focus</div>
-              <div className="bg-[#1F2023] border border-[#2A2B2F] rounded-2xl px-6">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl px-6">
                 <input
                   value={selectedSplit}
                   onChange={(e) => setSelectedSplit(e.target.value)}
@@ -164,7 +164,7 @@ function EditSessionWorkoutInner() {
             {/* Duration Input */}
             <div>
               <div className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-3 ml-2">Total Duration</div>
-              <div className="bg-[#1F2023] border border-[#2A2B2F] rounded-2xl flex items-center px-6 max-w-sm">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl flex items-center px-6 max-w-sm">
                 <Flame size={18} className="text-gray-500" />
                 <input
                   type="number"
@@ -177,7 +177,7 @@ function EditSessionWorkoutInner() {
               </div>
             </div>
 
-            <div className="h-px bg-[#2A2B2F] w-full" />
+            <div className="h-px bg-[#23242A] w-full" />
 
             {/* Advanced Exercises */}
             <div>
@@ -188,14 +188,14 @@ function EditSessionWorkoutInner() {
                 </div>
                 <button 
                   onClick={() => setExercises([...exercises, { equipmentName: "", sets: [{ repsDone: 0, weightUsed: 0, restSecondsTaken: 60, assisted: false, assistedAtRep: 0 }] }])}
-                  className="px-4 py-2 rounded-xl bg-[#161618] border border-[#2A2B2F] text-gray-100 text-[10px] font-bold uppercase tracking-widest hover:bg-[#2A2B2F] transition-colors"
+                  className="px-4 py-2 rounded-xl bg-[#111113] border border-[#23242A] text-gray-100 text-[10px] font-bold uppercase tracking-widest hover:bg-[#23242A] transition-colors"
                 >
                   + Custom
                 </button>
               </div>
 
               {predefined.length > 0 && (
-                <div className="flex flex-wrap gap-2 mb-8 pb-6 border-b border-[#2A2B2F]">
+                <div className="flex flex-wrap gap-2 mb-8 pb-6 border-b border-[#23242A]">
                   {predefined.map((pEx: any, i: number) => (
                     <button
                       key={`pre-${i}`}
@@ -209,7 +209,7 @@ function EditSessionWorkoutInner() {
                         }));
                         setExercises([...exercises, { equipmentName: pEx.equipmentName, sets: defaultSets }]);
                       }}
-                      className="px-4 py-2.5 rounded-xl bg-[#1F2023] border border-[#2A2B2F] hover:border-[#E8414A]/30 text-gray-100 text-xs font-bold transition-colors shadow-sm"
+                      className="px-4 py-2.5 rounded-xl bg-[#17171A] border border-[#23242A] hover:border-[#D98B2B]/30 text-gray-100 text-xs font-bold transition-colors shadow-sm"
                     >
                       + {pEx.equipmentName}
                     </button>
@@ -219,7 +219,7 @@ function EditSessionWorkoutInner() {
 
               <div className="space-y-6">
                 {exercises.map((ex, eIdx) => (
-                  <div key={eIdx} className="bg-[#1F2023] border border-[#2A2B2F] rounded-3xl p-6 shadow-sm">
+                  <div key={eIdx} className="bg-[#17171A] border border-[#23242A] rounded-3xl p-6 shadow-sm">
                     <input
                       value={ex.equipmentName}
                       onChange={(e) => {
@@ -228,7 +228,7 @@ function EditSessionWorkoutInner() {
                         setExercises(n);
                       }}
                       placeholder="Exercise Name (e.g. Bench Press)"
-                      className="w-full bg-transparent border-b border-[#2A2B2F] text-xl font-black text-gray-100 pb-3 mb-6 focus:outline-none focus:border-[#E8414A]/50 placeholder:text-gray-600"
+                      className="w-full bg-transparent border-b border-[#23242A] text-xl font-black text-gray-100 pb-3 mb-6 focus:outline-none focus:border-[#D98B2B]/50 placeholder:text-gray-600"
                     />
                     
                     <div className="space-y-4">
@@ -243,7 +243,7 @@ function EditSessionWorkoutInner() {
                                 setExercises(n);
                               }}
                               className={`px-3 py-1.5 rounded-lg text-[9px] font-bold uppercase tracking-widest border transition-colors ${
-                                set.assisted ? 'bg-[#E8414A]/10 border-[#E8414A] text-[#E8414A]' : 'bg-[#161618] border-[#2A2B2F] text-gray-500 hover:text-gray-300'
+                                set.assisted ? 'bg-[#D98B2B]/10 border-[#D98B2B] text-[#D98B2B]' : 'bg-[#111113] border-[#23242A] text-gray-500 hover:text-gray-300'
                               }`}
                             >
                               Assist
@@ -261,9 +261,9 @@ function EditSessionWorkoutInner() {
                                   setExercises(n);
                                 }}
                                 placeholder="kg"
-                                className="w-16 bg-[#161618] border border-[#2A2B2F] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#E8414A]/50 placeholder:text-gray-600"
+                                className="w-16 bg-[#111113] border border-[#23242A] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#D98B2B]/50 placeholder:text-gray-600"
                               />
-                              <span className="text-xs font-bold text-gray-500">×</span>
+                              <span className="text-xs font-bold text-gray-500">Ã—</span>
                               <input 
                                 type="number"
                                 value={set.repsDone || ""}
@@ -273,13 +273,13 @@ function EditSessionWorkoutInner() {
                                   setExercises(n);
                                 }}
                                 placeholder="reps"
-                                className="w-16 bg-[#161618] border border-[#2A2B2F] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#E8414A]/50 placeholder:text-gray-600"
+                                className="w-16 bg-[#111113] border border-[#23242A] rounded-xl py-2 text-center text-sm font-bold text-gray-100 focus:outline-none focus:border-[#D98B2B]/50 placeholder:text-gray-600"
                               />
                             </div>
                             
                             {set.assisted && (
-                              <div className="flex items-center gap-2 ml-4 pl-4 border-l border-[#2A2B2F]">
-                                <span className="text-[9px] font-bold text-[#E8414A] uppercase tracking-widest hidden sm:block">Assisted at:</span>
+                              <div className="flex items-center gap-2 ml-4 pl-4 border-l border-[#23242A]">
+                                <span className="text-[9px] font-bold text-[#D98B2B] uppercase tracking-widest hidden sm:block">Assisted at:</span>
                                 <input 
                                   type="number"
                                   value={set.assistedAtRep || ""}
@@ -289,7 +289,7 @@ function EditSessionWorkoutInner() {
                                     setExercises(n);
                                   }}
                                   placeholder="rep"
-                                  className="w-12 bg-[#E8414A]/10 border border-[#E8414A]/30 rounded-lg py-1.5 text-center text-xs font-bold text-[#E8414A] focus:outline-none placeholder:text-[#E8414A]/40"
+                                  className="w-12 bg-[#D98B2B]/10 border border-[#D98B2B]/30 rounded-lg py-1.5 text-center text-xs font-bold text-[#D98B2B] focus:outline-none placeholder:text-[#D98B2B]/40"
                                 />
                               </div>
                             )}
@@ -298,14 +298,14 @@ function EditSessionWorkoutInner() {
                       ))}
                     </div>
 
-                    <div className="flex items-center justify-between mt-6 pt-6 border-t border-[#2A2B2F]">
+                    <div className="flex items-center justify-between mt-6 pt-6 border-t border-[#23242A]">
                       <button 
                         onClick={() => {
                           const n = [...exercises];
                           n.splice(eIdx, 1);
                           setExercises(n);
                         }}
-                        className="text-[11px] font-bold text-[#E8414A] hover:text-[#D62C35] uppercase tracking-widest transition-colors"
+                        className="text-[11px] font-bold text-[#D98B2B] hover:text-[#EAA13F] uppercase tracking-widest transition-colors"
                       >
                         Remove
                       </button>

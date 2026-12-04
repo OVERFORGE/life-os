@@ -148,10 +148,10 @@ function NutritionScanInner() {
       />
 
       {/* Header */}
-      <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#2A2B2F]">
+      <div className="flex items-center justify-between px-6 md:px-12 pt-8 pb-6 border-b border-[#23242A]">
         <button
           onClick={() => router.back()}
-          className="w-10 h-10 rounded-full bg-[#1F2023] border border-[#2A2B2F] flex items-center justify-center hover:bg-[#2A2B2F] transition-colors"
+          className="w-10 h-10 rounded-full bg-[#17171A] border border-[#23242A] flex items-center justify-center hover:bg-[#23242A] transition-colors"
         >
           <ArrowLeft className="text-gray-400" size={18} />
         </button>
@@ -170,7 +170,7 @@ function NutritionScanInner() {
           <div className="max-w-md mx-auto w-full">
             <button 
               onClick={() => cameraInputRef.current?.click()}
-              className="w-full bg-gray-100 hover:bg-white text-[#161618] rounded-3xl p-8 flex items-center justify-center mb-4 transition-colors shadow-lg"
+              className="w-full bg-gray-100 hover:bg-white text-[#111113] rounded-3xl p-8 flex items-center justify-center mb-4 transition-colors shadow-lg"
             >
               <Camera size={24} className="mr-4" />
               <span className="text-xl font-black uppercase tracking-widest">Open Camera</span>
@@ -178,7 +178,7 @@ function NutritionScanInner() {
 
             <button 
               onClick={() => fileInputRef.current?.click()}
-              className="w-full bg-[#1F2023] border border-[#2A2B2F] hover:bg-[#2A2B2F] text-gray-400 rounded-3xl p-6 flex items-center justify-center transition-colors"
+              className="w-full bg-[#17171A] border border-[#23242A] hover:bg-[#23242A] text-gray-400 rounded-3xl p-6 flex items-center justify-center transition-colors"
             >
               <ImageIcon size={20} className="mr-3" />
               <span className="text-sm font-bold uppercase tracking-widest">Upload from Gallery</span>
@@ -186,7 +186,7 @@ function NutritionScanInner() {
           </div>
         ) : (
           <div className="max-w-2xl mx-auto w-full">
-            <div className="relative rounded-3xl overflow-hidden h-[300px] md:h-[400px] border border-[#2A2B2F] bg-[#161618]">
+            <div className="relative rounded-3xl overflow-hidden h-[300px] md:h-[400px] border border-[#23242A] bg-[#111113]">
               <img src={imageUri} alt="Food Scan" className="w-full h-full object-cover" />
               {!results && (
                 <button 
@@ -200,22 +200,22 @@ function NutritionScanInner() {
             </div>
 
             {!results && (
-              <div className="mt-8 bg-[#1F2023] p-6 md:p-8 rounded-3xl border border-[#2A2B2F]">
+              <div className="mt-8 bg-[#17171A] p-6 md:p-8 rounded-3xl border border-[#23242A]">
                 <div className="text-[10px] font-bold text-gray-500 uppercase tracking-[0.15em] mb-3">Context (Optional)</div>
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="e.g. Cooked with 1 tbsp olive oil"
-                  className="w-full bg-[#161618] text-gray-100 text-sm p-4 rounded-2xl border border-[#2A2B2F] focus:border-[#3A3C42] focus:outline-none min-h-[96px] resize-none mb-6 placeholder:text-gray-600"
+                  className="w-full bg-[#111113] text-gray-100 text-sm p-4 rounded-2xl border border-[#23242A] focus:border-[#3A3C42] focus:outline-none min-h-[96px] resize-none mb-6 placeholder:text-gray-600"
                 />
                 
                 <button 
                   onClick={analyzeFood} 
                   disabled={isAnalyzing}
-                  className="w-full py-4 rounded-2xl flex items-center justify-center bg-gray-100 hover:bg-white text-[#161618] font-black text-sm uppercase tracking-widest transition-colors shadow-lg disabled:opacity-50"
+                  className="w-full py-4 rounded-2xl flex items-center justify-center bg-gray-100 hover:bg-white text-[#111113] font-black text-sm uppercase tracking-widest transition-colors shadow-lg disabled:opacity-50"
                 >
                   {isAnalyzing ? (
-                    <div className="w-5 h-5 border-2 border-[#161618] border-t-transparent rounded-full animate-spin" />
+                    <div className="w-5 h-5 border-2 border-[#111113] border-t-transparent rounded-full animate-spin" />
                   ) : 'Analyze Food Data'}
                 </button>
               </div>
@@ -224,18 +224,18 @@ function NutritionScanInner() {
         )}
 
         {results && (
-          <div className="mt-8 max-w-2xl mx-auto w-full bg-[#1F2023] p-6 md:p-8 rounded-3xl border border-[#E8414A]/30 shadow-[0_0_40px_-15px_rgba(232,65,74,0.3)]">
-            <div className="text-[10px] font-bold text-[#E8414A] uppercase tracking-[0.2em] mb-6 text-center">Verification Override</div>
+          <div className="mt-8 max-w-2xl mx-auto w-full bg-[#17171A] p-6 md:p-8 rounded-3xl border border-[#D98B2B]/30 shadow-[0_0_40px_-15px_rgba(232,65,74,0.3)]">
+            <div className="text-[10px] font-bold text-[#D98B2B] uppercase tracking-[0.2em] mb-6 text-center">Verification Override</div>
             
             <input 
               type="text"
               value={results.name}
               onChange={(e) => setResults({...results, name: e.target.value})}
-              className="w-full bg-[#161618] text-gray-100 text-2xl font-black p-4 rounded-2xl text-center mb-8 border border-[#2A2B2F] focus:border-[#3A3C42] focus:outline-none"
+              className="w-full bg-[#111113] text-gray-100 text-2xl font-black p-4 rounded-2xl text-center mb-8 border border-[#23242A] focus:border-[#3A3C42] focus:outline-none"
             />
 
             <div className="flex items-center mb-4 ml-2">
-              <Activity size={16} className="text-[#E8414A]" />
+              <Activity size={16} className="text-[#D98B2B]" />
               <span className="text-gray-400 text-xs font-black tracking-widest uppercase ml-2">Macros</span>
             </div>
             
@@ -246,9 +246,9 @@ function NutritionScanInner() {
                 { label: 'Carbs', key: 'carbs', suffix: 'g' },
                 { label: 'Fats', key: 'fats', suffix: 'g' }
               ].map((item) => (
-                <div key={item.key} className="bg-[#161618] p-4 rounded-2xl border border-[#2A2B2F]">
+                <div key={item.key} className="bg-[#111113] p-4 rounded-2xl border border-[#23242A]">
                   <div className="text-[10px] text-gray-500 font-black tracking-widest uppercase mb-2">{item.label}</div>
-                  <div className="flex items-end border-b border-[#2A2B2F] pb-1">
+                  <div className="flex items-end border-b border-[#23242A] pb-1">
                     <input 
                       type="number"
                       value={results.macros?.[item.key] || 0}
@@ -262,7 +262,7 @@ function NutritionScanInner() {
             </div>
 
             <div className="flex items-center mb-4 ml-2 mt-4">
-              <Dna size={16} className="text-[#E8414A]" />
+              <Dna size={16} className="text-[#D98B2B]" />
               <span className="text-gray-400 text-xs font-black tracking-widest uppercase ml-2">Micros</span>
             </div>
 
@@ -275,9 +275,9 @@ function NutritionScanInner() {
                 { label: 'Iron', key: 'iron' },
                 { label: 'Calcium', key: 'calcium' }
               ].map((item) => (
-                <div key={item.key} className="bg-[#161618] p-3 rounded-xl border border-[#2A2B2F]">
+                <div key={item.key} className="bg-[#111113] p-3 rounded-xl border border-[#23242A]">
                   <div className="text-[10px] text-gray-500 font-black tracking-widest uppercase mb-2">{item.label}</div>
-                  <div className="flex items-end border-b border-[#2A2B2F] pb-1">
+                  <div className="flex items-end border-b border-[#23242A] pb-1">
                     <input 
                       type="number"
                       value={results.micros?.[item.key] || 0}
@@ -293,10 +293,10 @@ function NutritionScanInner() {
             <button 
               onClick={saveToLibrary} 
               disabled={isSaving}
-              className="w-full mt-10 py-4 rounded-2xl flex items-center justify-center bg-gray-100 hover:bg-white text-[#161618] font-black text-sm uppercase tracking-widest transition-colors shadow-lg disabled:opacity-50"
+              className="w-full mt-10 py-4 rounded-2xl flex items-center justify-center bg-gray-100 hover:bg-white text-[#111113] font-black text-sm uppercase tracking-widest transition-colors shadow-lg disabled:opacity-50"
             >
               {isSaving ? (
-                <div className="w-5 h-5 border-2 border-[#161618] border-t-transparent rounded-full animate-spin" />
+                <div className="w-5 h-5 border-2 border-[#111113] border-t-transparent rounded-full animate-spin" />
               ) : 'Save to Library'}
             </button>
           </div>
@@ -309,7 +309,7 @@ function NutritionScanInner() {
 
 export default function NutritionScanPage() {
   return (
-    <Suspense fallback={<div className="flex-1 flex justify-center items-center h-screen"><div className="w-8 h-8 rounded-full border-2 border-[#E8414A] border-t-transparent animate-spin" /></div>}>
+    <Suspense fallback={<div className="flex-1 flex justify-center items-center h-screen"><div className="w-8 h-8 rounded-full border-2 border-[#D98B2B] border-t-transparent animate-spin" /></div>}>
       <NutritionScanInner />
     </Suspense>
   );

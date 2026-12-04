@@ -1,12 +1,19 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback } from "react";
+import {
+  CACHE_TTLS,
+  getCacheEntry,
+  removeCacheEntry,
+  setCacheEntry,
+} from "@/lib/clientCache";
 
 export interface ConversationItem {
   conversationId: string;
   title: string;
   archived: boolean;
   pinned: boolean;
+  incognito?: boolean;
   messageCount: number;
   lastMessageAt: string | null;
   createdAt: string;
@@ -34,13 +41,40 @@ export function useConversations() {
     }
   }, []);
 
-  const fetchConversations = useCallback(async () => {
+  const useIsomorphicLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    const cached = getCacheEntry<ConversationItem[]>("chat:conversations");
+    if (cached && Array.isArray(cached.data)) {
+      setConversations(cached.data);
+      setLoading(false);
+      const savedId = window.localStorage.getItem("lifeos_active_conversation_id");
+      if (savedId && cached.data.some((c) => c.conversationId === savedId)) {
+        setActiveConversationIdState(savedId);
+      } else if (cached.data.length > 0 && !savedId) {
+        setActiveConversationId(cached.data[0].conversationId);
+      }
+    }
+  }, [setActiveConversationId]);
+
+  const fetchConversations = useCallback(async (force = false) => {
+    const cached = getCacheEntry<ConversationItem[]>("chat:conversations");
+    if (!force && cached?.isFresh) {
+      setConversations(cached.data);
+      setLoading(false);
+      return;
+    }
     try {
-      setLoading(true);
+      if (!cached) setLoading(true);
       const res = await fetch("/api/conversations");
       if (!res.ok) throw new Error("Failed to fetch conversations");
       const data: ConversationItem[] = await res.json();
       setConversations(data);
+      setCacheEntry("chat:conversations", data, {
+        ...CACHE_TTLS.conversations,
+        tags: ["conversations"],
+      });
 
       // Restore active conversation from localStorage or auto-select the most recent
       const savedId = typeof window !== "undefined" ? localStorage.getItem("lifeos_active_conversation_id") : null;
@@ -58,21 +92,34 @@ export function useConversations() {
 
   useEffect(() => {
     queueMicrotask(() => {
-      void fetchConversations();
+      void fetchConversations(false);
     });
-  }, []);
+  }, [fetchConversations]);
 
-  const createConversation = async (title?: string): Promise<string | null> => {
+  const createConversation = async (
+    title?: string,
+    options?: { incognito?: boolean }
+  ): Promise<string | null> => {
     try {
       const res = await fetch("/api/conversations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: title || "New Conversation" }),
+        body: JSON.stringify({
+          title: title || (options?.incognito ? "Private Chat" : "New Conversation"),
+          incognito: Boolean(options?.incognito),
+        }),
       });
       if (!res.ok) throw new Error("Failed to create conversation");
       const newConv: ConversationItem = await res.json();
 
-      setConversations((prev) => [newConv, ...prev]);
+      setConversations((prev) => {
+        const next = [newConv, ...prev];
+        setCacheEntry("chat:conversations", next, {
+          ...CACHE_TTLS.conversations,
+          tags: ["conversations"],
+        });
+        return next;
+      });
       setActiveConversationId(newConv.conversationId);
       return newConv.conversationId;
     } catch (err) {
@@ -88,8 +135,13 @@ export function useConversations() {
       });
       if (!res.ok) throw new Error("Failed to delete conversation");
 
+      removeCacheEntry(`chat:messages:${conversationId}`);
       setConversations((prev) => {
         const next = prev.filter((c) => c.conversationId !== conversationId);
+        setCacheEntry("chat:conversations", next, {
+          ...CACHE_TTLS.conversations,
+          tags: ["conversations"],
+        });
         // If we deleted the active conversation, switch to the first remaining one
         if (activeConversationId === conversationId) {
           setActiveConversationId(next.length > 0 ? next[0].conversationId : null);
@@ -111,11 +163,16 @@ export function useConversations() {
       });
       if (!res.ok) throw new Error("Failed to rename conversation");
 
-      setConversations((prev) =>
-        prev.map((c) =>
+      setConversations((prev) => {
+        const next = prev.map((c) =>
           c.conversationId === conversationId ? { ...c, title: newTitle.trim() } : c
-        )
-      );
+        );
+        setCacheEntry("chat:conversations", next, {
+          ...CACHE_TTLS.conversations,
+          tags: ["conversations"],
+        });
+        return next;
+      });
     } catch (err) {
       console.error("Error renaming conversation:", err);
     }
@@ -136,6 +193,6 @@ export function useConversations() {
     createConversation,
     deleteConversation,
     renameConversation,
-    refreshConversations: fetchConversations,
+    refreshConversations: () => fetchConversations(true),
   };
 }

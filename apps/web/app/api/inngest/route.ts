@@ -6,6 +6,7 @@ import { outboxSweeperFunction } from "@/lib/inngest/functions/outboxSweeper";
 import {
   memoryExtractionFunction,
   memorySweeperFunction,
+  memoryConsolidationCronFunction,
 } from "@/lib/inngest/functions/memoryExtractionWorker";
 import { bootstrapInngestHooks } from "@/server/inngest/bootstrapHooks";
 
@@ -20,5 +21,6 @@ export const { GET, POST, PUT } = serve({
     outboxSweeperFunction,
     memoryExtractionFunction,
     memorySweeperFunction,
+    memoryConsolidationCronFunction,
   ],
 });

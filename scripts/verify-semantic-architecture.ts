@@ -102,7 +102,7 @@ export function auditSourceFile(
   const isPlanner = normalizedPath.endsWith("orchestration/planning/DynamicWorkflowPlanner.ts");
   const isOrchestration = normalizedPath.includes("execution-kernel/src/orchestration/");
   const isDispatchOrApi = (normalizedPath.includes("execution-kernel/src/dispatch/") || normalizedPath.includes("apps/web/app/api/")) && !normalizedPath.includes("/testing/");
-  const isAutonomousOrTemporal = (normalizedPath.includes("execution-kernel/src/autonomous/strategies/") || normalizedPath.includes("execution-kernel/src/temporal/")) && !normalizedPath.includes("/testing/");
+  const isAutonomousOrTemporal = (normalizedPath.includes("execution-kernel/src/autonomous/strategies/") || normalizedPath.includes("execution-kernel/src/temporal/") || normalizedPath.includes("execution-kernel/src/memory/")) && !normalizedPath.includes("/testing/");
   const isProductionKernel = normalizedPath.includes("execution-kernel/src/") && !normalizedPath.includes("/testing/");
   const isDeliveryTier = (
     normalizedPath.includes("execution-kernel/src/events/delivery/") ||
@@ -478,6 +478,47 @@ export function auditSourceFile(
             file: normalizedPath,
             line,
             message: `Rule 14 violation: Direct write on '${matchedModel}' detected outside Outbox engine.`,
+          });
+        }
+      }
+    }
+
+    // RULE 15: Memory Pipeline NL Regex Prohibition & Legacy Memory Isolation
+    const isActiveMemoryModule =
+      (normalizedPath.endsWith("memory/MemoryFormationPipeline.ts") ||
+        normalizedPath.endsWith("memory/EpistemicVerificationEngine.ts") ||
+        normalizedPath.endsWith("memory/ContradictionResolver.ts") ||
+        normalizedPath.endsWith("memory/MemoryRepository.ts") ||
+        normalizedPath.endsWith("memory/MemoryConsolidationEngine.ts")) &&
+      !normalizedPath.includes("/testing/");
+    if (isActiveMemoryModule && ts.isRegularExpressionLiteral(node)) {
+      const pattern = node.getText(sourceFile);
+      if (/\b(workout|training|exercise|coffee|lunch|happy|sad|angry|remember|forget)\b/i.test(pattern)) {
+        if (!isExempt("NO_MEMORY_NL_REGEX_OR_LEGACY_IMPORT", normalizedPath, line)) {
+          violationsList.push({
+            ruleId: "NO_MEMORY_NL_REGEX_OR_LEGACY_IMPORT",
+            file: normalizedPath,
+            line,
+            message: `Rule 15 violation: NL keyword regex prohibited in active memory module: ${pattern}`,
+          });
+        }
+      }
+    }
+    if (
+      !normalizedPath.includes("/testing/") &&
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+    ) {
+      const modText = node.moduleSpecifier?.getText(sourceFile) || "";
+      if (
+        modText.includes("MemoryScoringEngine") ||
+        modText.includes("AdaptiveContextEngine")
+      ) {
+        if (!isExempt("NO_MEMORY_NL_REGEX_OR_LEGACY_IMPORT", normalizedPath, line)) {
+          violationsList.push({
+            ruleId: "NO_MEMORY_NL_REGEX_OR_LEGACY_IMPORT",
+            file: normalizedPath,
+            line,
+            message: `Rule 15 violation: Retired legacy memory module import prohibited in production code: ${modText}`,
           });
         }
       }

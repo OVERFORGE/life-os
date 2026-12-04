@@ -36,11 +36,27 @@ export async function GET() {
   const stats = await GoalStatsModel.find({ goalId: { $in: goalIds } }).lean();
   const statMap = new Map(stats.map((s: any) => [String(s.goalId), s]));
 
+  const canonicalGlobal = (world as any)?.globalGoalPressure ?? (world as any)?.goalPressure ?? null;
+  const canonicalPerGoalMap = new Map<string, any>(
+    Array.isArray(canonicalGlobal?.perGoal)
+      ? canonicalGlobal.perGoal.map((p: any) => [String(p.goalId), p])
+      : []
+  );
+
   const distribution = { aligned: 0, strained: 0, conflicting: 0, toxic: 0 };
   const perGoal = goals.map((g: any) => {
-    const st: any = statMap.get(String(g._id));
-    const score = typeof st?.pressureScore === "number" ? st.pressureScore : 0;
-    const status = String(st?.pressureStatus || "BALANCED").toUpperCase();
+    const gid = String(g._id);
+    const st: any = statMap.get(gid);
+    const canonicalGoal = canonicalPerGoalMap.get(gid);
+    const score =
+      typeof st?.pressureScore === "number"
+        ? st.pressureScore
+        : typeof canonicalGoal?.pressureScore === "number"
+          ? canonicalGoal.pressureScore
+          : 0;
+    const status = String(
+      st?.pressureStatus || canonicalGoal?.status || "BALANCED"
+    ).toUpperCase();
 
     if (status === "OVERLOADED" || score >= 0.78) distribution.toxic++;
     else if (status === "STRAINED" || score >= 0.55) distribution.conflicting++;
@@ -48,7 +64,7 @@ export async function GET() {
     else distribution.aligned++;
 
     return {
-      goalId: String(g._id),
+      goalId: gid,
       title: g.title,
       nature: g.nature || "habitual_cadence",
       pressureScore: score,
@@ -59,7 +75,12 @@ export async function GET() {
     };
   });
 
-  const globalScore = (world as any)?.goalPressure?.globalPressure ?? 0;
+  const globalScore =
+    canonicalGlobal?.normalizedGlobalPressure ??
+    canonicalGlobal?.globalPressure ??
+    (typeof canonicalGlobal?.globalPressureScore === "number"
+      ? canonicalGlobal.globalPressureScore / 100
+      : 0);
   const globalMode =
     globalScore >= 0.75
       ? "overloaded"
@@ -74,7 +95,7 @@ export async function GET() {
         mode: globalMode,
         score: globalScore,
         distribution,
-        details: (world as any)?.goalPressure ?? null,
+        details: canonicalGlobal,
       },
       perGoal,
     },

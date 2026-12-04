@@ -5,7 +5,10 @@ export type TaskStatus = "pending" | "completed" | "skipped" | "in_progress" | "
 export type TaskRecurringRule = {
   type: "daily" | "weekly" | "custom";
   interval?: number;
+  unit?: "day" | "week";
   daysOfWeek?: number[];
+  timesPerDay?: number;
+  timesOfDay?: string[];
 };
 
 export interface TaskSubtaskInput {
@@ -151,10 +154,30 @@ export function normalizeRecurringRule(raw: unknown): TaskRecurringRule | null {
     type: type as TaskRecurringRule["type"],
   };
   if ((raw as any).interval !== undefined) {
-    const interval = Math.max(1, Math.round(Number((raw as any).interval) || 1));
+    const interval = Math.min(365, Math.max(1, Math.round(Number((raw as any).interval) || 1)));
     rule.interval = interval;
-  } else if (rule.type === "custom") {
+  } else if (rule.type === "custom" || rule.type === "weekly") {
     rule.interval = 1;
+  }
+  const rawUnit = String((raw as any).unit || "").toLowerCase().trim();
+  if (rawUnit === "day" || rawUnit === "week") {
+    rule.unit = rawUnit;
+  } else if (rule.type === "weekly") {
+    rule.unit = "week";
+  } else {
+    rule.unit = "day";
+  }
+  if ((raw as any).timesPerDay !== undefined) {
+    const tpd = Math.min(12, Math.max(1, Math.round(Number((raw as any).timesPerDay) || 1)));
+    rule.timesPerDay = tpd;
+  }
+  if (Array.isArray((raw as any).timesOfDay)) {
+    const cleaned = (raw as any).timesOfDay
+      .map((t: any) => normalizeTaskTime(t))
+      .filter((t: string | null): t is string => Boolean(t));
+    if (cleaned.length > 0) {
+      rule.timesOfDay = cleaned.slice(0, 12);
+    }
   }
   if (Array.isArray((raw as any).daysOfWeek)) {
     rule.daysOfWeek = (raw as any).daysOfWeek
