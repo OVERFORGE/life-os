@@ -1,18 +1,13 @@
 package com.overforge.lifeos
 
+import android.content.Context
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.Promise
 
 /**
- * AvenWakeWordBridgeModule
- *
- * React Native ↔ Native bridge for controlling the AvenWakeWordService.
- * Exposes start/stop/status methods to the TypeScript MobileWakeWordService.
- *
- * Invariant: This module never transmits audio data to JS. It only controls
- * the native foreground service lifecycle.
+ * React Native <-> Native bridge for controlling AvenWakeWordService.
  */
 class AvenWakeWordBridgeModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -22,6 +17,11 @@ class AvenWakeWordBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun startWakeWordService(promise: Promise) {
         try {
+            val prefs = reactApplicationContext.getSharedPreferences("aven_wake_word_prefs", Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean("experimental_wake_word_enabled", true)
+                .putBoolean("wake_word_enabled", true)
+                .apply()
             AvenWakeWordService.start(reactApplicationContext)
             promise.resolve(true)
         } catch (e: Exception) {
@@ -32,6 +32,11 @@ class AvenWakeWordBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopWakeWordService(promise: Promise) {
         try {
+            val prefs = reactApplicationContext.getSharedPreferences("aven_wake_word_prefs", Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean("experimental_wake_word_enabled", false)
+                .putBoolean("wake_word_enabled", false)
+                .apply()
             AvenWakeWordService.stop(reactApplicationContext)
             promise.resolve(true)
         } catch (e: Exception) {
@@ -41,10 +46,7 @@ class AvenWakeWordBridgeModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun isWakeWordServiceRunning(promise: Promise) {
-        // Check SharedPreferences for wake-word enabled state
-        val prefs = reactApplicationContext.getSharedPreferences(
-            "aven_wake_word_prefs", 0
-        )
+        val prefs = reactApplicationContext.getSharedPreferences("aven_wake_word_prefs", Context.MODE_PRIVATE)
         promise.resolve(prefs.getBoolean("wake_word_enabled", false))
     }
 }

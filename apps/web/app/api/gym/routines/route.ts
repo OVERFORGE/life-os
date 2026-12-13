@@ -3,6 +3,7 @@ import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 import { WorkoutRoutine } from "@/server/db/models/WorkoutRoutine";
 import { createCatalogDocWithOutbox } from "@/features/catalog/services/catalogMutationEngine";
+import { WorkoutRoutineCreateSchema } from "@/features/catalog/schemas/catalogSchemas";
 
 export async function GET(req: Request) {
   try {
@@ -23,7 +24,15 @@ export async function POST(req: Request) {
     const session = await getAuthSession();
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    const body: any = await req.json();
+    const body: any = await req.json().catch(() => null);
+    const parsed = WorkoutRoutineCreateSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Validation failed", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
     const res = await createCatalogDocWithOutbox({
       userId: session.user.id,
       model: WorkoutRoutine,
@@ -32,7 +41,7 @@ export async function POST(req: Request) {
       domain: "gym",
       docFields: {
         userId: session.user.id,
-        ...body,
+        ...parsed.data,
       },
       options: { source: "web.gym.routines.create" },
     });

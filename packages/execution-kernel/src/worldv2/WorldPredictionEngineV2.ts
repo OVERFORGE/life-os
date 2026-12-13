@@ -2,16 +2,9 @@ import { LifeStateResult } from "./LifeStateEngine";
 import { GoalPressureResult } from "./GoalPressureEngineV2";
 import { UserBehavioralProfile } from "../learning/BehaviorProfile";
 import { WorldTrend } from "./WorldTrendEngine";
+import type { WorldPrediction } from "./contracts/WorldMetricsContracts";
 
-export interface WorldPrediction {
-  predictionId: string;
-  type: "BurnoutRisk" | "ExecutionStabilization" | "GoalDelay" | "ProjectCompletion" | string;
-  title: string;
-  predictionText: string;
-  confidence: number;
-  evidence: string[];
-  targetDate?: string;
-}
+export type { WorldPrediction };
 
 /**
  * WorldPredictionEngineV2 Subsystem

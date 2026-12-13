@@ -23,12 +23,15 @@ import {
   clampMinutes,
   ConflictPair,
   CREATE_KIND_OPTIONS,
+  CreateItemKind,
   DayTimelineProjection,
   DraftCreateSelection,
   DragTaskPreview,
   getKindDisplay,
+  getLinkedTaskId,
   getTodayDateString,
   getWeekDays,
+  isTaskBlock,
   minutesToTimeInput,
   SNAP_MINUTES,
   snapMinutes,
@@ -87,7 +90,7 @@ export default function TimelinePage() {
   const [newDate, setNewDate] = useState(() => getTodayDateString());
   const [newStartTime, setNewStartTime] = useState("10:00");
   const [newDuration, setNewDuration] = useState("60");
-  const [newKind, setNewKind] = useState<CanonicalOccurrenceKind>("WORK_SESSION");
+  const [newKind, setNewKind] = useState<CreateItemKind>("WORK_SESSION");
 
   // Form State: Edit Block Modal
   const [editDate, setEditDate] = useState("");
@@ -392,8 +395,12 @@ export default function TimelinePage() {
 
     for (const b of blocksToMeasure) {
       const dur = b.planned?.durationMinutes ?? 60;
-      totalMins += dur;
-      if (getKindDisplay(b.kind).category === "focus") {
+      const isTransit =
+        b.kind === "TRANSITION_BUFFER" || Boolean(b.isNonProductiveBuffer);
+      if (!isTransit) {
+        totalMins += dur;
+      }
+      if (!isTransit && getKindDisplay(b.kind).category === "focus") {
         focusMins += dur;
       }
     }
@@ -416,26 +423,83 @@ export default function TimelinePage() {
     : "10:48 AM";
 
   // ─── Optimistic Mutation Engine ───
+  const handleToggleTaskComplete = useCallback(
+    async (taskId: string, currentlyCompleted: boolean) => {
+      const nextOccStatus = currentlyCompleted ? "SCHEDULED" : "COMPLETED";
+      const nextTaskStatus = currentlyCompleted ? "pending" : "completed";
+
+      const patchTaskBlocks = (blocks: TimelineBlock[]) =>
+        blocks.map((b) =>
+          getLinkedTaskId(b) === taskId ? { ...b, status: nextOccStatus } : b
+        );
+
+      setDayProjection((prev) => patchProjectionBlocks(prev, patchTaskBlocks));
+      setTodayProjection((prev) => patchProjectionBlocks(prev, patchTaskBlocks));
+      setWeekDaysData((prev) =>
+        prev.map((day) => patchProjectionBlocks(day, patchTaskBlocks)!)
+      );
+      setMonthDaysData((prev) =>
+        prev.map((day) => patchProjectionBlocks(day, patchTaskBlocks)!)
+      );
+      setUnscheduledTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, status: nextTaskStatus } : t))
+      );
+
+      try {
+        const res = currentlyCompleted
+          ? await fetch("/api/tasks/update", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: taskId, status: "pending" }),
+            })
+          : await fetch("/api/tasks/complete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: taskId }),
+            });
+
+        if (!res.ok) throw new Error("Failed to update task status");
+        invalidateCacheByPrefix("calendar:");
+        invalidateCacheByTags(["tasks", "goals", "dashboard", "surface"]);
+        await Promise.all([loadData({ silent: true, force: true }), loadTodayData(true)]);
+      } catch (err: any) {
+        setErrorBanner(err?.message || "Failed to update task status");
+        await Promise.all([loadData({ silent: true, force: true }), loadTodayData(true)]);
+      }
+    },
+    [loadData, loadTodayData]
+  );
+
   const optimisticCreateCommitment = useCallback(
     async (params: {
       title: string;
       dateOnly: string;
       startMinute: number;
       durationMinutes: number;
-      kind: CanonicalOccurrenceKind;
+      kind: CreateItemKind;
       linkedEntity?: { entityType: string; entityId: string; taskTitle: string };
     }) => {
       const tempId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const endMin = Math.min(1440, params.startMinute + params.durationMinutes);
       const startTimeStr = minutesToTimeInput(params.startMinute);
 
+      const isTaskCreation = params.kind === "TASK";
       const optimisticBlock: TimelineBlock = {
-        blockId: tempId,
-        occurrenceId: tempId,
+        blockId: isTaskCreation ? `block_task_${tempId}` : tempId,
+        occurrenceId: isTaskCreation ? `task_${tempId}` : tempId,
         title: params.title,
-        kind: params.kind,
+        kind: isTaskCreation ? "WORK_SESSION" : params.kind,
         dateOnly: params.dateOnly,
         status: "SCHEDULED",
+        linkedEntity: params.linkedEntity
+          ? {
+              entityType: (params.linkedEntity.entityType as any) || "task",
+              entityId: params.linkedEntity.entityId,
+              taskTitle: params.linkedEntity.taskTitle,
+            }
+          : isTaskCreation
+          ? { entityType: "task", entityId: tempId, taskTitle: params.title }
+          : undefined,
         planned: {
           startMinute: params.startMinute,
           endMinute: endMin,
@@ -468,31 +532,63 @@ export default function TimelinePage() {
       setErrorBanner(null);
 
       try {
-        const res = await fetch("/api/calendar/mutate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            actionType: "schedule_occurrence",
-            payload: {
+        let res: Response;
+        if (params.linkedEntity?.entityType === "task" && params.linkedEntity.entityId) {
+          res = await fetch("/api/tasks/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: params.linkedEntity.entityId,
+              dueDate: params.dateOnly,
+              dueTime: startTimeStr,
+              metadata: { estimatedDuration: params.durationMinutes },
+            }),
+          });
+        } else if (isTaskCreation) {
+          res = await fetch("/api/tasks/create", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
               title: params.title,
-              dateOnly: params.dateOnly,
-              startTime: startTimeStr,
-              durationMinutes: params.durationMinutes,
-              kind: params.kind,
-              locationCategory: "HOME",
-              ...(params.linkedEntity ? { linkedEntity: params.linkedEntity } : {}),
+              dueDate: params.dateOnly,
+              dueTime: startTimeStr,
+              priority: "medium",
+              metadata: { estimatedDuration: params.durationMinutes },
+            }),
+          });
+        } else {
+          const clientTz =
+            Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+          res = await fetch("/api/calendar/mutate", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-timezone": clientTz,
             },
-          }),
-        });
+            body: JSON.stringify({
+              actionType: "schedule_occurrence",
+              payload: {
+                title: params.title,
+                dateOnly: params.dateOnly,
+                startTime: startTimeStr,
+                durationMinutes: params.durationMinutes,
+                kind: params.kind,
+                timezone: clientTz,
+                locationCategory: params.kind === "TRANSITION_BUFFER" ? "TRANSIT" : "HOME",
+                ...(params.linkedEntity ? { linkedEntity: params.linkedEntity } : {}),
+              },
+            }),
+          });
+        }
         const json = await res.json();
         if (!res.ok || !(json.ok || json.success)) {
-          throw new Error(json.error?.message || json.error || "Failed to save event");
+          throw new Error(json.error?.message || json.error || "Failed to save item");
         }
         invalidateCacheByPrefix("calendar:");
         invalidateCacheByTags(["tasks", "dashboard", "surface"]);
         await Promise.all([loadData({ silent: true, force: true }), loadTodayData(true)]);
       } catch (err: any) {
-        setErrorBanner(err?.message || "Failed to save event");
+        setErrorBanner(err?.message || "Failed to save item");
         await Promise.all([loadData({ silent: true, force: true }), loadTodayData(true)]);
       }
     },
@@ -507,7 +603,8 @@ export default function TimelinePage() {
       newDurationMin: number
     ) => {
       const occId = block.occurrenceId || block.blockId.replace(/^block_/, "");
-      if (!occId) return;
+      const linkedTaskId = getLinkedTaskId(block);
+      if (!occId && !linkedTaskId) return;
 
       const endMin = Math.min(1440, newStartMin + newDurationMin);
       const startTimeStr = minutesToTimeInput(newStartMin);
@@ -542,24 +639,48 @@ export default function TimelinePage() {
       setErrorBanner(null);
 
       try {
-        const res = await fetch("/api/calendar/mutate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            actionType: "reschedule_occurrence",
-            payload: {
-              occurrenceId: occId,
-              newDateOnly,
-              newStartTime: startTimeStr,
-              newDurationMinutes: newDurationMin,
+        if (linkedTaskId) {
+          const taskRes = await fetch("/api/tasks/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: linkedTaskId,
+              dueDate: newDateOnly,
+              dueTime: startTimeStr,
+              metadata: { estimatedDuration: newDurationMin },
+            }),
+          });
+          if (!taskRes.ok) {
+            throw new Error("Failed to update task schedule");
+          }
+        }
+
+        if (occId && !occId.startsWith("task_")) {
+          const clientTz =
+            Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+          const res = await fetch("/api/calendar/mutate", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-timezone": clientTz,
             },
-          }),
-        });
-        const json = await res.json();
-        if (!res.ok || !(json.ok || json.success)) {
-          throw new Error(
-            json.error?.message || json.error || "Failed to update event"
-          );
+            body: JSON.stringify({
+              actionType: "reschedule_occurrence",
+              payload: {
+                occurrenceId: occId,
+                newDateOnly,
+                newStartTime: startTimeStr,
+                newDurationMinutes: newDurationMin,
+                timezone: clientTz,
+              },
+            }),
+          });
+          const json = await res.json();
+          if (!res.ok || !(json.ok || json.success)) {
+            throw new Error(
+              json.error?.message || json.error || "Failed to update event"
+            );
+          }
         }
         invalidateCacheByPrefix("calendar:");
         invalidateCacheByTags(["tasks", "dashboard", "surface"]);
@@ -575,7 +696,8 @@ export default function TimelinePage() {
   const optimisticDeleteBlock = useCallback(
     async (block: TimelineBlock) => {
       const occId = block.occurrenceId || block.blockId.replace(/^block_/, "");
-      if (!occId) return;
+      const linkedTaskId = getLinkedTaskId(block);
+      if (!occId && !linkedTaskId) return;
 
       const removeFrom = (blocks: TimelineBlock[]) =>
         blocks.filter((b) => b.blockId !== block.blockId);
@@ -592,23 +714,33 @@ export default function TimelinePage() {
       setErrorBanner(null);
 
       try {
-        const res = await fetch("/api/calendar/mutate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            actionType: "cancel_occurrence",
-            payload: {
-              occurrenceId: occId,
-              title: block.title,
-              dateOnly: block.dateOnly || selectedDate,
-            },
-          }),
-        });
-        const json = await res.json();
-        if (!res.ok || !(json.ok || json.success)) {
-          throw new Error(
-            json.error?.message || json.error || "Failed to remove event"
-          );
+        if (linkedTaskId) {
+          // Unschedule task cleanly so it returns to Anytime/Execute instead of deleting the task
+          const res = await fetch("/api/tasks/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: linkedTaskId, dueTime: null }),
+          });
+          if (!res.ok) throw new Error("Failed to unschedule task");
+        } else {
+          const res = await fetch("/api/calendar/mutate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              actionType: "cancel_occurrence",
+              payload: {
+                occurrenceId: occId,
+                title: block.title,
+                dateOnly: block.dateOnly || selectedDate,
+              },
+            }),
+          });
+          const json = await res.json();
+          if (!res.ok || !(json.ok || json.success)) {
+            throw new Error(
+              json.error?.message || json.error || "Failed to remove event"
+            );
+          }
         }
         invalidateCacheByPrefix("calendar:");
         invalidateCacheByTags(["tasks", "dashboard", "surface"]);
@@ -896,6 +1028,7 @@ export default function TimelinePage() {
                 liveTimeBadge={liveTimeBadge}
                 blocks={activeBlocks}
                 conflicts={detectedConflicts}
+                anytimeTasks={unscheduledTasks.filter((t) => t.dueDate === selectedDate)}
                 activeDraft={draftCreate}
                 dragTaskPreview={activeTaskDrag?.preview || null}
                 onDraftCreate={setDraftCreate}
@@ -903,6 +1036,8 @@ export default function TimelinePage() {
                   void optimisticMoveOrResizeBlock(block, d, s, dur)
                 }
                 onSelectBlock={setSelectedBlock}
+                onToggleTaskComplete={(id, done) => void handleToggleTaskComplete(id, done)}
+                onStartTaskDrag={handleStartTaskDrag}
               />
             )}
 
@@ -912,6 +1047,7 @@ export default function TimelinePage() {
                 todayStr={todayStr}
                 nowTotalMinutes={nowTotalMinutes}
                 weekDaysData={weekDaysData}
+                unscheduledTasks={unscheduledTasks}
                 activeDraft={draftCreate}
                 dragTaskPreview={activeTaskDrag?.preview || null}
                 onDraftCreate={setDraftCreate}
@@ -920,6 +1056,8 @@ export default function TimelinePage() {
                 }
                 onSelectBlock={setSelectedBlock}
                 onJumpToDay={handleJumpToDay}
+                onToggleTaskComplete={(id, done) => void handleToggleTaskComplete(id, done)}
+                onStartTaskDrag={handleStartTaskDrag}
               />
             )}
 
@@ -1138,7 +1276,9 @@ export default function TimelinePage() {
             <div className="flex items-center justify-between pb-4 border-b border-[#23242A]">
               <div>
                 <span className="text-[11px] font-medium text-stone-400">
-                  {getKindDisplay(selectedBlock.kind).label}
+                  {isTaskBlock(selectedBlock)
+                    ? "Task"
+                    : getKindDisplay(selectedBlock.kind).label}
                 </span>
                 <h3 className="text-base font-bold text-white mt-0.5">
                   {selectedBlock.title}
@@ -1201,7 +1341,7 @@ export default function TimelinePage() {
                   className="px-3 py-1.5 bg-red-950/40 hover:bg-red-900/60 border border-red-800/40 text-red-300 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Remove</span>
+                  <span>{isTaskBlock(selectedBlock) ? "Unschedule" : "Remove"}</span>
                 </button>
 
                 <div className="flex items-center gap-2">

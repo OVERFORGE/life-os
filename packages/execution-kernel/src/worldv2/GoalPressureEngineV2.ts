@@ -1,13 +1,7 @@
 import { ExecutionGraphSnapshot } from "../kernel/ExecutionGraph";
+import type { GoalPressureResult } from "./contracts/WorldMetricsContracts";
 
-export interface GoalPressureResult {
-  goalId: string;
-  goalTitle: string;
-  pressureScore: number; // 0 - 100
-  trend: "rising" | "stable" | "falling";
-  factors: string[];
-  explanation: string;
-}
+export type { GoalPressureResult };
 
 /**
  * GoalPressureEngineV2 Subsystem

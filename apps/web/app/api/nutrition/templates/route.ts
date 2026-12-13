@@ -2,6 +2,7 @@ import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 import { DayTemplate } from "@/server/db/models/DayTemplate";
 import { createCatalogDocWithOutbox } from "@/features/catalog/services/catalogMutationEngine";
+import { DayTemplateCreateSchema } from "@/features/catalog/schemas/catalogSchemas";
 
 export async function GET(req: Request) {
   try {
@@ -22,7 +23,15 @@ export async function POST(req: Request) {
     const session = await getAuthSession();
     if (!session?.user?.id) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
-    const body = await req.json(); // { name, meals }
+    const body = await req.json().catch(() => null);
+    const parsed = DayTemplateCreateSchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        { error: "Validation failed", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
     await connectDB();
 
     const res = await createCatalogDocWithOutbox({
@@ -31,7 +40,7 @@ export async function POST(req: Request) {
       aggregateType: "day_template",
       eventType: "domain.catalog.updated",
       domain: "nutrition",
-      docFields: { ...body, userId: session.user.id },
+      docFields: { ...parsed.data, userId: session.user.id },
       options: { source: "web.nutrition.templates.create" },
     });
 

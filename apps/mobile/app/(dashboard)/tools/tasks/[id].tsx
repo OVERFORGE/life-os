@@ -4,9 +4,11 @@ import {
   ActivityIndicator, Platform, Alert, KeyboardAvoidingView
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Calendar, Clock, Repeat, Zap, Timer, X, Plus, Bell } from 'lucide-react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { fetchWithAuth } from '../../../../utils/api';
+import { formatLocalDateOnly } from '../../../../utils/timezone';
 import { scheduleTaskReminders } from '../../../../utils/notifications';
 
 const PRIORITIES = [
@@ -17,6 +19,7 @@ const PRIORITIES = [
 
 export default function EditTaskScreen() {
   const router = useRouter();
+  const qc = useQueryClient();
   const { id } = useLocalSearchParams();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -58,7 +61,16 @@ export default function EditTaskScreen() {
       const res = await fetchWithAuth('/tasks/list');
       if (res.ok) {
         const data = await res.json();
-        const allTasks = [...(data.today || []), ...(data.overdue || []), ...(data.upcoming || [])];
+        const allTasks = [
+          ...(data.all || []),
+          ...(data.today || []),
+          ...(data.overdue || []),
+          ...(data.upcoming || []),
+          ...(data.inProgress || []),
+          ...(data.waiting || []),
+          ...(data.completed || []),
+          ...(data.pending || []),
+        ];
         const task = allTasks.find((t: any) => t._id === id);
         if (task) {
           setTitle(task.title || '');
@@ -110,7 +122,7 @@ export default function EditTaskScreen() {
     }
     const payload = {
       taskId: id, title, description,
-      dueDate: dueDate.toISOString().split('T')[0],
+      dueDate: formatLocalDateOnly(dueDate),
       dueTime: dueTime ? `${dueTime.getHours().toString().padStart(2, '0')}:${dueTime.getMinutes().toString().padStart(2, '0')}` : null,
       priority, recurring, goalId,
       metadata: { energyCost, estimatedDuration: estimatedDuration ? parseInt(estimatedDuration) : null },
@@ -123,6 +135,7 @@ export default function EditTaskScreen() {
         const resData = await res.json();
         if (resData.task) scheduleTaskReminders(resData.task).catch(() => {});
         else scheduleTaskReminders({ _id: String(id), title, reminders: payload.reminders }).catch(() => {});
+        void qc.invalidateQueries({ queryKey: ['tasks'] });
         router.back();
       } else Alert.alert('Error', 'Failed to update task.');
     } catch (e) {
@@ -239,10 +252,23 @@ export default function EditTaskScreen() {
           {subtasks.map((s, idx) => (
             <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#1F2023', borderRadius: 12, borderWidth: 1, borderColor: '#2A2B2F', paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 }}>
               <TouchableOpacity
-                onPress={() => { const u = [...subtasks]; u[idx].done = !u[idx].done; setSubtasks(u); }}
-                style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 1.5, borderColor: s.done ? '#E8414A' : 'rgba(236,231,227,0.3)', backgroundColor: s.done ? 'rgba(232,65,74,0.15)' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: Boolean(typeof s === 'string' ? false : s.done) }}
+                accessibilityLabel={`Toggle subtask ${typeof s === 'string' ? s : s.title}`}
+                onPress={() =>
+                  setSubtasks((prev) =>
+                    prev.map((item, i) =>
+                      i === idx
+                        ? typeof item === 'string'
+                          ? { title: item, done: true }
+                          : { ...item, done: !item.done }
+                        : item
+                    )
+                  )
+                }
+                style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 1.5, borderColor: s.done ? '#D98B2B' : 'rgba(236,231,227,0.3)', backgroundColor: s.done ? 'rgba(217,139,43,0.16)' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}
               >
-                {s.done && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#E8414A' }} />}
+                {s.done && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#D98B2B' }} />}
               </TouchableOpacity>
               <Text style={{ flex: 1, color: s.done ? 'rgba(236,231,227,0.35)' : 'rgba(236,231,227,0.8)', fontSize: 13, textDecorationLine: s.done ? 'line-through' : 'none' }}>
                 {s.title || s}

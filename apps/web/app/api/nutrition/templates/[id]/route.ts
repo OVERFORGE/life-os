@@ -5,6 +5,7 @@ import {
   deleteCatalogDocWithOutbox,
   upsertCatalogDocWithOutbox,
 } from "@/features/catalog/services/catalogMutationEngine";
+import { DayTemplateUpdateSchema } from "@/features/catalog/schemas/catalogSchemas";
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -36,7 +37,15 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     if (!session?.user?.id) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
     const { id } = await params;
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    const parsed = DayTemplateUpdateSchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        { error: "Validation failed", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
     await connectDB();
 
     const res = await upsertCatalogDocWithOutbox({
@@ -46,7 +55,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       aggregateType: "day_template",
       eventType: "domain.catalog.updated",
       domain: "nutrition",
-      updateFields: body,
+      updateFields: parsed.data,
       options: { source: "web.nutrition.templates.update" },
     });
     if (res.notFound) return Response.json({ error: "Template not found" }, { status: 404 });

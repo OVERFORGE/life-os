@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import {
   clampMinutes,
   computeOverlappingLayout,
@@ -12,12 +13,16 @@ import {
   formatHourAxisLabel,
   formatTimeRange,
   getKindDisplay,
+  getLinkedTaskId,
   getWeekDays,
   HOURS_24,
+  isTaskBlock,
+  KIND_DISPLAY_MAP,
   MIN_DURATION_MINUTES,
   SNAP_MINUTES,
   snapMinutes,
   TimelineBlock,
+  UnscheduledTask,
   WEEK_HOUR_HEIGHT,
 } from "./calendarLabels";
 
@@ -26,6 +31,7 @@ interface WeekTimelineViewProps {
   todayStr: string;
   nowTotalMinutes: number;
   weekDaysData: DayTimelineProjection[];
+  unscheduledTasks?: UnscheduledTask[];
   activeDraft: DraftCreateSelection | null;
   dragTaskPreview: DragTaskPreview | null;
   onDraftCreate: (draft: DraftCreateSelection) => void;
@@ -37,6 +43,8 @@ interface WeekTimelineViewProps {
   ) => void;
   onSelectBlock: (block: TimelineBlock) => void;
   onJumpToDay: (dateOnly: string) => void;
+  onToggleTaskComplete?: (taskId: string, currentlyCompleted: boolean) => void;
+  onStartTaskDrag?: (task: UnscheduledTask, e: React.PointerEvent) => void;
 }
 
 type WeekGesture =
@@ -69,12 +77,15 @@ export function WeekTimelineView({
   todayStr,
   nowTotalMinutes,
   weekDaysData,
+  unscheduledTasks = [],
   activeDraft,
   dragTaskPreview,
   onDraftCreate,
   onMoveOrResizeBlock,
   onSelectBlock,
   onJumpToDay,
+  onToggleTaskComplete,
+  onStartTaskDrag,
 }: WeekTimelineViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const columnsGridRef = useRef<HTMLDivElement>(null);
@@ -347,6 +358,22 @@ export function WeekTimelineView({
     return map;
   }, [weekDays, weekDaysData, activeGesture]);
 
+  const anytimeByDay = useMemo(() => {
+    const map = new Map<string, UnscheduledTask[]>();
+    for (const d of weekDays) map.set(d, []);
+    for (const t of unscheduledTasks) {
+      if (t.dueDate && map.has(t.dueDate)) {
+        map.get(t.dueDate)!.push(t);
+      }
+    }
+    return map;
+  }, [weekDays, unscheduledTasks]);
+
+  const hasWeekAnytime = useMemo(
+    () => Array.from(anytimeByDay.values()).some((list) => list.length > 0),
+    [anytimeByDay]
+  );
+
   return (
     <div className="bg-[#17171A]/80 border border-[#23242A] rounded-2xl p-4 sm:p-5 backdrop-blur-md shadow-xl overflow-hidden flex flex-col">
       {/* Header Row */}
@@ -398,6 +425,58 @@ export function WeekTimelineView({
           })}
         </div>
       </div>
+
+      {/* Per-day Anytime Tasks Row */}
+      {hasWeekAnytime && (
+        <div className="flex items-start border-b border-[#23242A]/70 py-2">
+          <div className="w-12 sm:w-14 shrink-0 text-[10px] font-mono text-stone-500 pt-1 pr-2 text-right">
+            Anytime
+          </div>
+          <div className="flex-1 grid grid-cols-7 gap-1 min-w-[660px]">
+            {weekDays.map((dayStr) => {
+              const list = anytimeByDay.get(dayStr) || [];
+              return (
+                <div key={`any-${dayStr}`} className="flex flex-col gap-1 px-0.5">
+                  {list.map((task) => {
+                    const done = task.status === "completed";
+                    return (
+                      <div
+                        key={task.id}
+                        onPointerDown={(e) => {
+                          if ((e.target as HTMLElement).closest("button")) return;
+                          onStartTaskDrag?.(task, e);
+                        }}
+                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] select-none ${
+                          onStartTaskDrag ? "cursor-grab active:cursor-grabbing" : ""
+                        } ${
+                          done
+                            ? "bg-[#17171A]/50 border-[#23242A] text-stone-500"
+                            : "bg-[#191B1F] border-[#2D313A] text-[#F7F5F0]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onToggleTaskComplete?.(task.id, done)}
+                          className={`w-3 h-3 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                            done
+                              ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                              : "border-stone-500 hover:border-emerald-400"
+                          }`}
+                        >
+                          {done && <Check className="w-2 h-2" />}
+                        </button>
+                        <span className={`truncate ${done ? "line-through" : ""}`}>
+                          {task.title}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Scrollable 24-hour 7-Column Grid */}
       <div
@@ -549,7 +628,12 @@ export function WeekTimelineView({
                       (durMin / 60) * WEEK_HOUR_HEIGHT - 2
                     );
 
-                    const kindMeta = getKindDisplay(block.kind);
+                    const linkedTaskId = getLinkedTaskId(block);
+                    const isTask = isTaskBlock(block);
+                    const isCompleted = block.status === "COMPLETED";
+                    const isTransit =
+                      block.kind === "TRANSITION_BUFFER" || Boolean(block.isNonProductiveBuffer);
+                    const kindMeta = isTask ? KIND_DISPLAY_MAP.TASK : getKindDisplay(block.kind);
                     const layout = colLayout.get(block.blockId) || {
                       col: 0,
                       totalCols: 1,
@@ -583,7 +667,9 @@ export function WeekTimelineView({
                           isMovingThis
                             ? "z-40 shadow-2xl ring-1 ring-white/20 opacity-95 cursor-grabbing"
                             : "z-10 hover:z-20 cursor-grab shadow-sm"
-                        } ${kindMeta.bg} ${kindMeta.border} ${kindMeta.hoverBorder}`}
+                        } ${kindMeta.bg} ${kindMeta.border} ${kindMeta.hoverBorder} ${
+                          isTransit ? "border-dashed opacity-75" : ""
+                        } ${isCompleted ? "opacity-60" : ""}`}
                       >
                         {/* Top Resize Handle */}
                         <div
@@ -596,10 +682,37 @@ export function WeekTimelineView({
                         />
 
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${kindMeta.dot}`}
-                          />
-                          <div className="text-[11px] font-semibold text-[#F7F5F0] truncate leading-tight">
+                          {isTask && linkedTaskId ? (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleTaskComplete?.(linkedTaskId, isCompleted);
+                              }}
+                              className={`w-3 h-3 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                isCompleted
+                                  ? "bg-emerald-500/25 border-emerald-400 text-emerald-300"
+                                  : "border-stone-500 hover:border-emerald-400"
+                              }`}
+                              title={isCompleted ? "Mark pending" : "Complete task"}
+                            >
+                              {isCompleted && <Check className="w-2 h-2" />}
+                            </button>
+                          ) : (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${kindMeta.dot}`}
+                            />
+                          )}
+                          <div
+                            className={`text-[11px] font-semibold truncate leading-tight ${
+                              isCompleted
+                                ? "line-through text-stone-400"
+                                : isTransit
+                                ? "text-stone-300 font-medium"
+                                : "text-[#F7F5F0]"
+                            }`}
+                          >
                             {block.title}
                           </div>
                         </div>

@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { ArrowLeft, Gauge, Activity, Compass, AlertTriangle } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../utils/api';
 
 const PHASE_COLORS: Record<string, string> = {
@@ -46,7 +46,7 @@ export default function PhaseDetailScreen() {
     finally { setLoading(false); }
   }, [id]);
 
-  useSafeFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusCallback(useCallback(() => { load(); }, [load]));
 
   const phase = phaseData?.phase;
   const selfExplanation = phaseData?.selfExplanation;

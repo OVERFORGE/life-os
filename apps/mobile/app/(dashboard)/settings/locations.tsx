@@ -22,17 +22,37 @@ try {
   // Maps native module not available
 }
 
+class MapErrorBoundary extends React.Component<
+  { onError: () => void; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { onError: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    this.props.onError();
+  }
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
+
 // ─── App Theme ────────────────────────────────────────────────────────────────
 const C = {
   bg:         '#111113',
-  card:       '#18181B',
-  border:     '#27272A',
-  text:       '#FFFDFC',
-  subtext:    'rgba(255,253,252,0.6)',
-  muted:      'rgba(255,253,252,0.35)',
-  primary:    '#E8414A',
-  primaryBg:  'rgba(232,65,74,0.12)',
-  primaryBdr: 'rgba(232,65,74,0.3)',
+  card:       '#17171A',
+  border:     '#23242A',
+  text:       '#F7F5F0',
+  subtext:    '#C5C2BA',
+  muted:      '#85827A',
+  primary:    '#D98B2B',
+  primaryBg:  'rgba(217,139,43,0.12)',
+  primaryBdr: 'rgba(217,139,43,0.32)',
 };
 
 type SavedLocation = {
@@ -103,7 +123,7 @@ export default function LocationsSettingsScreen() {
     setSaving(true);
     try {
       const res = await fetchWithAuth('/user', {
-        method: 'PUT',
+        method: 'PATCH',
         body: JSON.stringify({ preferences: { savedLocations: list } }),
       });
       if (!res.ok) throw new Error();
@@ -179,8 +199,8 @@ export default function LocationsSettingsScreen() {
       );
     }
 
-    try {
-      return (
+    return (
+      <MapErrorBoundary onError={() => setMapError(true)}>
         <View style={styles.mapContainer}>
           <MapView
             provider={PROVIDER_DEFAULT}
@@ -205,11 +225,8 @@ export default function LocationsSettingsScreen() {
             <Text style={styles.mapOverlayText}>Tap to drop pin</Text>
           </View>
         </View>
-      );
-    } catch {
-      setMapError(true);
-      return null;
-    }
+      </MapErrorBoundary>
+    );
   };
 
   // ─── Render ────────────────────────────────────────────────────────────────

@@ -7,9 +7,10 @@ const workspaceRoot = path.resolve(projectRoot, "../..");
 
 const config = getDefaultConfig(projectRoot);
 
-// Only watch root node_modules instead of the entire monorepo root
+// Watch workspace packages alongside root node_modules for symlinked @life-os/* packages
 config.watchFolders = [
   path.resolve(workspaceRoot, "node_modules"),
+  path.resolve(workspaceRoot, "packages"),
 ];
 config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, "node_modules"),

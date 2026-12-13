@@ -1,4 +1,4 @@
-import { Schema, model, models } from "mongoose";
+import mongoose, { Schema, model, models } from "mongoose";
 import bcrypt from "bcryptjs";
 
 const UserSchema = new Schema(
@@ -35,7 +35,9 @@ const UserSchema = new Schema(
       dayRolloverHour:       { type: Number, default: 4 },   // 4 = 4:00 AM (hours before count as prev day)
       usualSleepTime:        { type: String, default: "23:30" }, // HH:MM 24h local
       usualWakeTime:         { type: String, default: "07:30" }, // HH:MM 24h local
+      windDownTime:          { type: String, default: null }, // HH:MM 24h local (null = disabled until user sets one)
       energyCheckinCount:    { type: Number, default: 4, min: 1, max: 8 },
+      checkinIntervalHours:  { type: Number, default: null }, // 1 | 2 | 3 | 4 hours between energy pulses
       checkinMode:           { type: String, enum: ["auto_waking_window", "manual"], default: "auto_waking_window" },
       ambientFocusEnabled:   { type: Boolean, default: false },
       savedLocations: [
@@ -52,6 +54,10 @@ const UserSchema = new Schema(
         mode: { type: String, enum: ["auto", "custom", "voice_sample"], default: "auto" },
         phoneticSpelling: { type: String, default: "" },
       },
+      mobileShortcuts: { type: [String], default: undefined },
+      ambientSpontaneousVoice: { type: Boolean, default: false },
+      wakeWordEnabled: { type: Boolean, default: true },
+      hudEnabled: { type: Boolean, default: true },
     },
     isSynthetic: { type: Boolean, default: false },
     simulationRunId: { type: String, index: { sparse: true } },
@@ -70,5 +76,21 @@ UserSchema.pre("save", async function () {
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
 });
+
+if (
+  models.User &&
+  (!models.User.schema.path("preferences.windDownTime") ||
+    !models.User.schema.path("preferences.checkinIntervalHours") ||
+    !models.User.schema.path("preferences.mobileShortcuts") ||
+    !models.User.schema.path("preferences.ambientSpontaneousVoice") ||
+    !models.User.schema.path("preferences.wakeWordEnabled") ||
+    !models.User.schema.path("preferences.hudEnabled"))
+) {
+  try {
+    mongoose.deleteModel("User");
+  } catch {
+    delete (models as Record<string, unknown>).User;
+  }
+}
 
 export const User = models.User || model("User", UserSchema);

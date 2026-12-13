@@ -46,7 +46,7 @@
     "verify:stage3": "pnpm run verify:stage2 && pnpm --filter web exec eslint features/chat/sseStreamParser.ts && pnpm run test:stage3",
     "verify:stage4": "pnpm run verify:stage3 && pnpm run test:stage4",
     "verify:stage5": "pnpm run verify:stage4 && pnpm run test:stage5",
-    "verify:stage6": "pnpm run verify:stage5 && pnpm --filter mobile exec eslint app/ utils/ services/ hooks/ --quiet && pnpm --filter web exec eslint app/api lib server hooks features/chat features/daily-log features/health features/nutrition features/goals features/gym --quiet && pnpm --filter desktop run build && pnpm --filter web exec next build --webpack && pnpm run test:stage6",
+    "verify:stage6": "pnpm run verify:stage5 && pnpm --filter mobile exec eslint app/ components/ utils/ services/ __tests__/ --quiet && pnpm --filter web exec eslint app/api lib server hooks features/chat features/daily-log features/health features/nutrition features/goals features/gym --quiet && pnpm --filter desktop run build && pnpm --filter web exec next build --webpack && pnpm run test:stage6",
     "daemon:outbox": "npx tsx scripts/outbox-worker-daemon.ts",
     "daemon:autonomous": "npx tsx scripts/autonomous-worker-daemon.ts",
     "wake:record": "node tools/aven-wake-detector/training/record_server.mjs",

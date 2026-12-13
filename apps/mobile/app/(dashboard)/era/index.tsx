@@ -3,7 +3,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { ArrowLeft, ChevronRight, TrendingUp, TrendingDown, Minus } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../utils/api';
 
 const THEME_COLORS: Record<string, string> = {
@@ -38,7 +38,7 @@ export default function ErasListScreen() {
     finally { setLoading(false); }
   }, []);
 
-  useSafeFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusCallback(useCallback(() => { load(); }, [load]));
 
   return (
     <View style={{ flex: 1, backgroundColor: '#161618' }}>
@@ -65,7 +65,7 @@ export default function ErasListScreen() {
           {eras.length === 0 ? (
             <View style={{ alignItems: 'center', paddingTop: 60 }}>
               <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 14, textAlign: 'center' }}>
-                No era data yet.{'\n'}Keep logging daily data and Jarvis will detect life chapters.
+                No era data yet.{'\n'}Keep logging daily data and Aven will detect life chapters.
               </Text>
             </View>
           ) : (

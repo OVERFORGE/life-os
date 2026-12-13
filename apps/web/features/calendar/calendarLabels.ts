@@ -7,6 +7,8 @@ export type CanonicalOccurrenceKind =
   | "TRANSITION_BUFFER"
   | "EPHEMERAL_PING";
 
+export type CreateItemKind = "TASK" | CanonicalOccurrenceKind;
+
 export interface TimelineBlock {
   blockId: string;
   occurrenceId?: string;
@@ -15,6 +17,14 @@ export interface TimelineBlock {
   kind: string;
   dateOnly: string;
   status?: string;
+  linkedEntity?: {
+    entityType: "task" | "goal" | "workout" | "none";
+    entityId?: string;
+    taskTitle?: string;
+  };
+  priority?: string;
+  isRecurring?: boolean;
+  isNonProductiveBuffer?: boolean;
   planned?: {
     startMinute: number;
     endMinute: number;
@@ -44,6 +54,22 @@ export interface UnscheduledTask {
   dueDate: string;
   dueTime?: string | null;
   estimatedMinutes?: number;
+  isRecurring?: boolean;
+}
+
+export function getLinkedTaskId(block: TimelineBlock): string | null {
+  if (block.linkedEntity?.entityType === "task" && block.linkedEntity?.entityId) {
+    return block.linkedEntity.entityId;
+  }
+  const occId = block.occurrenceId || block.blockId.replace(/^block_/, "");
+  if (occId.startsWith("task_")) {
+    return occId.slice(5);
+  }
+  return null;
+}
+
+export function isTaskBlock(block: TimelineBlock): boolean {
+  return getLinkedTaskId(block) !== null;
 }
 
 export interface DayTimelineProjection {
@@ -81,7 +107,7 @@ export interface DragTaskPreview {
 
 export interface KindDisplayMeta {
   label: string;
-  category: "event" | "focus" | "routine" | "buffer" | "reminder" | "meeting" | "rest";
+  category: "task" | "event" | "focus" | "routine" | "buffer" | "reminder" | "meeting" | "rest";
   accent: string;
   bg: string;
   border: string;
@@ -91,6 +117,16 @@ export interface KindDisplayMeta {
 }
 
 export const KIND_DISPLAY_MAP: Record<string, KindDisplayMeta> = {
+  TASK: {
+    label: "Task",
+    category: "task",
+    accent: "#34D399",
+    bg: "bg-[#191B1F]/95",
+    border: "border-[#2D313A]",
+    hoverBorder: "hover:border-[#D98B2B]/50",
+    pillBg: "bg-emerald-500/10 text-emerald-300",
+    dot: "bg-emerald-400",
+  },
   HARD_EVENT: {
     label: "Event",
     category: "event",
@@ -122,14 +158,14 @@ export const KIND_DISPLAY_MAP: Record<string, KindDisplayMeta> = {
     dot: "bg-[#6B8E7B]",
   },
   TRANSITION_BUFFER: {
-    label: "Buffer",
+    label: "Transit",
     category: "buffer",
     accent: "#7AA2B8",
-    bg: "bg-[#171B20]/95",
-    border: "border-[#252E36]",
-    hoverBorder: "hover:border-[#384654]",
-    pillBg: "bg-white/[0.06] text-stone-300",
-    dot: "bg-[#7AA2B8]",
+    bg: "bg-[#15171B]/80",
+    border: "border-[#232830]",
+    hoverBorder: "hover:border-[#343C48]",
+    pillBg: "bg-white/[0.04] text-stone-400",
+    dot: "bg-stone-500",
   },
   EPHEMERAL_PING: {
     label: "Reminder",
@@ -186,13 +222,14 @@ export function getKindDisplay(kind: string): KindDisplayMeta {
 
 export const CREATE_KIND_OPTIONS: Array<{
   label: string;
-  value: CanonicalOccurrenceKind;
+  value: CreateItemKind;
   dot: string;
 }> = [
+  { label: "Task", value: "TASK", dot: "bg-emerald-400" },
   { label: "Focus", value: "WORK_SESSION", dot: "bg-amber-400" },
   { label: "Event", value: "HARD_EVENT", dot: "bg-[#D98B2B]" },
   { label: "Routine", value: "ROUTINE_BLOCK", dot: "bg-[#6B8E7B]" },
-  { label: "Buffer", value: "TRANSITION_BUFFER", dot: "bg-[#7AA2B8]" },
+  { label: "Transit", value: "TRANSITION_BUFFER", dot: "bg-stone-500" },
 ];
 
 // ─── Geometry & Time Helpers ───

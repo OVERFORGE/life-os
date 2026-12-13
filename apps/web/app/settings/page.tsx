@@ -27,9 +27,7 @@ import {
   Trash2,
   Power,
   Globe,
-  Smartphone,
   Tablet,
-  Monitor,
   Clock,
   Square,
   Loader2,
@@ -52,16 +50,23 @@ import {
   X,
   Code2,
   Cpu,
+  Lock,
 } from "lucide-react";
 import { signOut, useSession } from "next-auth/react";
 import {
   startWakeWord,
   stopWakeWord,
   setHudEnabled,
+  extractAmbientPrefsFromUser,
+  readCachedAmbientPrefs,
+  syncAmbientPrefsToDesktop,
+  writeCachedAmbientPrefs,
   toggleHudWindow,
   broadcastStateChange,
   subscribeStateChanged,
   openExternalUrl,
+  getDesktopRuntimeInfo,
+  isElectronDesktop,
 } from "@/lib/desktopBridge";
 import {
   CACHE_TTLS,
@@ -73,10 +78,16 @@ import {
 } from "@/lib/clientCache";
 import { ProviderBrandIcon } from "@/features/settings/ProviderBrandIcon";
 import { VoiceModelsPanel } from "@/features/settings/VoiceModelsPanel";
+import { RightEdgeAvenTray } from "@/features/tray/RightEdgeAvenTray";
+import { WindDownTimePicker, formatWindDownDisplay } from "@/features/settings/WindDownTimePicker";
+import { PasswordSecurityCard } from "@/features/settings/PasswordSecurityCard";
+import { DevicesPanel } from "@/features/settings/DevicesPanel";
+import { TabSyncCoordinator } from "@/features/runtime/services/TabSyncCoordinator";
 
 type SettingsCategory =
   | "connections"
   | "personalization"
+  | "security"
   | "models"
   | "ambient"
   | "locations"
@@ -90,6 +101,7 @@ type SettingsCategory =
 interface UserProfile {
   name?: string;
   email?: string;
+  hasPassword?: boolean;
   role?: string;
   avatar?: string;
   createdAt?: string;
@@ -99,9 +111,13 @@ interface UserProfile {
     phoneticName?: string;
     pronunciationPreference?: "auto" | "custom" | "voice_sample";
     dayRolloverHour?: number;
+    windDownTime?: string | null;
+    checkinIntervalHours?: number | null;
     weightReminderEnabled?: boolean;
     weightReminderDay?: number;
     weightReminderHour?: number;
+    wakeWordEnabled?: boolean;
+    hudEnabled?: boolean;
     savedLocations?: SavedLocation[];
   };
   settings?: {
@@ -199,13 +215,19 @@ export default function SettingsWorkspace() {
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [purgingMemory, setPurgingMemory] = useState(false);
   const [devPreviewKind, setDevPreviewKind] = useState<
-    "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN" | null
+    "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN" | "EOD_REFLECTION" | null
   >(null);
 
   useEffect(() => {
     const unsub = subscribeStateChanged((payload) => {
       if (payload?.event === "lifeos:dev-tray-preview-cleared") {
         setDevPreviewKind(null);
+      } else if (payload?.event === "lifeos:oauth-complete") {
+        setWaitingOAuthProvider(null);
+        invalidateCacheByTags(["settings", "connections"]);
+        void loadConnections(true);
+        setNotification({ type: "success", message: "Service connected." });
+        setTimeout(() => setNotification(null), 3000);
       }
     });
     let bc: BroadcastChannel | null = null;
@@ -226,7 +248,7 @@ export default function SettingsWorkspace() {
   }, []);
 
   const toggleDevTrayPreview = (
-    target: "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN"
+    target: "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN" | "EOD_REFLECTION"
   ) => {
     const next = devPreviewKind === target ? null : target;
     setDevPreviewKind(next);
@@ -253,6 +275,7 @@ export default function SettingsWorkspace() {
       [
         "connections",
         "personalization",
+        "security",
         "models",
         "ambient",
         "locations",
@@ -373,6 +396,10 @@ export default function SettingsWorkspace() {
   const [phoneticName, setPhoneticName] = useState("");
   const [pronunciationPreference, setPronunciationPreference] = useState<"auto" | "custom" | "voice_sample">("auto");
   const [rolloverHour, setRolloverHour] = useState(4);
+  const [windDownTime, setWindDownTime] = useState<string | null>(null);
+  const [savingWindDown, setSavingWindDown] = useState(false);
+  const [checkinIntervalHours, setCheckinIntervalHours] = useState<number | null>(null);
+  const [savingInterval, setSavingInterval] = useState(false);
   const [reminderEnabled, setReminderEnabled] = useState(true);
   const [reminderDay, setReminderDay] = useState(0);
   const [reminderHour, setReminderHour] = useState(9);
@@ -429,8 +456,6 @@ export default function SettingsWorkspace() {
   // -------------------------------------------------------------
   const [sessions, setSessions] = useState<SessionEntry[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
-  const [revokingAllSessions, setRevokingAllSessions] = useState(false);
 
   // -------------------------------------------------------------
   // TAB 7: WEIGHT & HEALTH HUB STATE
@@ -462,9 +487,19 @@ export default function SettingsWorkspace() {
     if (prefs.phoneticName !== undefined) setPhoneticName(prefs.phoneticName || "");
     if (prefs.pronunciationPreference) setPronunciationPreference(prefs.pronunciationPreference);
     if (prefs.dayRolloverHour !== undefined) setRolloverHour(prefs.dayRolloverHour);
+    setWindDownTime(prefs.windDownTime ?? null);
+    setCheckinIntervalHours(prefs.checkinIntervalHours ?? null);
     if (prefs.weightReminderEnabled !== undefined) setReminderEnabled(prefs.weightReminderEnabled);
     if (prefs.weightReminderDay !== undefined) setReminderDay(prefs.weightReminderDay);
     if (prefs.weightReminderHour !== undefined) setReminderHour(prefs.weightReminderHour);
+    const extractedAmbient = extractAmbientPrefsFromUser(data);
+    if (typeof extractedAmbient.wakeWordEnabled === "boolean") {
+      setWakeWordEnabled(extractedAmbient.wakeWordEnabled);
+    }
+    if (typeof extractedAmbient.hudEnabled === "boolean") {
+      setHudEnabledState(extractedAmbient.hudEnabled);
+    }
+    writeCachedAmbientPrefs(extractedAmbient);
     if (prefs.savedLocations) setLocations(prefs.savedLocations);
 
     const tz =
@@ -532,7 +567,7 @@ export default function SettingsWorkspace() {
       }
       try {
         if (!cached) setLoadingUser(true);
-        const res = await fetch("/api/user");
+        const res = await fetch("/api/user", { cache: "no-store" });
         if (res.ok) {
           const data: UserProfile = await res.json();
           applyUserProfile(data);
@@ -540,6 +575,9 @@ export default function SettingsWorkspace() {
             ...CACHE_TTLS.settings,
             tags: ["settings"],
           });
+          if (isElectronDesktop()) {
+            void syncAmbientPrefsToDesktop(extractAmbientPrefsFromUser(data));
+          }
         }
       } catch (err) {
         console.error("Failed to load user profile:", err);
@@ -693,15 +731,22 @@ export default function SettingsWorkspace() {
     void loadSignalsAndCategories(false);
     void loadWeights(false);
 
-    // Restore ambient voice preferences from localStorage
+    // Restore ambient voice preferences from localStorage only if not already hydrated from DB profile
     try {
-      const savedWake = localStorage.getItem("lifeos_ambient_wakeword");
-      if (savedWake !== null) setWakeWordEnabled(savedWake === "true");
-      const savedHud = localStorage.getItem("lifeos_ambient_hud");
-      if (savedHud !== null) {
-        const isEnabled = savedHud === "true";
-        setHudEnabledState(isEnabled);
-        setHudEnabled(isEnabled);
+      const cachedProfilePrefs = getCacheEntry<UserProfile>("settings:user")?.data?.preferences;
+      const fallbackAmbient = readCachedAmbientPrefs();
+      if (
+        typeof cachedProfilePrefs?.wakeWordEnabled !== "boolean" &&
+        typeof fallbackAmbient.wakeWordEnabled === "boolean"
+      ) {
+        setWakeWordEnabled(fallbackAmbient.wakeWordEnabled);
+      }
+      if (
+        typeof cachedProfilePrefs?.hudEnabled !== "boolean" &&
+        typeof fallbackAmbient.hudEnabled === "boolean"
+      ) {
+        setHudEnabledState(fallbackAmbient.hudEnabled);
+        void setHudEnabled(fallbackAmbient.hudEnabled);
       }
       const savedTray = localStorage.getItem("lifeos_ambient_tray");
       if (savedTray !== null) setTrayEnabled(savedTray === "true");
@@ -771,13 +816,159 @@ export default function SettingsWorkspace() {
   // ACTION HANDLERS
   // =============================================================
 
+  const broadcastSettingsSync = useCallback(() => {
+    const seq = Date.now();
+    const tags = ["settings", "dashboard", "surface"];
+    invalidateCacheByTags(tags);
+    try {
+      TabSyncCoordinator.getInstance().broadcastInvalidation(tags, seq);
+    } catch {}
+    void broadcastStateChange({
+      tags,
+      deliverySeq: seq,
+      event: "lifeos:settings-updated",
+    });
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("lifeos:invalidate"));
+    }
+  }, []);
+
+  const handleSaveWindDownTime = async (nextTime: string | null) => {
+    const prevTime = windDownTime;
+    setWindDownTime(nextTime);
+    setSavingWindDown(true);
+    try {
+      const tz =
+        currentTimezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        "UTC";
+      const res = await fetch("/api/user", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-timezone": tz,
+        },
+        body: JSON.stringify({
+          preferences: {
+            windDownTime: nextTime,
+          },
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to save wind-down time");
+      const result = await res.json().catch(() => null);
+      const persisted =
+        result?.preferences && "windDownTime" in result.preferences
+          ? result.preferences.windDownTime ?? null
+          : nextTime;
+      setWindDownTime(persisted);
+      const cachedUser = getCacheEntry<UserProfile>("settings:user");
+      if (cachedUser?.data) {
+        setCacheEntry(
+          "settings:user",
+          {
+            ...cachedUser.data,
+            preferences: {
+              ...(cachedUser.data.preferences || {}),
+              windDownTime: persisted,
+            },
+          },
+          { ...CACHE_TTLS.settings, tags: ["settings"] }
+        );
+      }
+      broadcastSettingsSync();
+      await loadUserProfile(true);
+      setNotification({
+        type: "success",
+        message: persisted
+          ? `Wind-down set to ${formatWindDownDisplay(persisted)}`
+          : "Wind-down turned off",
+      });
+    } catch {
+      setWindDownTime(prevTime);
+      setNotification({
+        type: "error",
+        message: "Failed to update wind-down time.",
+      });
+    } finally {
+      setSavingWindDown(false);
+      setTimeout(() => setNotification(null), 3000);
+    }
+  };
+
+  const handleSaveCheckinInterval = async (hours: 1 | 2 | 3 | 4) => {
+    const prev = checkinIntervalHours;
+    setCheckinIntervalHours(hours);
+    setSavingInterval(true);
+    try {
+      const tz =
+        currentTimezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        "UTC";
+      const res = await fetch("/api/user", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-timezone": tz,
+        },
+        body: JSON.stringify({
+          preferences: {
+            checkinIntervalHours: hours,
+          },
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to save check-in cadence");
+      const result = await res.json().catch(() => null);
+      const persisted =
+        result?.preferences && typeof result.preferences.checkinIntervalHours === "number"
+          ? result.preferences.checkinIntervalHours
+          : hours;
+      setCheckinIntervalHours(persisted);
+      const cachedUser = getCacheEntry<UserProfile>("settings:user");
+      if (cachedUser?.data) {
+        setCacheEntry(
+          "settings:user",
+          {
+            ...cachedUser.data,
+            preferences: {
+              ...(cachedUser.data.preferences || {}),
+              checkinIntervalHours: persisted,
+            },
+          },
+          { ...CACHE_TTLS.settings, tags: ["settings"] }
+        );
+      }
+      broadcastSettingsSync();
+      await loadUserProfile(true);
+      setNotification({
+        type: "success",
+        message: `Check-in cadence set to every ${persisted}h`,
+      });
+    } catch {
+      setCheckinIntervalHours(prev);
+      setNotification({
+        type: "error",
+        message: "Failed to update check-in cadence.",
+      });
+    } finally {
+      setSavingInterval(false);
+      setTimeout(() => setNotification(null), 3000);
+    }
+  };
+
   // Save Personalization
   const handleSavePersonalization = async () => {
     setSavingGlobal(true);
     try {
+      const tz =
+        currentTimezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        "UTC";
       const res = await fetch("/api/user", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-timezone": tz,
+        },
         body: JSON.stringify({
           name: displayName.trim(),
           dietMode,
@@ -786,6 +977,8 @@ export default function SettingsWorkspace() {
             phoneticName: phoneticName.trim(),
             pronunciationPreference,
             dayRolloverHour: rolloverHour,
+            windDownTime,
+            checkinIntervalHours,
             weightReminderEnabled: reminderEnabled,
             weightReminderDay: reminderDay,
             weightReminderHour: reminderHour,
@@ -795,7 +988,7 @@ export default function SettingsWorkspace() {
 
       if (res.ok) {
         setNotification({ type: "success", message: "Preferences updated." });
-        invalidateCacheByTags(["settings", "dashboard"]);
+        broadcastSettingsSync();
         void loadUserProfile(true);
       } else {
         throw new Error("Failed to save preferences");
@@ -830,10 +1023,56 @@ export default function SettingsWorkspace() {
   };
 
   // Ambient Voice Handlers
+  const persistAmbientPreference = useCallback(
+    async (patch: { wakeWordEnabled?: boolean; hudEnabled?: boolean }) => {
+      try {
+        const tz =
+          currentTimezone ||
+          Intl.DateTimeFormat().resolvedOptions().timeZone ||
+          "UTC";
+        const res = await fetch("/api/user", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "x-timezone": tz,
+          },
+          body: JSON.stringify({ preferences: patch }),
+        });
+        if (!res.ok) throw new Error("Failed to save ambient preference");
+        const result = await res.json().catch(() => null);
+        const persisted = result?.preferences || {};
+        const cachedUser = getCacheEntry<UserProfile>("settings:user");
+        if (cachedUser?.data) {
+          setCacheEntry(
+            "settings:user",
+            {
+              ...cachedUser.data,
+              preferences: {
+                ...(cachedUser.data.preferences || {}),
+                ...patch,
+                ...(typeof persisted.wakeWordEnabled === "boolean"
+                  ? { wakeWordEnabled: persisted.wakeWordEnabled }
+                  : {}),
+                ...(typeof persisted.hudEnabled === "boolean"
+                  ? { hudEnabled: persisted.hudEnabled }
+                  : {}),
+              },
+            },
+            { ...CACHE_TTLS.settings, tags: ["settings"] }
+          );
+        }
+        broadcastSettingsSync();
+      } catch (err) {
+        console.warn("Ambient preference DB sync warning:", err);
+      }
+    },
+    [broadcastSettingsSync, currentTimezone]
+  );
+
   const handleWakeWordToggle = async (enabled: boolean) => {
     setWakeWordEnabled(enabled);
+    writeCachedAmbientPrefs({ wakeWordEnabled: enabled });
     try {
-      localStorage.setItem("lifeos_ambient_wakeword", String(enabled));
       if (enabled) {
         await startWakeWord();
       } else {
@@ -842,16 +1081,18 @@ export default function SettingsWorkspace() {
     } catch (err) {
       console.warn("Wake word bridge warning:", err);
     }
+    await persistAmbientPreference({ wakeWordEnabled: enabled });
   };
 
   const handleHudToggle = async (enabled: boolean) => {
     setHudEnabledState(enabled);
+    writeCachedAmbientPrefs({ hudEnabled: enabled });
     try {
-      localStorage.setItem("lifeos_ambient_hud", String(enabled));
       await setHudEnabled(enabled);
     } catch (err) {
       console.warn("HUD bridge warning:", err);
     }
+    await persistAmbientPreference({ hudEnabled: enabled });
   };
 
   const testMicrophone = async () => {
@@ -954,47 +1195,6 @@ export default function SettingsWorkspace() {
       void loadUserProfile(true);
     } catch {
       setNotification({ type: "error", message: "Failed to delete location" });
-    }
-  };
-
-  // Device Session Revoke
-  const handleRevokeSession = async (id: string) => {
-    setRevokingSessionId(id);
-    try {
-      await fetch(`/api/sessions/${id}`, { method: "DELETE" });
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== id);
-        setCacheEntry("settings:sessions", next, {
-          ...CACHE_TTLS.sessions,
-          tags: ["settings"],
-        });
-        return next;
-      });
-      setNotification({ type: "success", message: "Device session signed out." });
-    } catch {
-      setNotification({ type: "error", message: "Failed to revoke session." });
-    } finally {
-      setRevokingSessionId(null);
-      setTimeout(() => setNotification(null), 3000);
-    }
-  };
-
-  const handleRevokeAllOtherSessions = async () => {
-    if (!confirm("Sign out all other devices? You'll stay signed in on this device.")) return;
-    setRevokingAllSessions(true);
-    try {
-      await fetch("/api/sessions/all", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revokeAll: true }),
-      });
-      await loadSessions(false, true);
-      setNotification({ type: "success", message: "All other sessions signed out." });
-    } catch {
-      setNotification({ type: "error", message: "Failed to revoke all sessions." });
-    } finally {
-      setRevokingAllSessions(false);
-      setTimeout(() => setNotification(null), 3000);
     }
   };
 
@@ -1125,6 +1325,13 @@ export default function SettingsWorkspace() {
   const handleConnectProvider = async (providerId: string) => {
     setActionLoading(providerId);
     try {
+      const runtimeInfo = await getDesktopRuntimeInfo();
+      const oauthSource = runtimeInfo
+        ? runtimeInfo.isPackaged
+          ? "desktop_prod"
+          : "desktop_dev"
+        : "web";
+
       if (providerId === "spotify") {
         const origin =
           typeof window !== "undefined" && window.location.origin.startsWith("http")
@@ -1132,7 +1339,7 @@ export default function SettingsWorkspace() {
               ? window.location.origin.replace("localhost", "127.0.0.1")
               : window.location.origin
             : "http://127.0.0.1:3456";
-        await openExternalUrl(`${origin}/api/connections/spotify/authorize`);
+        await openExternalUrl(`${origin}/api/connections/spotify/authorize?source=${oauthSource}`);
         setWaitingOAuthProvider("spotify");
         setNotification({
           type: "success",
@@ -1163,7 +1370,7 @@ export default function SettingsWorkspace() {
             typeof window !== "undefined" && window.location.origin.startsWith("http")
               ? window.location.origin
               : "http://localhost:3456";
-          await openExternalUrl(`${origin}/api/connections/google/authorize`);
+          await openExternalUrl(`${origin}/api/connections/google/authorize?source=${oauthSource}`);
           setWaitingOAuthProvider(providerId);
           setNotification({
             type: "success",
@@ -1212,9 +1419,10 @@ export default function SettingsWorkspace() {
     }
   };
 
-  // Sign out and clear local cache
+  // Sign out, revoke server session row, and clear local cache
   const handleSignOut = async () => {
     if (confirm("Sign out and clear local cache from this device?")) {
+      await fetch("/api/sessions/current", { method: "DELETE" }).catch(() => {});
       clearAllClientCache();
       try {
         sessionStorage.clear();
@@ -1278,6 +1486,7 @@ export default function SettingsWorkspace() {
   const categories: { id: SettingsCategory; label: string; icon: any }[] = [
     { id: "connections", label: "Connections", icon: Plug },
     { id: "personalization", label: "Profile & Voice", icon: Sparkles },
+    { id: "security", label: "Account & Security", icon: Lock },
     { id: "models", label: "Voice Models", icon: Cpu },
     { id: "ambient", label: "Ambient & HUD", icon: Sliders },
     { id: "locations", label: "Locations & Time", icon: MapPin },
@@ -1536,6 +1745,51 @@ export default function SettingsWorkspace() {
           </div>
         )}
 
+        {activeTab === "security" && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            <PasswordSecurityCard
+              email={resolvedEmail}
+              hasPassword={Boolean(user?.hasPassword)}
+              loadingUser={loadingUser}
+              onPasswordSaved={() => {
+                setUser((prev) => {
+                  const next = prev ? { ...prev, hasPassword: true } : { hasPassword: true };
+                  setCacheEntry("settings:user", next, {
+                    ...CACHE_TTLS.settings,
+                    tags: ["settings"],
+                  });
+                  return next;
+                });
+                void loadUserProfile(true);
+                void loadSessions(true);
+              }}
+              onNotify={(n) => {
+                setNotification(n);
+                setTimeout(() => setNotification(null), 3500);
+              }}
+            />
+
+            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-semibold text-[#F7F5F0]">
+                  Signed-in Devices ({sessions.length || 1})
+                </div>
+                <div className="text-[11px] text-[#85827A] mt-0.5">
+                  Changing your password automatically signs out your other devices.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("devices")}
+                className="px-3.5 py-2 rounded-xl bg-[#1E1F24] hover:bg-[#282930] border border-[#23242A] text-xs font-medium text-[#F7F5F0] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <span>Manage Devices</span>
+                <ChevronRight size={13} className="text-[#D98B2B]" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeTab === "personalization" && (
           <div className="space-y-6 animate-in fade-in duration-200">
             <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
@@ -1597,6 +1851,57 @@ export default function SettingsWorkspace() {
                 </p>
               </div>
 
+              {/* Evening Wind-Down */}
+              <div className="pt-2 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">
+                    Evening Wind-Down
+                  </div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    {windDownTime
+                      ? "Aven evening check-in appears at this time."
+                      : "Off — select a time to enable the evening check-in."}
+                  </div>
+                </div>
+                <WindDownTimePicker
+                  value={windDownTime}
+                  onChange={handleSaveWindDownTime}
+                  saving={savingWindDown}
+                />
+              </div>
+
+              {/* Energy Check-In Cadence */}
+              <div className="pt-2 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">
+                    Energy Check-In Cadence
+                  </div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    How often Aven asks for your energy &amp; stress pulse.
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-1 bg-[#111113] p-1 rounded-xl border border-[#23242A] shrink-0">
+                  {([1, 2, 3, 4] as const).map((hrs) => {
+                    const active = (checkinIntervalHours ?? 4) === hrs;
+                    return (
+                      <button
+                        key={hrs}
+                        type="button"
+                        disabled={savingInterval}
+                        onClick={() => void handleSaveCheckinInterval(hrs)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer disabled:opacity-60 ${
+                          active
+                            ? "bg-[#D98B2B] text-[#111113] font-bold shadow-sm"
+                            : "text-[#85827A] hover:text-[#F7F5F0]"
+                        }`}
+                      >
+                        {hrs}h
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Diet Mode & Calorie Baseline */}
               <div className="pt-2">
                 <label className="block text-xs text-[#85827A] mb-2">
@@ -1638,6 +1943,28 @@ export default function SettingsWorkspace() {
                   />
                   <span className="text-xs text-[#85827A] font-mono">kcal/day</span>
                 </div>
+              </div>
+
+              {/* Password shortcut in Profile & Voice */}
+              <div className="pt-2 border-t border-[#23242A]/70 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">
+                    Account Password
+                  </div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    {user?.hasPassword
+                      ? "Password is set — change it anytime."
+                      : "Google sign-in only — set a password to sign in with email too."}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("security")}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#111113] hover:bg-[#1E1F24] border border-[#23242A] hover:border-[#D98B2B]/50 text-xs font-medium text-[#D98B2B] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                >
+                  <span>{user?.hasPassword ? "Change Password" : "Set Password"}</span>
+                  <ChevronRight size={13} />
+                </button>
               </div>
 
               <div className="pt-3 border-t border-[#23242A] flex justify-end">
@@ -1984,79 +2311,13 @@ export default function SettingsWorkspace() {
         {/* TAB 6: CONNECTED DEVICES (REAL DYNAMIC SESSION MANAGEMENT)                */}
         {/* ========================================================================= */}
         {activeTab === "devices" && (
-          <div className="space-y-6 animate-in fade-in duration-200">
-            <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-[#23242A]">
-                <div>
-                  <h2 className="text-sm font-semibold text-[#F7F5F0]">
-                    Signed-in Devices ({sessions.length})
-                  </h2>
-                  <p className="text-xs text-[#85827A] mt-0.5">
-                    Manage active sessions across desktop, mobile, and web.
-                  </p>
-                </div>
-                {sessions.filter((s) => !s.isCurrent).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleRevokeAllOtherSessions}
-                    disabled={revokingAllSessions}
-                    className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs font-mono text-rose-400 transition cursor-pointer"
-                  >
-                    {revokingAllSessions ? "Signing Out..." : "Sign Out All Other Devices"}
-                  </button>
-                )}
-              </div>
-
-              {sessions.map((s) => (
-                <div
-                  key={s.id}
-                  className={`p-4 rounded-xl border flex items-center justify-between ${
-                    s.isCurrent
-                      ? "bg-[#1E1F24] border-[#D98B2B]/40 shadow-sm"
-                      : "bg-[#111113] border-[#23242A]"
-                  }`}
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-10 h-10 rounded-xl bg-[#23242A] flex items-center justify-center text-[#ffb86c]">
-                      {s.deviceType === "desktop" ? (
-                        <Laptop size={20} />
-                      ) : s.deviceType === "mobile" ? (
-                        <Smartphone size={20} />
-                      ) : (
-                        <Monitor size={20} />
-                      )}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-[#F7F5F0]">
-                          {s.platform || "LifeOS Companion"} ({s.browser || "Client"} · {s.os || "OS"})
-                        </span>
-                        {s.isCurrent && (
-                          <span className="px-2 py-0.5 rounded-full bg-[#D98B2B]/20 text-[#ffb86c] border border-[#D98B2B]/40 text-[9px] font-mono font-bold uppercase">
-                            This Device
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-[#85827A] font-mono mt-0.5">
-                        IP: {s.ipAddress || "Localhost"} • Last active: {new Date(s.lastActive).toLocaleTimeString()}
-                      </div>
-                    </div>
-                  </div>
-
-                  {!s.isCurrent && (
-                    <button
-                      type="button"
-                      onClick={() => handleRevokeSession(s.id)}
-                      disabled={revokingSessionId === s.id}
-                      className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs font-mono text-rose-400 transition cursor-pointer"
-                    >
-                      {revokingSessionId === s.id ? "Revoking..." : "Revoke Session"}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+          <DevicesPanel
+            onNotify={(n) => {
+              setNotification(n);
+              setTimeout(() => setNotification(null), 3500);
+            }}
+            onSessionsChange={(list) => setSessions(list as any)}
+          />
         )}
 
         {/* ========================================================================= */}
@@ -2422,10 +2683,49 @@ export default function SettingsWorkspace() {
                   />
                 </button>
               </div>
+
+              <div className="pt-4 border-t border-[#23242A] flex items-center justify-between gap-4 py-2">
+                <div>
+                  <div className="text-xs font-medium text-[#F7F5F0]">
+                    Winding Down Card
+                  </div>
+                  <div className="text-[11px] text-[#85827A] mt-0.5">
+                    Summon the side-tray evening wind-down card with energy, mood, and stress check-in.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={devPreviewKind === "EOD_REFLECTION"}
+                  onClick={() => toggleDevTrayPreview("EOD_REFLECTION")}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    devPreviewKind === "EOD_REFLECTION"
+                      ? "bg-[#E29D52] border-[#E29D52]"
+                      : "bg-[#111113] border-[#2A2B33]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                      devPreviewKind === "EOD_REFLECTION"
+                        ? "translate-x-5 bg-[#111113]"
+                        : "translate-x-1 bg-stone-400"
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           </div>
         )}
       </section>
+
+      {!isElectronDesktop() && devPreviewKind && (
+        <div className="fixed bottom-5 right-5 z-50 w-[384px] pointer-events-auto">
+          <RightEdgeAvenTray
+            inlinePreviewKind={devPreviewKind}
+            onDismissInlinePreview={() => setDevPreviewKind(null)}
+          />
+        </div>
+      )}
     </div>
   );
 }

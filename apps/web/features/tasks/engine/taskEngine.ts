@@ -5,10 +5,13 @@ import mongoose from "mongoose";
 import { Task } from "@/server/db/models/Task";
 import { Goal } from "@/features/goals/models/Goal";
 import { DailyLog } from "@/server/db/models/DailyLog";
+import { TemporalOccurrence } from "@/server/db/models/TemporalOccurrence";
+import { User } from "@/server/db/models/User";
 import {
   getActiveDate,
   OutboxStorageService,
   OutboxEventDraft,
+  parseLocalToUTC,
   taskEnergyEstimator,
 } from "@life-os/execution-kernel";
 
@@ -114,6 +117,96 @@ function nextOccurrence(recurring: any, afterDate: string): string {
   }
 
   return base.toISOString().slice(0, 10);
+}
+
+async function syncLinkedOccurrencesForTask(
+  userId: string,
+  taskId: string,
+  opts: {
+    action: "update" | "complete" | "uncomplete" | "delete";
+    title?: string;
+    dueDate?: string;
+    dueTime?: string | null;
+    durationMinutes?: number | null;
+    status?: string;
+  }
+) {
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    const filter = {
+      userId: String(userId),
+      "linkedEntity.entityType": "task" as const,
+      "linkedEntity.entityId": String(taskId),
+      status: { $ne: "CANCELLED" as const },
+    };
+
+    if (opts.action === "delete" || (opts.action === "update" && opts.dueTime === null)) {
+      await TemporalOccurrence.updateMany(filter, { $set: { status: "CANCELLED" } });
+      return;
+    }
+
+    if (opts.action === "complete") {
+      await TemporalOccurrence.updateMany(filter, { $set: { status: "COMPLETED" } });
+      return;
+    }
+
+    if (opts.action === "uncomplete") {
+      await TemporalOccurrence.updateMany(filter, { $set: { status: "SCHEDULED" } });
+      return;
+    }
+
+    const linked = await TemporalOccurrence.find(filter);
+    for (const occ of linked) {
+      if (opts.title) {
+        occ.title = opts.title;
+        if (occ.linkedEntity) occ.linkedEntity.taskTitle = opts.title;
+      }
+      if (opts.status === "completed") occ.status = "COMPLETED";
+      else if (opts.status === "pending") occ.status = "SCHEDULED";
+
+      const targetDate = opts.dueDate || occ.dateOnly;
+      const curStart = occ.plannedInterval?.startMinute ?? 540;
+      const startMin =
+        opts.dueTime && opts.dueTime.includes(":")
+          ? (() => {
+              const [h, m] = opts.dueTime.split(":").map(Number);
+              return (h || 0) * 60 + (m || 0);
+            })()
+          : curStart;
+      const durMin = Math.max(
+        15,
+        Number(opts.durationMinutes) || occ.plannedInterval?.durationMinutes || 45
+      );
+      const endMin = Math.min(1439, startMin + durMin);
+      const sh = String(Math.floor(startMin / 60)).padStart(2, "0");
+      const sm = String(startMin % 60).padStart(2, "0");
+      const existingTz = occ.plannedInterval?.timezone;
+      let tz = existingTz && existingTz !== "UTC" ? existingTz : "UTC";
+      if (tz === "UTC") {
+        try {
+          const userDoc: any = await User.findById(userId).select("settings").lean();
+          if (userDoc?.settings?.timezone) tz = userDoc.settings.timezone;
+        } catch {}
+      }
+      const startUtc = parseLocalToUTC(targetDate, `${sh}:${sm}`, tz);
+      const endUtc = new Date(startUtc.getTime() + durMin * 60_000);
+
+      occ.dateOnly = targetDate;
+      occ.plannedInterval = {
+        ...occ.plannedInterval,
+        dateOnly: targetDate,
+        startMinute: startMin,
+        endMinute: endMin,
+        durationMinutes: durMin,
+        startIsoUtc: !isNaN(startUtc.getTime()) ? startUtc.toISOString() : `${targetDate}T${sh}:${sm}:00Z`,
+        endIsoUtc: !isNaN(endUtc.getTime()) ? endUtc.toISOString() : `${targetDate}T${String(Math.floor(endMin / 60)).padStart(2, "0")}:${String(endMin % 60).padStart(2, "0")}:00Z`,
+        timezone: tz,
+      };
+      await occ.save();
+    }
+  } catch {
+    // Non-blocking secondary sync
+  }
 }
 
 /* ─────────────────────────────────────────────────────────── */
@@ -332,6 +425,14 @@ export async function updateTask(
   }
 
   const updatedTask = await taskModel.findById(taskId);
+  await syncLinkedOccurrencesForTask(userId, taskId, {
+    action: "update",
+    title: updates.title,
+    dueDate: updates.dueDate ? resolveDate(updates.dueDate) : undefined,
+    dueTime: updates.dueTime,
+    durationMinutes: updates.metadata?.estimatedDuration,
+    status: (updates as any).status,
+  });
   return { success: true, task: updatedTask };
 }
 
@@ -482,6 +583,7 @@ export async function deleteTask(
     isDeletion: true,
   });
 
+  await syncLinkedOccurrencesForTask(userId, taskId, { action: "delete" });
   return { success: true };
 }
 
@@ -618,6 +720,7 @@ export async function completeTask(
     });
 
     const updatedParent = await taskModel.findById(taskId);
+    await syncLinkedOccurrencesForTask(userId, taskId, { action: "complete" });
     return { success: true, task: updatedParent || task, successor: successorDoc };
   }
 
@@ -718,6 +821,7 @@ export async function completeTask(
     }
   }
 
+  await syncLinkedOccurrencesForTask(userId, taskId, { action: "complete" });
   return { success: true, task: updatedParent || task, successor };
 }
 
@@ -780,6 +884,7 @@ export async function uncompleteTask(
   });
 
   const updatedTask = await taskModel.findById(taskId);
+  await syncLinkedOccurrencesForTask(userId, taskId, { action: "uncomplete" });
   return { success: true, task: updatedTask || task, newVersion: nextVersion };
 }
 
@@ -841,6 +946,7 @@ export async function skipTask(
   });
 
   const updatedTask = await taskModel.findById(taskId);
+  await syncLinkedOccurrencesForTask(userId, taskId, { action: "uncomplete" });
   return { success: true, task: updatedTask || task, newVersion: nextVersion };
 }
 

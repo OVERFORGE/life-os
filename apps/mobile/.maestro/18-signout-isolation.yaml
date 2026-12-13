@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Open settings"
+- scroll
+- assertVisible: "Sign Out"
+- tapOn: "Sign Out"
+- assertVisible: "Continue with Google"

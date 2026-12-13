@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Open settings"
+- assertVisible: "Settings"
+- tapOn: "Aven & Ambient"
+- assertVisible: "Spontaneous Voice"
+- assertVisible: "Wake Word (Experimental)"

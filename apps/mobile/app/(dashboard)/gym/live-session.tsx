@@ -1,9 +1,17 @@
 // CACHE BUST 
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, TextInput, ActivityIndicator, Image, Dimensions, SafeAreaView, Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, Play, Timer, Save, ChevronRight, ChevronLeft, Zap, Image as ImageIcon, Camera, X, TrendingUp, AlertCircle } from 'lucide-react-native';
 import { fetchWithAuth } from '../../../utils/api';
+import { uploadImageUri } from '../../../utils/mediaUpload';
+import { apiClient } from '../../../utils/apiClient';
+import {
+  enqueueOfflineWorkout,
+  loadCachedGymRoutines,
+  saveCachedGymRoutines,
+} from '../../../services/offlineWorkoutQueue';
 import { useToast } from '../../../components/ui/Toast';
 import Animated, { FadeIn, SlideInRight, SlideOutLeft } from 'react-native-reanimated';
 import * as ImagePicker from 'expo-image-picker';
@@ -12,9 +20,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 const MUSCLE_IMAGES: any = {
@@ -69,10 +82,51 @@ export default function LiveSessionScreen() {
 
   // Raw text states for weight inputs keyed by "exIdx-setIdx"
   const [weightTexts, setWeightTexts] = useState<Record<string, string>>({});
+  const clientSessionIdRef = useRef(`gym_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const secondsRef = useRef(0);
+  const logsRef = useRef<any>({});
+  const exerciseNotesRef = useRef<Record<number, { note: string; imageUrl: string }>>({});
+  const currentExIdxRef = useRef(0);
+  const selectedRoutineRef = useRef<any>(null);
+  const selectedDayRef = useRef<any>(null);
+
+  logsRef.current = logs;
+  exerciseNotesRef.current = exerciseNotes;
+  currentExIdxRef.current = currentExIdx;
+  selectedRoutineRef.current = selectedRoutine;
+  selectedDayRef.current = selectedDay;
 
   const PERSIST_KEY = '@live_session_draft';
-  // set notes key depends on routine — built once we know the routine
   const getNotesKey = (routineId: string, dayName: string) => `@set_notes_${routineId}_${dayName}`;
+
+  const saveDraftLocally = async (
+    s: number,
+    currentLogs: any,
+    currentNotes: any,
+    exIdx: number,
+    routineOverride?: any,
+    dayOverride?: any
+  ) => {
+    const routine = routineOverride || selectedRoutineRef.current;
+    const day = dayOverride || selectedDayRef.current;
+    if (!routine || !day) return;
+    try {
+      await AsyncStorage.setItem(
+        PERSIST_KEY,
+        JSON.stringify({
+          clientSessionId: clientSessionIdRef.current,
+          selectedRoutine: routine,
+          selectedDay: day,
+          logs: currentLogs,
+          exerciseNotes: currentNotes,
+          seconds: s,
+          currentExIdx: exIdx,
+        })
+      );
+    } catch {
+      // ignore local storage error
+    }
+  };
 
   const checkPersistedSession = async (routinesData: any[]) => {
     try {
@@ -96,11 +150,14 @@ export default function LiveSessionScreen() {
               onPress: async () => {
                 setSelectedRoutine(draft.selectedRoutine);
                 setSelectedDay(draft.selectedDay);
-                setLogs(draft.logs);
+                if (draft.clientSessionId) clientSessionIdRef.current = draft.clientSessionId;
+                setLogs(draft.logs || {});
                 setExerciseNotes(draft.exerciseNotes || {});
-                setCurrentExIdx(draft.currentExIdx);
-                setSeconds(draft.seconds);
-                setStartTime(Date.now() - (draft.seconds * 1000));
+                setCurrentExIdx(draft.currentExIdx || 0);
+                const restoredSec = Number(draft.seconds) || 0;
+                secondsRef.current = restoredSec;
+                setSeconds(restoredSec);
+                setStartTime(Date.now() - (restoredSec * 1000));
                 setActive(true);
                 fetchHistoryForDay(draft.selectedDay);
                 // Restore per-set notes
@@ -138,51 +195,58 @@ export default function LiveSessionScreen() {
   };
 
   useEffect(() => {
-    fetchWithAuth('/gym/routines')
-      .then(res => res.json())
-      .then(async data => {
-        setRoutines(data);
-        checkPersistedSession(data);
-        // Also load set notes if we land with params
-        if (params.routineId && params.dayName) {
-          try {
-            const notesKey = getNotesKey(params.routineId, params.dayName as string);
-            const savedNotes = await AsyncStorage.getItem(notesKey);
-            if (savedNotes) setSetNotes(JSON.parse(savedNotes));
-          } catch {}
+    let mounted = true;
+    (async () => {
+      let routinesData: any[] = [];
+      try {
+        const res = await fetchWithAuth('/gym/routines');
+        if (res.ok) {
+          const parsed = await res.json();
+          if (Array.isArray(parsed)) {
+            routinesData = parsed;
+            void saveCachedGymRoutines(parsed);
+          }
         }
-      })
-      .finally(() => setLoading(false));
+      } catch {
+        // Offline fallback to locally cached routines
+      }
+
+      if (routinesData.length === 0) {
+        routinesData = await loadCachedGymRoutines();
+      }
+
+      if (!mounted) return;
+      setRoutines(routinesData);
+      await checkPersistedSession(routinesData);
+
+      if (params.routineId && params.dayName) {
+        try {
+          const notesKey = getNotesKey(params.routineId, params.dayName as string);
+          const savedNotes = await AsyncStorage.getItem(notesKey);
+          if (savedNotes && mounted) setSetNotes(JSON.parse(savedNotes));
+        } catch {}
+      }
+    })().finally(() => {
+      if (mounted) setLoading(false);
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
+  // Decoupled 1s interval timer — never resets when user types notes or set weights
   useEffect(() => {
-    let int: any;
-    if (active && startTime) {
-      int = setInterval(() => {
-        const s = Math.floor((Date.now() - startTime) / 1000);
-        setSeconds(s);
-        // Persist state every 10 seconds silently
-        if (s % 10 === 0) {
-          saveDraftLocally(s, logs, exerciseNotes, currentExIdx);
-        }
-      }, 1000);
-    }
+    if (!active || !startTime) return undefined;
+    const int = setInterval(() => {
+      const s = Math.floor((Date.now() - startTime) / 1000);
+      secondsRef.current = s;
+      setSeconds(s);
+      if (s % 10 === 0) {
+        void saveDraftLocally(s, logsRef.current, exerciseNotesRef.current, currentExIdxRef.current);
+      }
+    }, 1000);
     return () => clearInterval(int);
-  }, [active, startTime, logs, exerciseNotes, currentExIdx]);
-
-  const saveDraftLocally = async (s: number, currentLogs: any, currentNotes: any, exIdx: number) => {
-    if (!selectedRoutine || !selectedDay) return;
-    try {
-      await AsyncStorage.setItem(PERSIST_KEY, JSON.stringify({
-        selectedRoutine,
-        selectedDay,
-        logs: currentLogs,
-        exerciseNotes: currentNotes,
-        seconds: s,
-        currentExIdx: exIdx
-      }));
-    } catch (e) { console.log('Draft save error', e); }
-  };
+  }, [active, startTime]);
 
   const getWeightText = (exIdx: number, setIdx: number) => {
     const key = `${exIdx}-${setIdx}`;
@@ -227,20 +291,30 @@ export default function LiveSessionScreen() {
   };
 
   const handleSaveSet = (exIdx: number, setIdx: number, field: string, value: any) => {
-    const nextLogs = { ...logs };
-    if (!nextLogs[exIdx]) nextLogs[exIdx] = [];
-    if (!nextLogs[exIdx][setIdx]) nextLogs[exIdx][setIdx] = { repsDone: 0, weightUsed: 0, restSecondsTaken: 0, assisted: false, assistedAtRep: 0 };
-    nextLogs[exIdx][setIdx][field] = value;
-    setLogs(nextLogs);
-    saveDraftLocally(seconds, nextLogs, exerciseNotes, currentExIdx);
+    setLogs((prev: any) => {
+      const existingSets = Array.isArray(prev[exIdx]) ? prev[exIdx] : [];
+      const nextSets = [...existingSets];
+      const baseSet = nextSets[setIdx]
+        ? { ...nextSets[setIdx] }
+        : { repsDone: 0, weightUsed: 0, restSecondsTaken: 0, assisted: false, assistedAtRep: 0 };
+      baseSet[field] = value;
+      nextSets[setIdx] = baseSet;
+      const nextLogs = { ...prev, [exIdx]: nextSets };
+      void saveDraftLocally(secondsRef.current, nextLogs, exerciseNotesRef.current, currentExIdxRef.current);
+      return nextLogs;
+    });
   };
 
   const handleSaveExNote = (exIdx: number, field: 'note' | 'imageUrl', value: string) => {
-    const nextNotes = { ...exerciseNotes };
-    if (!nextNotes[exIdx]) nextNotes[exIdx] = { note: '', imageUrl: '' };
-    nextNotes[exIdx][field] = value;
-    setExerciseNotes(nextNotes);
-    saveDraftLocally(seconds, logs, nextNotes, currentExIdx);
+    setExerciseNotes((prev) => {
+      const prevEntry = prev[exIdx] || { note: '', imageUrl: '' };
+      const nextNotes = {
+        ...prev,
+        [exIdx]: { ...prevEntry, [field]: value },
+      };
+      void saveDraftLocally(secondsRef.current, logsRef.current, nextNotes, currentExIdxRef.current);
+      return nextNotes;
+    });
   };
 
   // Per-set note helpers
@@ -262,26 +336,23 @@ export default function LiveSessionScreen() {
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       quality: 0.7,
-      base64: true,
+      base64: false,
     });
 
-    if (!result.canceled && result.assets[0].base64) {
-      toast.info("Uploading image...");
+    if (!result.canceled && result.assets[0]?.uri) {
+      toast.info('Uploading image...');
       try {
-        const base64Img = `data:image/jpeg;base64,${result.assets[0].base64}`;
-        const res = await fetchWithAuth('/upload', {
-          method: 'POST',
-          body: JSON.stringify({ file: base64Img, folder: 'gym-live-session' })
+        const asset = result.assets[0];
+        const uploadedUrl = await uploadImageUri({
+          uri: asset.uri,
+          folder: 'gym-live-session',
+          fileName: asset.fileName || 'session-note.jpg',
+          mimeType: asset.mimeType || 'image/jpeg',
         });
-        if (res.ok) {
-          const data = await res.json();
-          handleSaveExNote(exIdx, 'imageUrl', data.url);
-          toast.success("Image attached!");
-        } else {
-          toast.error("Upload Failed");
-        }
-      } catch (e) {
-        toast.error("Network error");
+        handleSaveExNote(exIdx, 'imageUrl', uploadedUrl);
+        toast.success('Image attached!');
+      } catch (e: any) {
+        toast.error(e?.message || 'Upload Failed');
       }
     }
   };
@@ -290,39 +361,41 @@ export default function LiveSessionScreen() {
     if (!selectedRoutine || !selectedDay) return;
     setActive(false);
     setSaving(true);
-    
+    const frozenDurationSeconds = Math.max(secondsRef.current, seconds);
+    const clientSessionId = clientSessionIdRef.current;
+
+    const exercises = selectedDay.exercises.map((ex: any, i: number) => {
+      const eNote = exerciseNotes[i] || { note: '', imageUrl: '' };
+      return {
+        equipmentName: ex.equipmentName,
+        sets: logs[i] ? logs[i].filter(Boolean) : [],
+        exerciseNote: eNote.note,
+        exerciseImageUrl: eNote.imageUrl,
+      };
+    });
+
+    const payload = {
+      clientSessionId,
+      routineId: selectedRoutine._id,
+      splitDayName: selectedDay.dayName,
+      durationSeconds: frozenDurationSeconds,
+      exercises,
+    };
+
     try {
-      const exercises = selectedDay.exercises.map((ex: any, i: number) => {
-        const eNote = exerciseNotes[i] || { note: '', imageUrl: '' };
-        return {
-          equipmentName: ex.equipmentName,
-          sets: logs[i] ? logs[i].filter(Boolean) : [],
-          exerciseNote: eNote.note,
-          exerciseImageUrl: eNote.imageUrl
-        };
+      await apiClient.post('/gym/session', payload);
+      await AsyncStorage.removeItem(PERSIST_KEY);
+      toast.success('Workout Saved!', 'Session telemetry logged cleanly.');
+      setTimeout(() => router.replace('/(dashboard)/gym'), 900);
+    } catch {
+      // Queue locally with frozen elapsedSeconds & idempotent clientSessionId
+      await enqueueOfflineWorkout({
+        ...payload,
+        recordedAtIso: new Date().toISOString(),
       });
-
-      const res = await fetchWithAuth('/gym/session', {
-        method: 'POST',
-        body: JSON.stringify({
-          routineId: selectedRoutine._id,
-          splitDayName: selectedDay.dayName,
-          durationSeconds: seconds,
-          exercises
-        })
-      });
-
-      if (res.ok) {
-        await AsyncStorage.removeItem(PERSIST_KEY);
-        toast.success('Workout Saved! 💪', 'Fantastic session — keep it up!');
-        setTimeout(() => router.replace('/(dashboard)/gym'), 1200);
-      } else {
-        toast.error('Save Failed', 'Failed to sync workout to server.');
-        setActive(true); // resume on fail
-      }
-    } catch (e) {
-      toast.error('Network Error', 'Could not reach the server.');
-      setActive(true); // resume on fail
+      await AsyncStorage.removeItem(PERSIST_KEY);
+      toast.info('Saved Offline', 'Workout queued and will sync automatically when online.');
+      setTimeout(() => router.replace('/(dashboard)/gym'), 900);
     } finally {
       setSaving(false);
     }
@@ -640,19 +713,15 @@ export default function LiveSessionScreen() {
                           <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 20, marginBottom: 24 }}>
                             <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 16, textTransform: 'uppercase', letterSpacing: 1 }}>Exercise Media & Notes</Text>
                             
-                            {/* Past Routine / History Notes Display */}
-                            {(ex.exerciseNote || ex.exerciseImageUrl || pastExRecord?.exerciseNote || pastExRecord?.exerciseImageUrl) && (
+                            {/* Past History Notes Display (routine tip already rendered above) */}
+                            {(pastExRecord?.exerciseNote || pastExRecord?.exerciseImageUrl) && (
                               <View style={{ marginBottom: 20, backgroundColor: C.bg, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
                                   <AlertCircle size={14} color={C.muted} />
                                   <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginLeft: 6 }}>Previous Notes</Text>
                                 </View>
-                                {ex.exerciseNote ? <Text style={{ color: C.subtext, fontSize: 14, fontWeight: '600', marginBottom: 8 }}>{ex.exerciseNote}</Text> : null}
-                                {pastExRecord?.exerciseNote && !ex.exerciseNote ? <Text style={{ color: C.subtext, fontSize: 14, fontWeight: '600', marginBottom: 8 }}>{pastExRecord.exerciseNote}</Text> : null}
-                                
-                                {ex.exerciseImageUrl ? (
-                                  <Image source={{ uri: ex.exerciseImageUrl }} style={{ width: '100%', height: 160, borderRadius: 12, marginTop: 8 }} resizeMode="cover" />
-                                ) : pastExRecord?.exerciseImageUrl ? (
+                                {pastExRecord?.exerciseNote ? <Text style={{ color: C.subtext, fontSize: 14, fontWeight: '600', marginBottom: 8 }}>{pastExRecord.exerciseNote}</Text> : null}
+                                {pastExRecord?.exerciseImageUrl ? (
                                   <Image source={{ uri: pastExRecord.exerciseImageUrl }} style={{ width: '100%', height: 160, borderRadius: 12, marginTop: 8 }} resizeMode="cover" />
                                 ) : null}
                               </View>

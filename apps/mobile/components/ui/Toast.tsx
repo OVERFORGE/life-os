@@ -1,6 +1,7 @@
 // CACHE BUST 
-import React, { createContext, useContext, useRef, useState, useCallback } from 'react';
+import React, { createContext, useContext, useRef, useState, useCallback, useMemo } from 'react';
 import { Animated, View, Text, TouchableOpacity, Dimensions } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { CheckCircle, XCircle, AlertCircle, Info, X } from 'lucide-react-native';
 
 type ToastType = 'success' | 'error' | 'warning' | 'info';
@@ -109,7 +110,12 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
           </TouchableOpacity>
         )}
       </View>
-      <TouchableOpacity onPress={dismiss} style={{ padding: 2, marginLeft: 8 }}>
+      <TouchableOpacity
+        onPress={dismiss}
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss notification"
+        style={{ padding: 2, marginLeft: 8 }}
+      >
         <X color="#4b5563" size={16} />
       </TouchableOpacity>
     </Animated.View>
@@ -120,6 +126,8 @@ let toastCounter = 0;
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const insets = useContext(SafeAreaInsetsContext);
+  const topOffset = (insets?.top ?? 48) + 8;
 
   const show = useCallback((config: ToastConfig) => {
     const id = ++toastCounter;
@@ -140,10 +148,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  const value = useMemo(
+    () => ({ show, success, error, warning, info }),
+    [show, success, error, warning, info]
+  );
+
   return (
-    <ToastContext.Provider value={{ show, success, error, warning, info }}>
+    <ToastContext.Provider value={value}>
       {children}
-      <View style={{ position: 'absolute', top: 56, left: 0, right: 0, zIndex: 9999, pointerEvents: 'box-none' }}>
+      <View style={{ position: 'absolute', top: topOffset, left: 0, right: 0, zIndex: 9999, pointerEvents: 'box-none' }}>
         {toasts.map(t => (
           <ToastCard key={t.id} item={t} onDismiss={() => dismiss(t.id)} />
         ))}

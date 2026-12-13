@@ -5,17 +5,9 @@ import { LearningSignal } from "./LearningSignal";
 import { HabitLearningEngine } from "./HabitLearningEngine";
 import { Observation } from "../telemetry/Observation";
 import { ExecutionOutcome } from "../reflection/ExecutionOutcome";
+import type { LearningEngineOutput } from "../worldv2/contracts/WorldMetricsContracts";
 
-export interface LearningEngineOutput {
-  /**
-   * The active behavioral profile at the time of learning engine execution.
-   * Nullable: when no profile has been populated yet (fresh user, no observations ingested).
-   * Consumers must guard for null before reading profile fields.
-   */
-  activeProfile: UserBehavioralProfile | null;
-  learnedPatterns: BehaviorPattern[];
-  emittedSignals: LearningSignal[];
-}
+export type { LearningEngineOutput };
 
 /**
  * LearningEngine Subsystem

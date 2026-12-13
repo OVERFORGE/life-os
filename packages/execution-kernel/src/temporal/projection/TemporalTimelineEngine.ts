@@ -33,6 +33,14 @@ export interface TimelineBlockProjection {
   kind: string;
   dateOnly: string;
   status?: string;
+  linkedEntity?: {
+    entityType: "task" | "goal" | "workout" | "none";
+    entityId?: string;
+    taskTitle?: string;
+  };
+  priority?: string;
+  isRecurring?: boolean;
+  isNonProductiveBuffer?: boolean;
   planned?: {
     startMinute: number;
     endMinute: number;
@@ -61,6 +69,8 @@ export interface DayTimelineProjection {
   blocks: TimelineBlockProjection[];
   summary: {
     totalPlannedMinutes: number;
+    totalProductiveMinutes?: number;
+    totalBufferMinutes?: number;
     totalActualMinutes: number;
     completedOccurrencesCount: number;
     missedOccurrencesCount: number;
@@ -95,6 +105,8 @@ export class TemporalTimelineEngine {
     const matchedChronicleIds = new Set<string>();
 
     let totalPlannedMinutes = 0;
+    let totalProductiveMinutes = 0;
+    let totalBufferMinutes = 0;
     let totalActualMinutes = 0;
     let completedCount = 0;
     let missedCount = 0;
@@ -110,7 +122,21 @@ export class TemporalTimelineEngine {
 
     for (const occ of dayOccurrences) {
       const p = occ.plannedInterval;
+      const isBuffer =
+        occ.kind === "TRANSITION_BUFFER" || occ.locationContext?.category === "TRANSIT";
       totalPlannedMinutes += p.durationMinutes;
+      if (isBuffer) {
+        totalBufferMinutes += p.durationMinutes;
+      } else {
+        totalProductiveMinutes += p.durationMinutes;
+      }
+
+      const sharedMeta = {
+        linkedEntity: occ.linkedEntity,
+        priority: occ.metadata?.priority ? String(occ.metadata.priority) : undefined,
+        isRecurring: Boolean(occ.metadata?.isRecurring || occ.seriesId),
+        isNonProductiveBuffer: isBuffer,
+      };
 
       // Find matching chronicles linked by occurrenceId or entityId
       const linkedChronicle = chronicles.find(
@@ -144,6 +170,7 @@ export class TemporalTimelineEngine {
           kind: occ.kind,
           dateOnly,
           status: occ.status,
+          ...sharedMeta,
           planned: {
             startMinute: p.startMinute,
             endMinute: p.endMinute,
@@ -172,9 +199,27 @@ export class TemporalTimelineEngine {
 
         if (isSkipped) {
           skippedCount++;
-        } else if (isPast && occ.status !== "COMPLETED") {
+        } else if (isPast && occ.status !== "COMPLETED" && !isBuffer) {
           missedCount++;
         }
+
+        const varianceStatus: ExecutionVarianceStatus = isBuffer
+          ? isPast
+            ? "ON_TRACK"
+            : "PLANNED_PENDING"
+          : isSkipped
+          ? "SKIPPED"
+          : isPast
+          ? "MISSED"
+          : "PLANNED_PENDING";
+
+        const explanation = isBuffer
+          ? "Passive transit / buffer window"
+          : isSkipped
+          ? "Explicitly skipped by user"
+          : isPast
+          ? "Scheduled block passed without logged execution"
+          : "Upcoming scheduled block";
 
         blocks.push({
           blockId: `block_${occ.occurrenceId}`,
@@ -183,6 +228,7 @@ export class TemporalTimelineEngine {
           kind: occ.kind,
           dateOnly,
           status: occ.status,
+          ...sharedMeta,
           planned: {
             startMinute: p.startMinute,
             endMinute: p.endMinute,
@@ -191,13 +237,9 @@ export class TemporalTimelineEngine {
             endIsoUtc: p.endIsoUtc,
           },
           variance: {
-            status: isSkipped ? "SKIPPED" : isPast ? "MISSED" : "PLANNED_PENDING",
-            durationDeltaMinutes: -p.durationMinutes,
-            explanation: isSkipped
-              ? "Explicitly skipped by user"
-              : isPast
-              ? "Scheduled block passed without logged execution"
-              : "Upcoming scheduled block",
+            status: varianceStatus,
+            durationDeltaMinutes: isBuffer ? 0 : -p.durationMinutes,
+            explanation,
           },
         });
       }
@@ -247,6 +289,8 @@ export class TemporalTimelineEngine {
       blocks,
       summary: {
         totalPlannedMinutes,
+        totalProductiveMinutes,
+        totalBufferMinutes,
         totalActualMinutes,
         completedOccurrencesCount: completedCount,
         missedOccurrencesCount: missedCount,

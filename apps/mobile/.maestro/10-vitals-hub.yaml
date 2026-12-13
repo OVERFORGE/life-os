@@ -1,0 +1,10 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- tapOn: "Vitals"
+- assertVisible: "Vitals"
+- tapOn: "Gym"
+- tapOn: "Nutrition"
+- tapOn: "Overview"

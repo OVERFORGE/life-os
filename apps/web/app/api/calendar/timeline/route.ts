@@ -4,7 +4,7 @@ import { connectDB } from "@/server/db/connect";
 import { apiSuccess, apiError } from "@/lib/apiResponse";
 import { TemporalOccurrence } from "@/server/db/models/TemporalOccurrence";
 import { ExecutionChronicle } from "@/server/db/models/ExecutionChronicle";
-import { TemporalTimelineEngine } from "@life-os/execution-kernel";
+import { TemporalTimelineEngine, parseLocalToUTC } from "@life-os/execution-kernel";
 
 function getWeekDays(referenceDate: string): string[] {
   const [y, m, d] = referenceDate.split("-").map(Number);
@@ -98,10 +98,35 @@ export async function GET(req: NextRequest) {
         status: string;
         dueDate: string;
         dueTime?: string | null;
+        estimatedMinutes?: number;
+        isRecurring?: boolean;
       }> = [];
 
+      const taskById = new Map<string, any>();
+      for (const t of allTasks as any[]) {
+        taskById.set(String(t._id), t);
+      }
+
       const daysProjections = targetDays.map((day) => {
-        const dayOccurrences = allOccurrences.filter((o: any) => o.dateOnly === day);
+        const dayOccurrences = allOccurrences
+          .filter((o: any) => o.dateOnly === day)
+          .map((o: any) => {
+            if (o.linkedEntity?.entityType === "task" && o.linkedEntity?.entityId) {
+              const linkedTask = taskById.get(String(o.linkedEntity.entityId));
+              if (linkedTask) {
+                return {
+                  ...o,
+                  status: linkedTask.status === "completed" ? "COMPLETED" : o.status,
+                  metadata: {
+                    ...(o.metadata || {}),
+                    priority: linkedTask.priority || "medium",
+                    isRecurring: Boolean(linkedTask.recurring || linkedTask.recurringParentId),
+                  },
+                };
+              }
+            }
+            return o;
+          });
         const dayStartMs = new Date(`${day}T00:00:00Z`).getTime() - 6 * 3600 * 1000;
         const dayEndMs = new Date(`${day}T23:59:59Z`).getTime() + 6 * 3600 * 1000;
         const dayChronicles = allChronicles.filter(
@@ -136,6 +161,13 @@ export async function GET(req: NextRequest) {
               const eh = Math.floor(endMinute / 60);
               const em = endMinute % 60;
 
+              const startIsoUtc = parseLocalToUTC(
+                day,
+                `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}`,
+                timezone
+              ).toISOString();
+              const endIsoUtc = new Date(new Date(startIsoUtc).getTime() + durationMinutes * 60_000).toISOString();
+
               effectiveOccurrences.push({
                 occurrenceId: `proj_${series.seriesId}_${day}`,
                 userId,
@@ -148,8 +180,8 @@ export async function GET(req: NextRequest) {
                   startMinute,
                   endMinute,
                   durationMinutes,
-                  startIsoUtc: `${day}T${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}:00Z`,
-                  endIsoUtc: `${day}T${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")}:00Z`,
+                  startIsoUtc,
+                  endIsoUtc,
                   timezone,
                   isMidnightCrossing: false,
                 },
@@ -172,9 +204,18 @@ export async function GET(req: NextRequest) {
           );
 
           if (!isAlreadyRepresented) {
+            const estMinutes = Math.max(15, Number(t.metadata?.estimatedDuration) || 45);
+            const isRecurring = Boolean(t.recurring || t.recurringParentId);
             if (t.dueTime && typeof t.dueTime === "string" && t.dueTime.includes(":")) {
               const [h, m] = t.dueTime.split(":").map(Number);
               const startMinute = (h || 0) * 60 + (m || 0);
+              const endMinute = Math.min(1439, startMinute + estMinutes);
+              const startIsoUtc = parseLocalToUTC(
+                day,
+                `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`,
+                timezone
+              ).toISOString();
+              const endIsoUtc = new Date(new Date(startIsoUtc).getTime() + estMinutes * 60_000).toISOString();
               effectiveOccurrences.push({
                 occurrenceId: `task_${t._id}`,
                 userId,
@@ -184,10 +225,10 @@ export async function GET(req: NextRequest) {
                 plannedInterval: {
                   dateOnly: day,
                   startMinute,
-                  endMinute: Math.min(1439, startMinute + 45),
-                  durationMinutes: 45,
-                  startIsoUtc: `${day}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00Z`,
-                  endIsoUtc: `${day}T${String(Math.floor((startMinute + 45) / 60)).padStart(2, "0")}:${String((startMinute + 45) % 60).padStart(2, "0")}:00Z`,
+                  endMinute,
+                  durationMinutes: estMinutes,
+                  startIsoUtc,
+                  endIsoUtc,
                   timezone,
                   isMidnightCrossing: false,
                 },
@@ -195,6 +236,10 @@ export async function GET(req: NextRequest) {
                 rigidity: "ELASTIC",
                 status: t.status === "completed" ? "COMPLETED" : "SCHEDULED",
                 linkedEntity: { entityType: "task", entityId: String(t._id), taskTitle: t.title },
+                metadata: {
+                  priority: t.priority || "medium",
+                  isRecurring,
+                },
                 version: 1,
                 overrideType: "NONE",
               });
@@ -206,6 +251,8 @@ export async function GET(req: NextRequest) {
                 status: t.status,
                 dueDate: t.dueDate,
                 dueTime: t.dueTime || null,
+                estimatedMinutes: estMinutes,
+                isRecurring,
               });
             }
           }
@@ -272,9 +319,34 @@ export async function GET(req: NextRequest) {
       status: string;
       dueDate: string;
       dueTime?: string | null;
+      estimatedMinutes?: number;
+      isRecurring?: boolean;
     }> = [];
 
-    const effectiveOccurrences: any[] = [...occurrences];
+    const dayTaskById = new Map<string, any>();
+    for (const t of tasks as any[]) {
+      dayTaskById.set(String(t._id), t);
+    }
+
+    const enrichedOccurrences = occurrences.map((o: any) => {
+      if (o.linkedEntity?.entityType === "task" && o.linkedEntity?.entityId) {
+        const linkedTask = dayTaskById.get(String(o.linkedEntity.entityId));
+        if (linkedTask) {
+          return {
+            ...o,
+            status: linkedTask.status === "completed" ? "COMPLETED" : o.status,
+            metadata: {
+              ...(o.metadata || {}),
+              priority: linkedTask.priority || "medium",
+              isRecurring: Boolean(linkedTask.recurring || linkedTask.recurringParentId),
+            },
+          };
+        }
+      }
+      return o;
+    });
+
+    const effectiveOccurrences: any[] = [...enrichedOccurrences];
 
     // Project recurring series for this single day
     for (const series of activeDaySeries) {
@@ -301,6 +373,13 @@ export async function GET(req: NextRequest) {
           const eh = Math.floor(endMinute / 60);
           const em = endMinute % 60;
 
+          const startIsoUtc = parseLocalToUTC(
+            dateOnly,
+            `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}`,
+            timezone
+          ).toISOString();
+          const endIsoUtc = new Date(new Date(startIsoUtc).getTime() + durationMinutes * 60_000).toISOString();
+
           effectiveOccurrences.push({
             occurrenceId: `proj_${series.seriesId}_${dateOnly}`,
             userId,
@@ -313,8 +392,8 @@ export async function GET(req: NextRequest) {
               startMinute,
               endMinute,
               durationMinutes,
-              startIsoUtc: `${dateOnly}T${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}:00Z`,
-              endIsoUtc: `${dateOnly}T${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")}:00Z`,
+              startIsoUtc,
+              endIsoUtc,
               timezone,
               isMidnightCrossing: false,
             },
@@ -339,9 +418,18 @@ export async function GET(req: NextRequest) {
       );
 
       if (!isAlreadyRepresented) {
+        const estMinutes = Math.max(15, Number(t.metadata?.estimatedDuration) || 45);
+        const isRecurring = Boolean(t.recurring || t.recurringParentId);
         if (t.dueTime && typeof t.dueTime === "string" && t.dueTime.includes(":")) {
           const [h, m] = t.dueTime.split(":").map(Number);
           const startMinute = (h || 0) * 60 + (m || 0);
+          const endMinute = Math.min(1439, startMinute + estMinutes);
+          const startIsoUtc = parseLocalToUTC(
+            dateOnly,
+            `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`,
+            timezone
+          ).toISOString();
+          const endIsoUtc = new Date(new Date(startIsoUtc).getTime() + estMinutes * 60_000).toISOString();
           effectiveOccurrences.push({
             occurrenceId: `task_${t._id}`,
             userId,
@@ -351,10 +439,10 @@ export async function GET(req: NextRequest) {
             plannedInterval: {
               dateOnly,
               startMinute,
-              endMinute: Math.min(1439, startMinute + 45),
-              durationMinutes: 45,
-              startIsoUtc: `${dateOnly}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00Z`,
-              endIsoUtc: `${dateOnly}T${String(Math.floor((startMinute + 45) / 60)).padStart(2, "0")}:${String((startMinute + 45) % 60).padStart(2, "0")}:00Z`,
+              endMinute,
+              durationMinutes: estMinutes,
+              startIsoUtc,
+              endIsoUtc,
               timezone,
               isMidnightCrossing: false,
             },
@@ -362,6 +450,10 @@ export async function GET(req: NextRequest) {
             rigidity: "ELASTIC",
             status: t.status === "completed" ? "COMPLETED" : "SCHEDULED",
             linkedEntity: { entityType: "task", entityId: String(t._id), taskTitle: t.title },
+            metadata: {
+              priority: t.priority || "medium",
+              isRecurring,
+            },
             version: 1,
             overrideType: "NONE",
           });
@@ -373,6 +465,8 @@ export async function GET(req: NextRequest) {
             status: t.status,
             dueDate: t.dueDate,
             dueTime: t.dueTime || null,
+            estimatedMinutes: estMinutes,
+            isRecurring,
           });
         }
       }

@@ -62,7 +62,7 @@ export default function TrajectoryScreen() {
           {phases.length === 0 ? (
             <View style={{ alignItems: 'center', paddingTop: 60 }}>
               <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 14, textAlign: 'center' }}>
-                No phase history yet.{'\n'}Keep logging daily and Jarvis will detect life phases.
+                No phase history yet.{'\n'}Keep logging daily and Aven will detect life phases.
               </Text>
             </View>
           ) : (

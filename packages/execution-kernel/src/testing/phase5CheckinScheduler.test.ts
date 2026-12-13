@@ -221,4 +221,115 @@ test("Phase 5: DailyCheckinScheduler & CheckinSuppressionEngine", async (t) => {
     assert.ok(dstSched.wakingWindowMinutes >= 240 && dstSched.wakingWindowMinutes <= 1140);
     assert.equal(dstSched.slots.length, 4);
   });
+
+  await t.test("Explicit windDownTime overrides eodPromptAtUtc (same-day, after-midnight, and mid-day reschedule)", () => {
+    const wakeSameDay = parseLocalToUTC("2026-11-20", "08:00", "UTC").getTime();
+    const sameDay = dailyCheckinScheduler.computeSchedule({
+      userId: "u1",
+      wakeTimestampUtc: wakeSameDay,
+      usualSleepTime: "23:30",
+      windDownTime: "22:15",
+      timezone: "UTC",
+      energyCheckinCount: 4,
+    });
+    assert.equal(hmUtc(sameDay.eodPromptAtUtc), "22:15");
+
+    const wakeLate = parseLocalToUTC("2026-11-20", "09:00", "UTC").getTime();
+    const afterMidnight = dailyCheckinScheduler.computeSchedule({
+      userId: "u1",
+      wakeTimestampUtc: wakeLate,
+      usualSleepTime: "02:00",
+      windDownTime: "01:15",
+      timezone: "UTC",
+      energyCheckinCount: 4,
+    });
+    assert.equal(hmUtc(afterMidnight.eodPromptAtUtc), "01:15");
+    assert.ok(afterMidnight.eodPromptAtUtc > wakeLate);
+
+    afterMidnight.slots[0] = { ...afterMidnight.slots[0], status: "COMPLETED", completedAtUtc: wakeLate + 10 * 60_000 };
+    const changeAt1600 = parseLocalToUTC("2026-11-20", "16:00", "UTC").getTime();
+    const resched = dailyCheckinScheduler.rescheduleMidDay(
+      afterMidnight,
+      changeAt1600,
+      "00:15",
+      4,
+      "UTC",
+      "23:45"
+    );
+    assert.equal(resched.slots[0].status, "COMPLETED");
+    assert.equal(hmUtc(resched.eodPromptAtUtc), "23:45");
+  });
+
+  await t.test("Explicit checkinIntervalHours (1h, 2h) generates exact cadence and supports mid-day upgrades/downgrades", () => {
+    const wake = parseLocalToUTC("2026-11-20", "08:00", "UTC").getTime();
+
+    const hourly = dailyCheckinScheduler.computeSchedule({
+      userId: "u1",
+      wakeTimestampUtc: wake,
+      usualSleepTime: "13:00",
+      timezone: "UTC",
+      checkinIntervalHours: 1,
+    });
+    assert.equal(hourly.intervalMinutes, 60);
+    assert.equal(hourly.slots.length, 5);
+    assert.deepEqual(
+      hourly.slots.map((s) => hmUtc(s.scheduledAtUtc)),
+      ["08:08", "09:00", "10:00", "11:00", "12:00"]
+    );
+
+    const biHourly = dailyCheckinScheduler.computeSchedule({
+      userId: "u1",
+      wakeTimestampUtc: wake,
+      usualSleepTime: "16:00",
+      timezone: "UTC",
+      checkinIntervalHours: 2,
+    });
+    assert.equal(biHourly.intervalMinutes, 120);
+    assert.deepEqual(
+      biHourly.slots.map((s) => hmUtc(s.scheduledAtUtc)),
+      ["08:08", "10:00", "12:00", "14:00"]
+    );
+
+    // Mid-day upgrade from 4h (N=4) -> 1h preserves completed slots and appends new hourly slots
+    const base4h = dailyCheckinScheduler.computeSchedule({
+      userId: "u1",
+      wakeTimestampUtc: wake,
+      usualSleepTime: "20:00",
+      timezone: "UTC",
+      energyCheckinCount: 4,
+    });
+    base4h.slots[0] = { ...base4h.slots[0], status: "COMPLETED", completedAtUtc: base4h.slots[0].scheduledAtUtc };
+    const changeAt1000 = parseLocalToUTC("2026-11-20", "10:00", "UTC").getTime();
+    const upgraded = dailyCheckinScheduler.rescheduleMidDay(
+      base4h,
+      changeAt1000,
+      "20:00",
+      4,
+      "UTC",
+      "19:00",
+      1
+    );
+    assert.equal(upgraded.intervalMinutes, 60);
+    assert.equal(upgraded.slots[0].status, "COMPLETED");
+    const activeUpgradedTimes = upgraded.slots
+      .filter((s) => s.status === "PENDING")
+      .map((s) => hmUtc(s.scheduledAtUtc));
+    assert.deepEqual(activeUpgradedTimes, ["11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"]);
+
+    // Mid-day downgrade from 1h -> 4h cancels surplus pending slots
+    const downgraded = dailyCheckinScheduler.rescheduleMidDay(
+      upgraded,
+      changeAt1000,
+      "20:00",
+      4,
+      "UTC",
+      "19:00",
+      4
+    );
+    assert.equal(downgraded.intervalMinutes, 240);
+    const activeDowngraded = downgraded.slots.filter((s) => s.status === "PENDING");
+    const cancelledDowngraded = downgraded.slots.filter((s) => s.status === "CANCELLED_BY_RESCHEDULE");
+    assert.deepEqual(activeDowngraded.map((s) => hmUtc(s.scheduledAtUtc)), ["12:00", "16:00"]);
+    assert.ok(cancelledDowngraded.length > 0);
+  });
 });

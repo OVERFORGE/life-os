@@ -20,18 +20,11 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.TimeZone
 
 /**
- * LifeOsQueueReplayWorker
- * 
- * Android WorkManager Worker implementing Crash-Safe Two-Phase Leased Replay
- * for the single canonical offline action queue (canonical_pending_actions).
- * 
- * Guarantees:
- * 1. Serialized Execution: Exactly one replay worker executes at any instant (ExistingWorkPolicy.KEEP).
- * 2. Two-Phase Leased Items: Items are claimed with 30s lease; crashes during dispatch are safely reclaimed.
- * 3. Terminal Dequeue: Items are ONLY dequeued on authoritative kernel outcome (EXECUTE_COMMITTED, REJECTED_IDEMPOTENT_DUPLICATE, REJECTED_STALE).
- * 4. Stale Reconciliation: Stale actions are permanently dequeued rather than blindly retried.
+ * WorkManager worker implementing Crash-Safe Two-Phase Leased Replay
+ * backed by thread-safe CanonicalQueueStore.
  */
 class LifeOsQueueReplayWorker(
     context: Context,
@@ -42,13 +35,8 @@ class LifeOsQueueReplayWorker(
         private const val TAG = "LifeOsQueueReplayWorker"
         const val WORK_NAME = "LifeOsQueueReplayWorker"
         const val PREFS_NAME = GlanceWidgetProvider.PREFS_NAME
-        const val KEY_CANONICAL_QUEUE = "canonical_pending_actions"
-        const val KEY_CANONICAL_QUEUE_SHADOW = "canonical_pending_actions_shadow"
         const val LEASE_DURATION_MS = 30000L
 
-        /**
-         * Enqueues a single serialized replay worker when network connectivity returns.
-         */
         fun scheduleReplay(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -63,146 +51,119 @@ class LifeOsQueueReplayWorker(
                 ExistingWorkPolicy.KEEP,
                 workRequest
             )
-            Log.d(TAG, "Replay worker scheduled with ExistingWorkPolicy.KEEP")
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Replay worker scheduled with ExistingWorkPolicy.KEEP")
+            }
         }
     }
 
     override suspend fun doWork(): Result {
-        Log.i(TAG, "Starting canonical offline queue replay worker...")
-
         val context = applicationContext
         if (!isNetworkConnected(context)) {
-            Log.w(TAG, "Network not available. Retrying replay later.")
             return Result.retry()
         }
 
         val session = LifeOsSecureVault.getActiveSession(context)
         if (session == null || session.isExpired) {
-            Log.w(TAG, "Active session is expired or unavailable in vault. Replay halted.")
+            Log.w(TAG, "Active session unavailable/expired; halting queue replay.")
             return Result.failure()
         }
 
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val rawQueue = prefs.getString(KEY_CANONICAL_QUEUE, "[]") ?: "[]"
-        val queue: JSONArray
-
-        try {
-            queue = JSONArray(rawQueue)
-        } catch (t: Throwable) {
-            Log.e(TAG, "Queue corruption detected. Checking shadow backup.", t)
-            val shadowRaw = prefs.getString(KEY_CANONICAL_QUEUE_SHADOW, "[]") ?: "[]"
-            return try {
-                val shadowQueue = JSONArray(shadowRaw)
-                prefs.edit().putString(KEY_CANONICAL_QUEUE, shadowQueue.toString()).commit()
-                Result.retry()
-            } catch (shadowErr: Throwable) {
-                Log.e(TAG, "Both queue and shadow are corrupt. Quarantining payload.", shadowErr)
-                prefs.edit()
-                    .putString("canonical_corrupt_${System.currentTimeMillis()}", rawQueue)
-                    .putString(KEY_CANONICAL_QUEUE, "[]")
-                    .commit()
-                Result.failure()
-            }
-        }
-
+        val (rawQueue, queue) = CanonicalQueueStore.readQueueRawAndArray(context)
         if (queue.length() == 0) {
-            Log.i(TAG, "Canonical offline queue is empty. Replay complete.")
             return Result.success()
         }
 
-        val remainingItems = JSONArray()
-        var baseUrl = prefs.getString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL) ?: WidgetActionReceiver.DEFAULT_API_URL
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var baseUrl = prefs.getString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
+            ?: WidgetActionReceiver.DEFAULT_API_URL
         if (baseUrl.contains("10.0.2.2") || baseUrl.contains("localhost")) {
             baseUrl = WidgetActionReceiver.DEFAULT_API_URL
         }
         val dispatchUrl = if (baseUrl.endsWith("/api")) "$baseUrl/kernel/dispatch" else "$baseUrl/api/kernel/dispatch"
 
+        val now = System.currentTimeMillis()
+        val remainingItems = JSONArray()
         var hasNetworkFailure = false
+        var latestReprojectionJson: String? = null
 
-        for (i in 0 until queue.length()) {
+        var i = 0
+        while (i < queue.length()) {
             val item = queue.getJSONObject(i)
-            val idempotencyKey = item.getString("idempotencyKey")
-            val status = item.optString("status", "PENDING")
-            val leaseExpiresAtMs = item.optLong("leaseExpiresAtMs", 0L)
+            val idempotencyKey = item.optString("idempotencyKey")
             val envelope = item.getJSONObject("envelope")
+            val envelopeUserId = envelope.optString("userId", "")
+            val leaseExpiresAtMs = item.optLong("leaseExpiresAtMs", 0L)
+            val status = item.optString("status", "PENDING")
 
-            // Phase 1: Two-Phase Lease Watchdog & Crash Recovery
-            val now = System.currentTimeMillis()
-            if (status == "IN_FLIGHT" && leaseExpiresAtMs > now) {
-                // Another thread/process is actively executing this item; preserve it
-                remainingItems.put(item)
+            // Enforce active user isolation on queued envelopes
+            if (envelopeUserId.isNotEmpty() && envelopeUserId != session.userId) {
+                i++
                 continue
             }
 
-            // Claim lease
-            item.put("status", "IN_FLIGHT")
-            item.put("leaseExpiresAtMs", now + LEASE_DURATION_MS)
+            if (status == "DISPATCHING" && leaseExpiresAtMs > now) {
+                remainingItems.put(item)
+                i++
+                continue
+            }
 
-            // Write lease state to disk immediately
-            prefs.edit().putString(KEY_CANONICAL_QUEUE, queue.toString()).commit()
+            // Phase 1: Claim Lease
+            item.put("status", "DISPATCHING")
+            item.put("leaseExpiresAtMs", now + LEASE_DURATION_MS)
+            CanonicalQueueStore.writeLeaseSnapshot(context, queue)
 
             // Phase 2: Dispatch to Kernel
+            var haltAndPreserveTail = false
             try {
                 val response = executeHttpRequest(dispatchUrl, session.token, envelope)
 
                 if (response.httpCode in 200..299) {
-                    val outcome = response.outcome
-                    Log.i(TAG, "Replayed item $idempotencyKey committed with outcome: $outcome")
-
-                    when (outcome) {
-                        "EXECUTE_COMMITTED", "EXECUTE_WITH_UNDO", "REJECTED_IDEMPOTENT_DUPLICATE" -> {
-                            // Terminal Success: Item is successfully dequeued (not added to remainingItems)
-                        }
-                        "REJECTED_STALE" -> {
-                            // Stale action reconciled: Dequeue without blind retry
-                            Log.w(TAG, "Replayed item $idempotencyKey superseded on server. Dequeuing.")
-                        }
-                        "CONFIRMATION_REQUIRED" -> {
-                            // Needs user confirmation: Dequeue from auto-replay
-                            Log.w(TAG, "Replayed item $idempotencyKey requires manual confirmation. Dequeuing.")
-                        }
-                        else -> {
-                            // Unrecognized outcome: Dequeue to avoid infinite poison pill
-                            Log.w(TAG, "Replayed item $idempotencyKey unrecognized outcome: $outcome. Dequeuing.")
-                        }
+                    if (!response.reprojectionJson.isNullOrEmpty()) {
+                        latestReprojectionJson = response.reprojectionJson
+                    }
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Replayed $idempotencyKey -> ${response.outcome}")
                     }
                 } else if (response.httpCode == 401 || response.httpCode == 403) {
-                    Log.e(TAG, "Auth expired during replay. Halting queue replay.")
-                    item.put("status", "PENDING")
-                    item.put("leaseExpiresAtMs", 0L)
-                    remainingItems.put(item)
-                    break
+                    Log.w(TAG, "Auth expired during replay (HTTP ${response.httpCode}); preserving remaining queue.")
+                    haltAndPreserveTail = true
+                } else if (response.httpCode in 400..499 && response.httpCode != 408 && response.httpCode != 429) {
+                    Log.w(TAG, "Dropping terminal client-rejected queued item HTTP ${response.httpCode}")
                 } else {
-                    Log.e(TAG, "HTTP error ${response.httpCode} during replay of $idempotencyKey.")
-                    item.put("status", "PENDING")
-                    item.put("leaseExpiresAtMs", 0L)
-                    remainingItems.put(item)
+                    Log.w(TAG, "Transient HTTP ${response.httpCode}; preserving queue for retry.")
                     hasNetworkFailure = true
-                    break
+                    haltAndPreserveTail = true
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "Network exception during replay of item $idempotencyKey", t)
-                item.put("status", "PENDING")
-                item.put("leaseExpiresAtMs", 0L)
-                remainingItems.put(item)
+                Log.w(TAG, "Network exception during queue replay: ${t.message}")
                 hasNetworkFailure = true
+                haltAndPreserveTail = true
+            }
+
+            if (haltAndPreserveTail) {
+                for (j in i until queue.length()) {
+                    val tailItem = queue.getJSONObject(j)
+                    tailItem.put("status", "PENDING")
+                    tailItem.put("leaseExpiresAtMs", 0L)
+                    remainingItems.put(tailItem)
+                }
                 break
             }
+
+            i++
         }
 
-        // Write shadow backup and remaining queue atomically
-        prefs.edit()
-            .putString(KEY_CANONICAL_QUEUE_SHADOW, rawQueue)
-            .putString(KEY_CANONICAL_QUEUE, remainingItems.toString())
-            .commit()
+        CanonicalQueueStore.writeQueue(context, remainingItems, rawQueue)
 
-        Log.i(TAG, "Replay iteration finished. Remaining queued items: ${remainingItems.length()}")
-
-        // Broadcast widget update to refresh presentation
-        val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
-            action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE
+        if (!latestReprojectionJson.isNullOrEmpty()) {
+            WidgetActionReceiver.applyReprojectionOrClear(context, latestReprojectionJson)
+        } else {
+            val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
+                action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE
+            }
+            context.sendBroadcast(updateIntent)
         }
-        context.sendBroadcast(updateIntent)
 
         return if (hasNetworkFailure) Result.retry() else Result.success()
     }
@@ -226,13 +187,13 @@ class LifeOsQueueReplayWorker(
             val url = URL(urlStr)
             conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
+            conn.connectTimeout = 4500
+            conn.readTimeout = 4500
             conn.doOutput = true
             conn.doInput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("x-timezone", "Asia/Kolkata")
+            conn.setRequestProperty("x-timezone", TimeZone.getDefault().id ?: "UTC")
 
             val os = OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8)
             os.write(payload.toString())
@@ -243,15 +204,12 @@ class LifeOsQueueReplayWorker(
             val isSuccess = httpCode in 200..299
             val stream = if (isSuccess) conn.inputStream else conn.errorStream
 
-            val reader = BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8))
-            val sb = java.lang.StringBuilder()
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                sb.append(line)
-            }
-            reader.close()
+            val responseBody = if (stream != null) {
+                BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                    reader.readText()
+                }
+            } else ""
 
-            val responseBody = sb.toString()
             var outcome = "EXECUTE_COMMITTED"
             var reprojection: String? = null
 

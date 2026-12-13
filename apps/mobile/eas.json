@@ -22,7 +22,7 @@
     "production": {
       "autoIncrement": true,
       "android": {
-        "buildType": "apk"
+        "buildType": "app-bundle"
       },
       "env": {
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "125119096284-3cjsdjm622dcv8bh2vbhkoaotrkqgn12.apps.googleusercontent.com",

@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Aven"
+- assertVisible: "Ask Aven anything"
+- inputText: "What is on my schedule today?"
+- tapOn:
+    label: "Send message"

@@ -15,72 +15,21 @@ import {
 } from "../pipeline/CanonicalPipelineContracts";
 import { LIFESTATE_HYSTERESIS_CONSTANTS } from "../pipeline/PipelineConstants";
 import { CognitiveStateEstimate } from "./contracts/CognitiveStateContracts";
+import type {
+  LifeState,
+  MentalState,
+  EngineEvidence,
+  LifeStateDiagnostics,
+  LifeStateResult,
+} from "./contracts/WorldMetricsContracts";
 
-export type LifeState =
-  | "Burnout"
-  | "Recovery"
-  | "HighMomentum"
-  | "FocusedExecution"
-  | "Stagnant"
-  | "Stable"
-  | "InsufficientData";
-
-export interface MentalState {
-  stressLevel: number | null;     // 0.0 to 1.0 (null if unobserved)
-  energyLevel: number | null;     // 0.0 to 1.0 (null if unobserved)
-  sleepDebtHours: number | null;  // Accumulated hours (null if unobserved)
-  focusIndex: number | null;      // 0.0 to 1.0 (null if unobserved)
-}
-
-export interface EngineEvidence {
-  metric: string;
-  value: number | string;
-  weight: number;
-  reason: string;
-  observationIds: string[];
-  confidenceContribution: number;
-  candidateStatesInfluenced?: LifeState[];
-}
-
-export interface LifeStateDiagnostics {
-  observationsConsumed: number;
-  missingObservationTypes: ObservationType[];
-  candidateScores: Record<LifeState, number>;
-  selectedState: LifeState;
-  telemetryConfidence: number;
-  finalConfidence: number;
-  physiologyBreakdown: {
-    stressContribution: number | null;
-    energyContribution: number | null;
-    sleepContribution: number | null;
-  };
-  executionBreakdown: {
-    velocityContribution: number | null;
-    habitDecayContribution: number | null;
-  };
-  confidenceBreakdown: {
-    baseConfidence: number;
-    telemetryQualityPenalty: number;
-    missingTelemetryPenalty: number;
-    sparsityPenalty: number;
-    finalConfidence: number;
-  };
-}
-
-export interface LifeStateResult {
-  algorithmVersion: "2.0.0";
-  state: LifeState;
-  stabilityScore: number;         // 0 to 100
-  physiologicalScore: number | null; // 0 to 100 (null if insufficient telemetry)
-  executionScore: number | null;     // 0 to 100 (null if insufficient telemetry)
-  mentalState: MentalState;
-  confidence: number;             // 0.0 to 1.0 (Attenuated by TelemetryQuality & missing data)
-  skipStateHistoryCommit?: boolean;
-  structuredEvidence: EngineEvidence[];
-  evidence: string[];             // String representations for backward compatibility
-  explanation: string;
-  diagnostics: LifeStateDiagnostics;
-}
+export type {
+  LifeState,
+  MentalState,
+  EngineEvidence,
+  LifeStateDiagnostics,
+  LifeStateResult,
+};
 
 export interface LifeStateInput {
   graphSnapshot?: ExecutionGraphSnapshot | null;

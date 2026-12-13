@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   AudioModule,
   RecordingPresets,
@@ -6,6 +7,8 @@ import {
   setAudioModeAsync,
 } from 'expo-audio';
 import type { AudioRecorder, RecorderState, RecordingOptions } from 'expo-audio';
+
+export const CLOUD_STT_CONSENT_KEY = '@lifeos_allow_cloud_stt';
 
 
 // Build correct RecordingOptions using the SDK preset as a base,
@@ -30,6 +33,21 @@ export interface VoiceRecorderOptions {
   onSpeechDetected?: () => void;
 }
 
+/**
+ * Resets AVAudioSession / Android AudioFocus to speaker playback mode after mic capture
+ * so TTS speech routes through the loudspeaker on iOS and Android (MOB-IOS-004).
+ */
+export async function releaseAudioSessionForPlayback(): Promise<void> {
+  try {
+    await setAudioModeAsync({
+      allowsRecording: false,
+      playsInSilentMode: true,
+    });
+  } catch {
+    // Non-fatal in headless / test environments
+  }
+}
+
 export class VoiceRecorder {
   private recorder: AudioRecorder | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -43,6 +61,7 @@ export class VoiceRecorder {
   private speechStartTime: number | null = null;
   private lastSpeechTime: number | null = null;
   private peakMetering = -160;
+  private stopPromise: Promise<string | null> | null = null;
 
   async startRecording(
     onSilence: (uri: string | null) => void,
@@ -61,7 +80,7 @@ export class VoiceRecorder {
       this.speechStartTime = null;
       this.lastSpeechTime = null;
       this.peakMetering = -160;
-      
+
       let perm = await getRecordingPermissionsAsync();
       if (perm.status !== 'granted') {
         perm = await requestRecordingPermissionsAsync();
@@ -176,13 +195,13 @@ export class VoiceRecorder {
 
         this.silenceTimer = setTimeout(() => {
           console.log(`[MOBILE_VAD] Natural pause reached (${requiredSilenceMs}ms). Submitting speech turn...`);
-          this.stopRecording();
+          void this.stopRecording();
         }, requiredSilenceMs);
       } else if (!this.hasDetectedSpeech && !this.silenceTimer) {
         // Generous 25-second idle ceiling before resetting, so user doesn't get cancelled while preparing to speak
         this.silenceTimer = setTimeout(() => {
           console.log('[MOBILE_VAD] Idle timeout (25s) with no speech. Resetting.');
-          this.cancelRecording();
+          void this.cancelRecording();
         }, 25000);
       }
     }
@@ -200,91 +219,111 @@ export class VoiceRecorder {
     if (this.recorder) {
       try {
         await this.recorder.stop();
-      } catch (_) {}
+      } catch (_) { }
       this.recorder = null;
     }
   }
 
   async stopRecording(): Promise<string | null> {
+    if (this.stopPromise) return this.stopPromise;
     if (!this.recorder) return null;
-    try {
-      if (this.pollingInterval) {
-        clearInterval(this.pollingInterval);
-        this.pollingInterval = null;
-      }
-      if (this.silenceTimer) {
-        clearTimeout(this.silenceTimer);
-        this.silenceTimer = null;
-      }
-      const uri = this.recorder.uri;
-      try {
-        await this.recorder.stop();
-      } catch (_) {}
-      this.recorder = null;
 
-      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
-      
-      if (this.onSilenceCb) {
-        if (uri) {
-          console.log('[VoiceRecorder] Submitting audio for transcription:', uri);
-          this.onSilenceCb(uri);
-        } else {
-          this.onSilenceCb(null);
+    this.stopPromise = (async () => {
+      try {
+        if (this.pollingInterval) {
+          clearInterval(this.pollingInterval);
+          this.pollingInterval = null;
         }
+        if (this.silenceTimer) {
+          clearTimeout(this.silenceTimer);
+          this.silenceTimer = null;
+        }
+        const activeRecorder = this.recorder;
+        this.recorder = null;
+        if (!activeRecorder) return null;
+
+        const uri = activeRecorder.uri;
+        try {
+          await activeRecorder.stop();
+        } catch {
+          // Ignore recorder already stopped
+        }
+
+        await releaseAudioSessionForPlayback();
+
+        const cb = this.onSilenceCb;
         this.onSilenceCb = null;
+        if (cb) {
+          cb(uri || null);
+        }
+        return uri || null;
+      } catch (err) {
+        console.error('Failed to stop recording', err);
+        return null;
+      } finally {
+        this.stopPromise = null;
       }
-      return uri;
-    } catch (err) {
-      console.error('Failed to stop recording', err);
-      return null;
-    }
+    })();
+
+    return this.stopPromise;
   }
 
   async cancelRecording() {
+    this.onSilenceCb = null;
     await this.cleanupRecorder();
-    await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
-    if (this.onSilenceCb) {
-      this.onSilenceCb(null); // null = cancelled / no speech
-      this.onSilenceCb = null;
-    }
+    await releaseAudioSessionForPlayback();
   }
 }
 
-export async function transcribeAudio(uri: string): Promise<{ text?: string; error?: string }> {
+export async function isCloudSttConsented(): Promise<boolean> {
   try {
+    const val = await AsyncStorage.getItem(CLOUD_STT_CONSENT_KEY);
+    return val !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export async function transcribeAudio(
+  uri: string,
+  options?: { bypassConsentCheck?: boolean }
+): Promise<{ text?: string; error?: string; consentRequired?: boolean }> {
+  try {
+    if (!options?.bypassConsentCheck) {
+      const allowed = await isCloudSttConsented();
+      if (!allowed) {
+        return {
+          error: 'Cloud voice transcription is disabled in Settings.',
+          consentRequired: true,
+        };
+      }
+    }
+
     const { fetchWithAuth } = await import('./api');
-    
+
     const formData = new FormData();
     const filename = uri.split('/').pop() || 'audio.m4a';
 
-    // React Native 0.86+ new arch fetch no longer accepts the legacy
-    // {uri, name, type} object for FormData. Convert the local file
-    // to a proper Blob first via fetch(), then append.
-    console.log('[Transcribe] Reading audio file as blob:', uri);
     const fileResponse = await fetch(uri);
     const blob = await fileResponse.blob();
-    console.log('[Transcribe] Blob created, size:', blob.size, 'type:', blob.type);
-
     formData.append('file', blob, filename);
 
     const res = await fetchWithAuth('/voice/transcribe', {
       method: 'POST',
       body: formData,
       headers: {
-        'Accept': 'application/json',
-        // Let fetch auto-generate the multipart boundary
+        Accept: 'application/json',
         'Content-Type': 'multipart/form-data',
-      }
+      },
     });
 
     if (res.ok) {
       const data = await res.json();
       return { text: data.text };
-    } else {
-      const errText = await res.text();
-      console.error('[Transcribe] Server error:', res.status, errText);
-      return { error: `Server error ${res.status}: ${errText}` };
     }
+    const errText = await res.text();
+    console.error('[Transcribe] Server error:', res.status, errText);
+    return { error: `Server error ${res.status}: ${errText}` };
   } catch (error: any) {
     console.error('[Transcribe] Error:', error);
     return { error: error?.message || 'Network error' };

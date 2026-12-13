@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- tapOn: "Vitals"
+- tapOn: "Daily Signal"
+- inputText: "7.5"
+- assertVisible: "Save Check-In"

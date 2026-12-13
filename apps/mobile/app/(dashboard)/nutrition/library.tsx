@@ -1,16 +1,23 @@
 // CACHE BUST 
 import React, { useState, useCallback } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Image, ActivityIndicator, Modal, TextInput, SafeAreaView } from 'react-native';
+import { View, Text, ScrollView, FlatList, TouchableOpacity, Image, ActivityIndicator, Modal, TextInput, SafeAreaView, Alert } from 'react-native';
+import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, Plus, Dna, Layers, Leaf, Camera, Edit2, Trash2, X, Check, Coffee, Sun, Moon, Apple, Clock } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { getFoodId } from '../../../utils/nutritionMath';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 const MEAL_ICONS: Record<string, any> = {
@@ -70,7 +77,7 @@ export default function FoodLibraryScreen() {
     }
   }, []);
 
-  useSafeFocusEffect(useCallback(() => { loadLibrary(); }, [loadLibrary]));
+  useFocusCallback(useCallback(() => { loadLibrary(); }, [loadLibrary]));
 
   const openEditTemplate = (t: any) => {
     setEditTemplate(t);
@@ -115,13 +122,13 @@ export default function FoodLibraryScreen() {
     }
   };
 
-  const deleteFood = async (id: string, name: string) => {
+  const performDeleteFood = async (id: string, name: string) => {
     setDeletingId(id);
     try {
       const res = await fetchWithAuth(`/nutrition/library/${id}`, { method: 'DELETE' });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setFoods(prev => prev.filter(f => f._id !== id));
+        setFoods(prev => prev.filter(f => getFoodId(f) !== id));
         toast.success('Food Deleted', `"${name}" removed from your library.`);
       } else {
         toast.error('Delete Failed', data.error || 'Could not delete food item.');
@@ -133,13 +140,20 @@ export default function FoodLibraryScreen() {
     }
   };
 
-  const deleteTemplate = async (id: string, name: string) => {
+  const deleteFood = (id: string, name: string) => {
+    Alert.alert('Delete Food', `Remove "${name}" from your library?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => void performDeleteFood(id, name) },
+    ]);
+  };
+
+  const performDeleteTemplate = async (id: string, name: string) => {
     setDeletingId(id);
     try {
       const res = await fetchWithAuth(`/nutrition/templates/${id}`, { method: 'DELETE' });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setTemplates(prev => prev.filter(t => t._id !== id));
+        setTemplates(prev => prev.filter(t => getFoodId(t) !== id));
         toast.success('Template Deleted', `"${name}" has been removed.`);
       } else {
         toast.error('Delete Failed', data.error || 'Could not delete template.');
@@ -151,15 +165,34 @@ export default function FoodLibraryScreen() {
     }
   };
 
+  const deleteTemplate = (id: string, name: string) => {
+    Alert.alert('Delete Template', `Delete "${name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => void performDeleteTemplate(id, name) },
+    ]);
+  };
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
       {/* Header */}
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: C.border }}>
-        <TouchableOpacity onPress={() => router.back()} style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
+        <TouchableOpacity
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}
+        >
           <ArrowLeft size={20} color={C.subtext} />
         </TouchableOpacity>
         <Text style={{ fontSize: 20, fontWeight: '900', color: C.text, flex: 1, textAlign: 'center' }}>Food Library</Text>
-        <TouchableOpacity onPress={() => router.push('/nutrition/scan')} style={{ backgroundColor: C.primaryBg, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)' }}>
+        <TouchableOpacity
+          onPress={() => router.push('/nutrition/scan')}
+          accessibilityRole="button"
+          accessibilityLabel="Scan new food item"
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={{ backgroundColor: C.primaryBg, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(217,139,43,0.35)' }}
+        >
           <Plus color={C.primary} size={20} />
         </TouchableOpacity>
       </View>
@@ -175,6 +208,8 @@ export default function FoodLibraryScreen() {
         ).map(([key, label, Icon]) => (
           <TouchableOpacity
             key={key}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === key }}
             onPress={() => setActiveTab(key)}
             style={{ flex: 1, flexDirection: 'row', paddingVertical: 12, justifyContent: 'center', alignItems: 'center', borderRadius: 12, backgroundColor: activeTab === key ? C.border : 'transparent' }}
           >
@@ -184,160 +219,189 @@ export default function FoodLibraryScreen() {
         ))}
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 120 }} showsVerticalScrollIndicator={false}>
-        {loading ? (
-          <View style={{ alignItems: 'center', marginTop: 60 }}>
-            <ActivityIndicator color={C.primary} size="large" />
-            <Text style={{ color: C.muted, marginTop: 16, fontSize: 12, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>Loading Data...</Text>
-          </View>
-        ) : activeTab === 'foods' ? (
-          foods.length === 0 ? (
-            <View style={{ alignItems: 'center', marginTop: 48, backgroundColor: C.card, padding: 32, borderRadius: 24, borderWidth: 1, borderColor: C.border }}>
-              <Leaf color={C.border} size={48} style={{ marginBottom: 16 }} />
-              <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 8 }}>No verified foods yet.</Text>
-              <Text style={{ color: C.muted, textAlign: 'center', fontSize: 14, fontWeight: '600', lineHeight: 20 }}>Scan items with the AI camera to build your personalized library.</Text>
-              <TouchableOpacity onPress={() => router.push('/nutrition/scan')} style={{ marginTop: 24, backgroundColor: C.text, paddingVertical: 12, paddingHorizontal: 24, borderRadius: 20, flexDirection: 'row', alignItems: 'center' }}>
-                <Camera color={C.bg} size={16} style={{ marginRight: 8 }} />
-                <Text style={{ color: C.bg, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Scan a Meal</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            foods.map(f => (
-              <View key={f._id} style={{ flexDirection: 'row', backgroundColor: C.card, borderRadius: 24, marginBottom: 16, overflow: 'hidden', borderWidth: 1, borderColor: C.border }}>
-                {f.imageUrl && (
-                <View style={{ width: 110, minHeight: 110, backgroundColor: C.bg }}>
-                  <Image source={{ uri: f.imageUrl }} style={{ width: 110, height: 110 }} resizeMode="cover" />
-                </View>
-              )}
-                <View style={{ flex: 1, padding: 16 }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
-                    <Text style={{ color: C.text, fontSize: 16, fontWeight: '900', flex: 1, marginRight: 8 }}>{f.name}</Text>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      <TouchableOpacity
-                        onPress={() => router.push({ pathname: '/nutrition/scan', params: { editFood: JSON.stringify(f) } })}
-                        style={{ padding: 8, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
-                      >
-                        <Edit2 color={C.subtext} size={14} />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => deleteFood(f._id, f.name)}
-                        disabled={deletingId === f._id}
-                        style={{ padding: 8, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
-                      >
-                        {deletingId === f._id
-                          ? <ActivityIndicator size={14} color={C.primary} />
-                          : <Trash2 color={C.primary} size={14} />
-                        }
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 12 }}>
-                    {[
-                      { v: `${f.macros?.calories} kcal`, hi: true },
-                      { v: `${f.macros?.protein}g P` },
-                      { v: `${f.macros?.carbs}g C` },
-                      { v: `${f.macros?.fats}g F` },
-                    ].map(({ v, hi }) => (
-                      <View key={v} style={{ backgroundColor: hi ? C.primaryBg : C.bg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, borderWidth: 1, borderColor: hi ? 'rgba(232,65,74,0.3)' : C.border, marginRight: 6, marginBottom: 6 }}>
-                        <Text style={{ color: hi ? C.primary : C.subtext, fontSize: 11, fontWeight: '900' }}>{v}</Text>
-                      </View>
-                    ))}
-                  </View>
-                  <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5 }}>Base: {f.baseWeight}g</Text>
-                </View>
+      {loading ? (
+        <View style={{ alignItems: 'center', marginTop: 60 }}>
+          <ActivityIndicator color={C.primary} size="large" />
+          <Text style={{ color: C.muted, marginTop: 16, fontSize: 12, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>Loading Data...</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={
+            activeTab === 'foods'
+              ? foods
+              : activeTab === 'templates'
+                ? templates
+                : historyLogs
+          }
+          keyExtractor={(item: any, index: number) => getFoodId(item) || item.date || String(index)}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 120 }}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews
+          ListEmptyComponent={
+            activeTab === 'foods' ? (
+              <View style={{ alignItems: 'center', marginTop: 48, backgroundColor: C.card, padding: 32, borderRadius: 24, borderWidth: 1, borderColor: C.border }}>
+                <Leaf color={C.border} size={48} style={{ marginBottom: 16 }} />
+                <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 8 }}>No verified foods yet.</Text>
+                <Text style={{ color: C.muted, textAlign: 'center', fontSize: 14, fontWeight: '600', lineHeight: 20 }}>Scan items with the AI camera to build your personalized library.</Text>
+                <TouchableOpacity onPress={() => router.push('/nutrition/scan')} accessibilityRole="button" accessibilityLabel="Scan a meal" style={{ marginTop: 24, backgroundColor: C.text, paddingVertical: 12, paddingHorizontal: 24, borderRadius: 20, flexDirection: 'row', alignItems: 'center' }}>
+                  <Camera color={C.bg} size={16} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.bg, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Scan a Meal</Text>
+                </TouchableOpacity>
               </View>
-            ))
-          )
-        ) : activeTab === 'templates' ? (
-          templates.length === 0 ? (
-            <View style={{ alignItems: 'center', marginTop: 48, backgroundColor: C.card, padding: 32, borderRadius: 24, borderWidth: 1, borderColor: C.border }}>
-              <Layers color={C.border} size={48} style={{ marginBottom: 16 }} />
-              <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 8 }}>No day templates yet.</Text>
-              <Text style={{ color: C.muted, textAlign: 'center', fontSize: 14, fontWeight: '600', lineHeight: 20 }}>Combine library foods into one-tap daily layouts.</Text>
-              <TouchableOpacity onPress={() => router.push('/nutrition/create-template')} style={{ marginTop: 24, backgroundColor: C.text, paddingVertical: 12, paddingHorizontal: 24, borderRadius: 20 }}>
-                <Text style={{ color: C.bg, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Create Template</Text>
+            ) : activeTab === 'templates' ? (
+              <View style={{ alignItems: 'center', marginTop: 48, backgroundColor: C.card, padding: 32, borderRadius: 24, borderWidth: 1, borderColor: C.border }}>
+                <Layers color={C.border} size={48} style={{ marginBottom: 16 }} />
+                <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 8 }}>No day templates yet.</Text>
+                <Text style={{ color: C.muted, textAlign: 'center', fontSize: 14, fontWeight: '600', lineHeight: 20 }}>Combine library foods into one-tap daily layouts.</Text>
+                <TouchableOpacity onPress={() => router.push('/nutrition/create-template')} accessibilityRole="button" accessibilityLabel="Create template" style={{ marginTop: 24, backgroundColor: C.text, paddingVertical: 12, paddingHorizontal: 24, borderRadius: 20 }}>
+                  <Text style={{ color: C.bg, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Create Template</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={{ alignItems: 'center', marginTop: 48, backgroundColor: C.card, padding: 32, borderRadius: 24, borderWidth: 1, borderColor: C.border }}>
+                <Clock color={C.border} size={48} style={{ marginBottom: 16 }} />
+                <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 8 }}>No history yet.</Text>
+                <Text style={{ color: C.muted, textAlign: 'center', fontSize: 14, fontWeight: '600', lineHeight: 20 }}>Log your meals daily to build a history of your nutrition.</Text>
+              </View>
+            )
+          }
+          ListFooterComponent={
+            activeTab === 'templates' && templates.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => router.push('/nutrition/create-template')}
+                accessibilityRole="button"
+                accessibilityLabel="Create another template"
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: C.card, borderRadius: 24, padding: 20, borderWidth: 1, borderColor: C.border, borderStyle: 'dashed', marginTop: 8 }}
+              >
+                <Plus color={C.muted} size={18} style={{ marginRight: 8 }} />
+                <Text style={{ color: C.muted, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Create Another Template</Text>
               </TouchableOpacity>
-            </View>
-          ) : (
-            <>
-              {templates.map(t => {
-                const kcal = templateCalories(t);
-                const created = t.createdAt ? timeAgo(t.createdAt) : '';
-                return (
-                  <View key={t._id} style={{ backgroundColor: C.card, borderRadius: 24, marginBottom: 16, borderWidth: 1, borderColor: C.border, padding: 20 }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
-                      <View style={{ flex: 1, marginRight: 12 }}>
-                        <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 4 }}>{t.name}</Text>
-                        {created ? <Text style={{ color: C.muted, fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Created {created}</Text> : null}
-                      </View>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
+            ) : null
+          }
+          renderItem={({ item }: { item: any }) => {
+            if (activeTab === 'foods') {
+              const fid = getFoodId(item);
+              return (
+                <View style={{ flexDirection: 'row', backgroundColor: C.card, borderRadius: 24, marginBottom: 16, overflow: 'hidden', borderWidth: 1, borderColor: C.border }}>
+                  {item.imageUrl && (
+                    <View style={{ width: 110, minHeight: 110, backgroundColor: C.bg }}>
+                      <Image source={{ uri: item.imageUrl }} style={{ width: 110, height: 110 }} resizeMode="cover" />
+                    </View>
+                  )}
+                  <View style={{ flex: 1, padding: 16 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
+                      <Text style={{ color: C.text, fontSize: 16, fontWeight: '900', flex: 1, marginRight: 8 }}>{item.name}</Text>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
                         <TouchableOpacity
-                          onPress={() => openEditTemplate(t)}
+                          onPress={() => router.push({ pathname: '/nutrition/scan', params: { editFood: JSON.stringify(item) } })}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit ${item.name}`}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                           style={{ padding: 8, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
                         >
                           <Edit2 color={C.subtext} size={14} />
                         </TouchableOpacity>
                         <TouchableOpacity
-                          onPress={() => deleteTemplate(t._id, t.name)}
-                          disabled={deletingId === t._id}
+                          onPress={() => deleteFood(fid, item.name)}
+                          disabled={deletingId === fid}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Delete ${item.name}`}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                           style={{ padding: 8, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
                         >
-                          {deletingId === t._id
+                          {deletingId === fid
                             ? <ActivityIndicator size={14} color={C.primary} />
                             : <Trash2 color={C.primary} size={14} />
                           }
                         </TouchableOpacity>
                       </View>
                     </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 12 }}>
+                      {[
+                        { v: `${item.macros?.calories} kcal`, hi: true },
+                        { v: `${item.macros?.protein}g P` },
+                        { v: `${item.macros?.carbs}g C` },
+                        { v: `${item.macros?.fats}g F` },
+                      ].map(({ v, hi }) => (
+                        <View key={v} style={{ backgroundColor: hi ? C.primaryBg : C.bg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, borderWidth: 1, borderColor: hi ? 'rgba(217,139,43,0.35)' : C.border, marginRight: 6, marginBottom: 6 }}>
+                          <Text style={{ color: hi ? C.primary : C.subtext, fontSize: 11, fontWeight: '900' }}>{v}</Text>
+                        </View>
+                      ))}
+                    </View>
+                    <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5 }}>Base: {item.baseWeight}g</Text>
+                  </View>
+                </View>
+              );
+            }
+
+            if (activeTab === 'templates') {
+              const kcal = templateCalories(item);
+              const created = item.createdAt ? timeAgo(item.createdAt) : '';
+              return (
+                <View style={{ backgroundColor: C.card, borderRadius: 24, marginBottom: 16, borderWidth: 1, borderColor: C.border, padding: 20 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+                    <View style={{ flex: 1, marginRight: 12 }}>
+                      <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 4 }}>{item.name}</Text>
+                      {created ? <Text style={{ color: C.muted, fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Created {created}</Text> : null}
+                    </View>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <View style={{ backgroundColor: C.primaryBg, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)' }}>
-                        <Text style={{ color: C.primary, fontSize: 12, fontWeight: '900' }}>{kcal} kcal</Text>
-                      </View>
-                      <View style={{ backgroundColor: C.bg, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: C.border }}>
-                        <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '900' }}>{t.meals?.length || 0} meals</Text>
-                      </View>
+                      <TouchableOpacity
+                        onPress={() => openEditTemplate(item)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit ${item.name} template`}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        style={{ padding: 8, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
+                      >
+                        <Edit2 color={C.subtext} size={14} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => deleteTemplate(item._id, item.name)}
+                        disabled={deletingId === item._id}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete ${item.name} template`}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        style={{ padding: 8, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
+                      >
+                        {deletingId === item._id
+                          ? <ActivityIndicator size={14} color={C.primary} />
+                          : <Trash2 color={C.primary} size={14} />
+                        }
+                      </TouchableOpacity>
                     </View>
                   </View>
-                );
-              })}
-              <TouchableOpacity
-                onPress={() => router.push('/nutrition/create-template')}
-                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: C.card, borderRadius: 24, padding: 20, borderWidth: 1, borderColor: C.border, borderStyle: 'dashed', marginTop: 8 }}
-              >
-                <Plus color={C.muted} size={18} style={{ marginRight: 8 }} />
-                <Text style={{ color: C.muted, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Create Another Template</Text>
-              </TouchableOpacity>
-            </>
-          )
-        ) : (
-          historyLogs.length === 0 ? (
-             <View style={{ alignItems: 'center', marginTop: 48, backgroundColor: C.card, padding: 32, borderRadius: 24, borderWidth: 1, borderColor: C.border }}>
-               <Clock color={C.border} size={48} style={{ marginBottom: 16 }} />
-               <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 8 }}>No history yet.</Text>
-               <Text style={{ color: C.muted, textAlign: 'center', fontSize: 14, fontWeight: '600', lineHeight: 20 }}>Log your meals daily to build a history of your nutrition.</Text>
-             </View>
-          ) : (
-            historyLogs.map(h => (
-              <View key={h._id || h.date} style={{ backgroundColor: C.card, borderRadius: 24, marginBottom: 16, borderWidth: 1, borderColor: C.border, padding: 20 }}>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ backgroundColor: C.primaryBg, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(217,139,43,0.35)' }}>
+                      <Text style={{ color: C.primary, fontSize: 12, fontWeight: '900' }}>{kcal} kcal</Text>
+                    </View>
+                    <View style={{ backgroundColor: C.bg, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: C.border }}>
+                      <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '900' }}>{item.meals?.length || 0} meals</Text>
+                    </View>
+                  </View>
+                </View>
+              );
+            }
+
+            return (
+              <View style={{ backgroundColor: C.card, borderRadius: 24, marginBottom: 16, borderWidth: 1, borderColor: C.border, padding: 20 }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 4 }}>{h.date}</Text>
-                    <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>{h.meals?.length || 0} meals logged</Text>
+                    <Text style={{ color: C.text, fontSize: 18, fontWeight: '900', marginBottom: 4 }}>{item.date}</Text>
+                    <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>{item.meals?.length || 0} meals logged</Text>
                   </View>
-                  <View style={{ backgroundColor: C.primaryBg, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)' }}>
-                    <Text style={{ color: C.primary, fontSize: 14, fontWeight: '900' }}>{Math.round(h.dailyTotals?.calories || 0)} kcal</Text>
+                  <View style={{ backgroundColor: C.primaryBg, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(217,139,43,0.35)' }}>
+                    <Text style={{ color: C.primary, fontSize: 14, fontWeight: '900' }}>{Math.round(item.dailyTotals?.calories || 0)} kcal</Text>
                   </View>
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 8 }}>
-                   <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '900', marginRight: 16 }}>P: {Math.round(h.dailyTotals?.protein || 0)}g</Text>
-                   <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '900', marginRight: 16 }}>C: {Math.round(h.dailyTotals?.carbs || 0)}g</Text>
-                   <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '900' }}>F: {Math.round(h.dailyTotals?.fats || 0)}g</Text>
+                  <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '900', marginRight: 16 }}>P: {Math.round(item.dailyTotals?.protein || 0)}g</Text>
+                  <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '900', marginRight: 16 }}>C: {Math.round(item.dailyTotals?.carbs || 0)}g</Text>
+                  <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '900' }}>F: {Math.round(item.dailyTotals?.fats || 0)}g</Text>
                 </View>
               </View>
-            ))
-          )
-        )}
-      </ScrollView>
+            );
+          }}
+        />
+      )}
 
       {/* ===== EDIT TEMPLATE MODAL ===== */}
       <Modal visible={!!editTemplate} transparent animationType="slide" statusBarTranslucent>

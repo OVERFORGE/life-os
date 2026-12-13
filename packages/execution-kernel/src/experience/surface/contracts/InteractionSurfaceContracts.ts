@@ -10,7 +10,7 @@
  * 4. Membrane Model: Surfaces are projections and action ingress points, not a second brain.
  */
 
-import { createHash } from "crypto";
+// Hermes-safe pure TypeScript contracts (Node crypto helper lives in ../server/surfaceIdempotency.ts)
 
 // ============================================================================
 // 1. Projection Enums & Discriminators
@@ -182,7 +182,7 @@ export interface ISurfaceActionEnvelope<T extends SurfaceActionType = SurfaceAct
   idempotencyKey: string;                    // Pure logical action identity (NO stateVersion hash)
   observedProjectionVersion: number;         // Optimistic concurrency context
   payload: SurfaceActionPayloadMap[T];
-  clientSessionToken: string;
+  clientSessionToken?: string;
 }
 
 // ============================================================================
@@ -207,25 +207,4 @@ export interface IKernelExecutionResult {
   undoToken?: string;                        // Provided ONLY for EXECUTE_WITH_UNDO
   errorMessage?: string;
   reprojection?: IInteractionSurfaceProjection;
-}
-
-// ============================================================================
-// 5. Canonical Logical Idempotency Generator
-// ============================================================================
-
-/**
- * Computes the pure logical idempotency key for surface action attempts.
- * 
- * LAW: Logical action identity must NOT include `observedProjectionVersion`.
- * If two devices (phone at version 4, desktop at version 5) both tap [Done]
- * on the same task, this function yields the identical hash, preventing double-commit.
- */
-export function computeSurfaceActionIdempotencyKey(
-  userId: string,
-  actionType: SurfaceActionType,
-  entityId: string,
-  occurrenceOrSeed: string
-): string {
-  const rawIdentifier = `${userId}:${actionType}:${entityId}:${occurrenceOrSeed}`;
-  return createHash("sha256").update(rawIdentifier).digest("hex");
 }

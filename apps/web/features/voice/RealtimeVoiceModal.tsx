@@ -20,7 +20,13 @@ import {
 import { useRealtimeVoice } from "./useRealtimeVoice";
 import { AvenBlob } from "@/components/ai/AvenBlob";
 import { CACHE_TTLS, getCacheEntry, invalidateCacheByTags, setCacheEntry } from "@/lib/clientCache";
-import type { VoiceModelsStatusSnapshot } from "@/features/settings/VoiceModelsPanel";
+import { setHudSuppressed, subscribeStateChanged } from "@/lib/desktopBridge";
+import {
+  cancelVoiceModelDownloadClient,
+  fetchVoiceModelsStatus,
+  startVoiceModelDownloadClient,
+  type VoiceModelsStatusSnapshot,
+} from "@/lib/voiceModelsClient";
 
 interface RealtimeVoiceModalProps {
   isOpen: boolean;
@@ -52,9 +58,8 @@ export default function RealtimeVoiceModal({
 
   const checkModelStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/voice/models/status", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as VoiceModelsStatusSnapshot;
+      const data = await fetchVoiceModelsStatus();
+      if (data) {
         setModelStatus(data);
         setCacheEntry("settings:voice-models", data, {
           ...CACHE_TTLS.settings,
@@ -64,6 +69,24 @@ export default function RealtimeVoiceModal({
     } finally {
       setStatusChecked(true);
     }
+  }, []);
+
+  useEffect(() => {
+    void setHudSuppressed("voice-modal", isOpen);
+    return () => {
+      void setHudSuppressed("voice-modal", false);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    const unsub = subscribeStateChanged((payload) => {
+      if (payload?.event === "lifeos:voice-changed") {
+        const d = payload.data as { voiceId?: string; preferLocal?: boolean } | undefined;
+        if (d?.voiceId) setLocalVoice(d.voiceId);
+        if (typeof d?.preferLocal === "boolean") setPreferLocal(d.preferLocal);
+      }
+    });
+    return () => unsub();
   }, []);
 
   useEffect(() => {
@@ -95,7 +118,7 @@ export default function RealtimeVoiceModal({
     isOpen &&
     statusChecked &&
     preferLocal &&
-    Boolean(modelStatus && !modelStatus.allReady) &&
+    Boolean(modelStatus && modelStatus.supported !== false && !modelStatus.allReady) &&
     !useCloudForSession;
 
   const enginePreference: "auto" | "local" | "cloud" =
@@ -144,13 +167,8 @@ export default function RealtimeVoiceModal({
   const handleStartDownload = async () => {
     setStartingDownload(true);
     try {
-      const res = await fetch("/api/voice/models/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target: "all" }),
-      });
-      if (res.ok) {
-        const next = (await res.json()) as VoiceModelsStatusSnapshot;
+      const next = await startVoiceModelDownloadClient("all");
+      if (next) {
         setModelStatus(next);
         invalidateCacheByTags(["settings", "voice-models"]);
       }
@@ -160,13 +178,8 @@ export default function RealtimeVoiceModal({
   };
 
   const handleCancelDownload = async () => {
-    const res = await fetch("/api/voice/models/cancel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target: "all" }),
-    });
-    if (res.ok) {
-      const next = (await res.json()) as VoiceModelsStatusSnapshot;
+    const next = await cancelVoiceModelDownloadClient("all");
+    if (next) {
       setModelStatus(next);
     }
   };

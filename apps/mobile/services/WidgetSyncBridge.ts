@@ -10,8 +10,8 @@
 import { Platform, NativeModules } from 'react-native';
 import { fetchWithAuth } from '../utils/api';
 
-export type WidgetDisplayState = 'CLEAR' | 'UPCOMING' | 'ACTIVE' | 'PROPOSAL';
-export type WidgetVisualIntent = 'CALM' | 'UPCOMING' | 'ACTIVE' | 'PROPOSAL';
+export type WidgetDisplayState = 'CLEAR' | 'UPCOMING' | 'ACTIVE' | 'PAUSED' | 'PROPOSAL';
+export type WidgetVisualIntent = 'CALM' | 'UPCOMING' | 'ACTIVE' | 'PAUSED' | 'PROPOSAL';
 
 export interface IWidgetPresentationDTO {
   schemaVersion: 1;
@@ -248,6 +248,36 @@ export class WidgetSyncBridge {
           canStart: false,
           canComplete: p.activeExecution.canComplete ?? true,
           canPause: p.activeExecution.canPause ?? true,
+          canExtend: p.activeExecution.canExtend ?? true,
+        },
+      };
+    }
+
+    // 1B. PAUSED EXECUTION
+    if (p.activeExecution && p.activeExecution.status === 'PAUSED') {
+      return {
+        schemaVersion: 1,
+        projectionVersion: p.projectionVersion || 1,
+        generatedAtMs: p.generatedAtMs || Date.now(),
+        displayState: 'PAUSED',
+        visualIntent: 'PAUSED',
+        headerLabel: 'LIFEOS',
+        badgeText: 'PAUSED',
+        primaryTitle: p.activeExecution.title || 'Paused Execution',
+        secondaryText: 'Paused • Tap Resume to continue',
+        temporalContext: null,
+        activeContext: {
+          entityId: p.activeExecution.occurrenceId || p.activeExecution.taskId || 'active_entity',
+          startedAtMs: p.activeExecution.startedAtMs || p.generatedAtMs || Date.now(),
+          plannedDurationMinutes: p.activeExecution.plannedDurationMinutes || 30,
+          elapsedSeconds: p.activeExecution.elapsedSeconds || 0,
+          idempotencySeed: p.activeExecution.idempotencySeed || p.activeExecution.occurrenceId || 'seed_paused',
+        },
+        upcomingContext: null,
+        allowedActions: {
+          canStart: true,
+          canComplete: p.activeExecution.canComplete ?? true,
+          canPause: false,
           canExtend: p.activeExecution.canExtend ?? true,
         },
       };

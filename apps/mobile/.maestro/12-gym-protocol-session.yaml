@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- tapOn: "Gym"
+- assertVisible: "Gym Protocol"
+- tapOn: "Start Live Session"
+- assertVisible: "Live Session"

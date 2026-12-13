@@ -53,14 +53,23 @@ export default function GoalDetailScreen() {
   const saveChanges = async () => {
     setSaving(true);
     try {
-      await fetchWithAuth(`/goals/${id}`, {
+      const res = await fetchWithAuth(`/goals/${id}`, {
         method: 'PUT',
         body: JSON.stringify({ signals: draftSignals, rules: data.goal.rules })
       });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        Alert.alert('Update Failed', json?.error || 'Could not update goal settings.');
+        return;
+      }
       setIsEditing(false);
       await loadAll();
-    } catch (e) { console.error(e); }
-    setSaving(false);
+    } catch (e) {
+      console.error(e);
+      Alert.alert('Network Error', 'Failed to save goal changes.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const deleteGoal = async () => {
@@ -71,9 +80,17 @@ export default function GoalDetailScreen() {
         { text: "Cancel", style: "cancel" },
         { text: "Delete", style: "destructive", onPress: async () => {
             try {
-              await fetchWithAuth(`/goals/${id}`, { method: 'DELETE' });
+              const res = await fetchWithAuth(`/goals/${id}`, { method: 'DELETE' });
+              const json = await res.json().catch(() => null);
+              if (!res.ok) {
+                Alert.alert('Delete Failed', json?.error || 'Could not delete goal.');
+                return;
+              }
               router.back();
-            } catch (e) { console.error(e); }
+            } catch (e) {
+              console.error(e);
+              Alert.alert('Network Error', 'Failed to delete goal.');
+            }
           }
         }
       ]
@@ -168,7 +185,7 @@ export default function GoalDetailScreen() {
           <View style={{ backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 16, padding: 20, marginBottom: 16 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
               <Zap size={14} color="#E8414A" />
-              {sectionLabel('Jarvis Analysis')}
+              {sectionLabel('Aven Analysis')}
             </View>
             <Text style={{ color: 'rgba(236,231,227,0.7)', fontSize: 14, lineHeight: 22 }}>{explanation.summary}</Text>
           </View>

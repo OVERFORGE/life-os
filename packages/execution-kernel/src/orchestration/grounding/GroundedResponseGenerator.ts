@@ -105,7 +105,8 @@ STRICT GROUNDING RULES:
 4. Keep the response natural, concise, and directly oriented to the user's objective. NEVER output raw internal capability URNs (e.g. "productivity.storage.list_files"), synthetic "Access Status / Status: SUCCESS (Live Verified) / Freshness" headers, or internal metadata.
 5. Treat "lifeos.memory.search" items as historical remembered context, NOT live state. If a remembered belief conflicts with live records from "lifeos.tasks.query", "lifeos.goals.query", "lifeos.schedule.query_occurrences", "lifeos.daily_logs.query_range", or "lifeos.telemetry.query_state_history", treat the live record as authoritative and note the difference calmly.
 6. Present ONLY active, non-superseded remembered facts as current truth—never present superseded or expired memories as active. Surface disputed conflicts or stale/low-confidence caveats transparently.
-7. EDITORIAL FORMATTING: Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked.`;
+7. EDITORIAL FORMATTING: Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked.
+8. SCHEDULE PRIORITIES: Treat "TRANSITION_BUFFER" or "TRANSIT" blocks (e.g., commute, driving between places) strictly as passive travel/buffer windows for timing context—NEVER frame them as productive work, actionable achievements, or top priorities.`;
 
     let emittedAny = false;
     try {

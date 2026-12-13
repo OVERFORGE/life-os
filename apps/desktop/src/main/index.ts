@@ -1,11 +1,31 @@
 import { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, nativeImage, screen, powerMonitor } from "electron";
+import fs from "fs";
 import path from "path";
 import http from "http";
+import crypto from "crypto";
 import { WakeSupervisor } from "./supervisor";
 import { loadRootEnv } from "./env";
+import { desktopLocalVoice } from "./localVoice";
+import {
+  AmbientPreferences,
+  DEFAULT_AMBIENT_PREFERENCES,
+  loadAmbientPrefs,
+  resolveAmbientPrefsPath,
+  shouldStartWakeSupervisor,
+  updateAmbientPrefs,
+} from "./ambientPrefs";
 
-// Ensure environment variables from root .env are loaded into process.env
-loadRootEnv();
+const PRODUCTION_WEB_URL = "https://life-os-gamma-ten.vercel.app";
+const DEV_WEB_URL = "http://localhost:3456";
+const IS_PACKAGED = app.isPackaged;
+
+if (!IS_PACKAGED) {
+  // Load dev .env only in local dev so packaged production builds never bind to localhost
+  loadRootEnv();
+  // Isolate dev app identity & userData so it never collides with installed LifeOS
+  app.setName("LifeOS-Dev");
+  app.setPath("userData", path.join(app.getPath("appData"), "LifeOS-Dev"));
+}
 
 // Permit automatic audio playback in HUD without requiring prior mouse click/gesture
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
@@ -16,21 +36,54 @@ let trayNudgeWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let supervisor: WakeSupervisor | null = null;
 let authServer: http.Server | null = null;
+let pendingDeepLinkUrl: string | null = null;
 let isQuitting: boolean = false;
-let isHudEnabled: boolean = true;
+let ambientPrefs: AmbientPreferences = { ...DEFAULT_AMBIENT_PREFERENCES };
+let isUserAuthenticated: boolean = false;
+const hudSuppressSources = new Set<string>();
 let lastWakeCheckMs: number = 0;
 
-const WEB_URL = process.env.LIFEOS_WEB_URL || "http://localhost:3456";
+const WEB_URL = (process.env.LIFEOS_WEB_URL || (IS_PACKAGED ? PRODUCTION_WEB_URL : DEV_WEB_URL)).replace(/\/+$/, "");
 const START_URL = `${WEB_URL}/login`;
-const AUTH_PORT = 3457;
+const AUTH_PORT = IS_PACKAGED ? 3457 : 3458;
+const AUTH_SCHEME = IS_PACKAGED ? "lifeos" : "lifeos-dev";
+
+function resolveDesktopDeviceId(): string {
+  try {
+    const userDataDir = app.getPath("userData");
+    const idFile = path.join(userDataDir, "device-id.txt");
+    if (fs.existsSync(idFile)) {
+      const existing = fs.readFileSync(idFile, "utf-8").trim();
+      if (existing) return existing;
+    }
+    const created = `desktop_${crypto.randomUUID()}`;
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.writeFileSync(idFile, created, "utf-8");
+    return created;
+  } catch {
+    return `desktop_${process.platform}_${process.arch}`;
+  }
+}
+
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, "icon.png") : "",
+    path.resolve(__dirname, "../../build/icon.png"),
+    path.resolve(__dirname, "../../../web/public/icon.png"),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p));
+}
 
 // Register custom protocol client for lifeos://
+// Register custom protocol client for AUTH_SCHEME (lifeos:// in production, lifeos-dev:// in dev)
 if (process.defaultApp) {
   if (process.argv.length >= 2) {
     app.setAsDefaultProtocolClient("lifeos", process.execPath, [path.resolve(process.argv[1])]);
+    app.setAsDefaultProtocolClient(AUTH_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
   }
 } else {
   app.setAsDefaultProtocolClient("lifeos");
+  app.setAsDefaultProtocolClient(AUTH_SCHEME);
 }
 
 const OFFLINE_FALLBACK_HTML = `
@@ -110,14 +163,53 @@ const OFFLINE_FALLBACK_HTML = `
 </html>
 `;
 
+function normalizeDeepLink(rawUrl: string): string {
+  if (rawUrl.startsWith(`${AUTH_SCHEME}://`)) {
+    return `lifeos://${rawUrl.slice(AUTH_SCHEME.length + 3)}`;
+  }
+  return rawUrl;
+}
+
 function handleDeepLink(url: string): void {
   if (!url) return;
-  console.log("[Electron] Handling deep link:", url);
-  if (mainWindow) {
+  const normalized = normalizeDeepLink(url);
+  console.log("[Electron] Handling deep link:", normalized);
+
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.hostname === "oauth-complete" || parsed.pathname === "/oauth-complete") {
+      const provider = parsed.searchParams.get("provider") || "google";
+      const status = parsed.searchParams.get("status") || "success";
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        if (!mainWindow.isVisible()) mainWindow.show();
+        mainWindow.focus();
+      }
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send("desktop:state-changed", {
+            tags: ["settings", "connections"],
+            deliverySeq: Date.now(),
+            event: "lifeos:oauth-complete",
+            data: { provider, status },
+          });
+        }
+      }
+      return;
+    }
+  } catch {}
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
-    mainWindow.webContents.send("desktop:deep-link", url);
+    if (mainWindow.webContents.isLoading()) {
+      pendingDeepLinkUrl = normalized;
+    } else {
+      mainWindow.webContents.send("desktop:deep-link", normalized);
+    }
+  } else {
+    pendingDeepLinkUrl = normalized;
   }
 }
 
@@ -127,6 +219,7 @@ function startAuthLoopbackServer(): void {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
 
       if (req.method === "OPTIONS") {
         res.writeHead(204);
@@ -143,6 +236,17 @@ function startAuthLoopbackServer(): void {
           res.end(JSON.stringify({ success: true, message: "Token received by LifeOS Desktop" }));
           return;
         }
+      }
+
+      if (reqUrl.pathname === "/oauth-complete") {
+        const provider = reqUrl.searchParams.get("provider") || "google";
+        const status = reqUrl.searchParams.get("status") || "success";
+        handleDeepLink(
+          `lifeos://oauth-complete?provider=${encodeURIComponent(provider)}&status=${encodeURIComponent(status)}`
+        );
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, provider, status }));
+        return;
       }
 
       res.writeHead(404, { "Content-Type": "text/plain" });
@@ -183,7 +287,9 @@ if (!gotTheLock) {
       if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
     }
-    const deepLinkUrl = commandLine.find((arg) => arg.startsWith("lifeos://"));
+    const deepLinkUrl = commandLine.find(
+      (arg) => arg.startsWith(`${AUTH_SCHEME}://`) || arg.startsWith("lifeos://")
+    );
     if (deepLinkUrl) {
       handleDeepLink(deepLinkUrl);
     }
@@ -198,12 +304,14 @@ app.on("open-url", (event, url) => {
 
 function createMainWindow(): BrowserWindow {
   const isMac = process.platform === "darwin";
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1280,
     height: 850,
     minWidth: 800,
     minHeight: 600,
     title: "LifeOS",
+    icon: iconPath,
     show: false,
     frame: false,
     titleBarStyle: isMac ? "hiddenInset" : undefined,
@@ -252,6 +360,11 @@ function createMainWindow(): BrowserWindow {
     if (retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = null;
+    }
+    if (pendingDeepLinkUrl && !win.isDestroyed()) {
+      const queued = pendingDeepLinkUrl;
+      pendingDeepLinkUrl = null;
+      win.webContents.send("desktop:deep-link", queued);
     }
   });
 
@@ -459,7 +572,10 @@ function createTrayNudgeWindow(): BrowserWindow {
 }
 
 function createTray(): Tray {
-  const icon = nativeImage.createEmpty();
+  const iconPath = resolveAppIconPath();
+  const icon = iconPath
+    ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
+    : nativeImage.createEmpty();
   const t = new Tray(icon);
   t.setToolTip("LifeOS: Calm");
 
@@ -483,6 +599,7 @@ function createTray(): Tray {
       click: () => {
         isQuitting = true;
         supervisor?.stop();
+        desktopLocalVoice.shutdown();
         app.quit();
       },
     },
@@ -503,9 +620,43 @@ function createTray(): Tray {
 let hudSummonSource: "voice" | "hover" | "manual" = "manual";
 let hasHoveredHud = false;
 
+function applyAmbientPreferences(patch: Partial<AmbientPreferences>): AmbientPreferences {
+  ambientPrefs = updateAmbientPrefs(
+    resolveAmbientPrefsPath(app.getPath("userData")),
+    ambientPrefs,
+    patch
+  );
+  if (!ambientPrefs.hudEnabled && hudWindow && !hudWindow.isDestroyed() && hudWindow.isVisible()) {
+    hudWindow.hide();
+  }
+  if (supervisor) {
+    if (shouldStartWakeSupervisor(isUserAuthenticated, ambientPrefs)) {
+      if (!supervisor.isRunning()) {
+        supervisor.start();
+      }
+    } else {
+      supervisor.setConversationActive(false);
+      if (supervisor.isRunning()) {
+        supervisor.stop();
+      }
+    }
+  }
+  return { ...ambientPrefs };
+}
+
+function canShowHud(force?: boolean): boolean {
+  if (!isUserAuthenticated) return false;
+  if (hudSuppressSources.size > 0) return false;
+  if (!ambientPrefs.hudEnabled && force !== true) return false;
+  return true;
+}
+
 function toggleHud(force?: boolean): void {
   if (!hudWindow || hudWindow.isDestroyed()) return;
-  if (!isHudEnabled && force !== true) return;
+  if (!canShowHud(force)) {
+    if (hudWindow.isVisible()) hudWindow.hide();
+    return;
+  }
   if (hudWindow.isVisible()) {
     hudWindow.hide();
     supervisor?.setConversationActive(false);
@@ -522,25 +673,49 @@ function toggleHud(force?: boolean): void {
 app.whenReady().then(() => {
   // Completely disable Electron default application menu across all windows
   Menu.setApplicationMenu(null);
+  ambientPrefs = loadAmbientPrefs(resolveAmbientPrefsPath(app.getPath("userData")));
 
-  // Apply CSP header dynamically accommodating configured WEB_URL
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    const origin = new URL(WEB_URL).origin;
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        "Content-Security-Policy": [
-          `default-src 'self' ${origin} http://localhost:3456 http://localhost:3000 https:; ` +
-            `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${origin} http://localhost:3456 http://localhost:3000 https:; ` +
-            `style-src 'self' 'unsafe-inline' https:; ` +
-            `font-src 'self' https: data:; ` +
-            `img-src 'self' data: https: blob:; ` +
-            `media-src 'self' blob: data: ${origin} http://localhost:3456 http://localhost:3000 https:; ` +
-            `connect-src 'self' ${origin} http://localhost:3456 http://localhost:3000 https: wss: ws:;`,
-        ],
-      },
-    });
-  });
+  const initialDeepLink = process.argv.find(
+    (arg) => arg.startsWith(`${AUTH_SCHEME}://`) || arg.startsWith("lifeos://")
+  );
+  if (initialDeepLink) {
+    pendingDeepLinkUrl = normalizeDeepLink(initialDeepLink);
+  }
+
+  // Apply CSP header dynamically for LifeOS origins (without altering third-party OAuth pages)
+  const webOrigin = new URL(WEB_URL).origin;
+  const desktopDeviceId = resolveDesktopDeviceId();
+
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: [`${webOrigin}/*`, "http://localhost:*/*", "http://127.0.0.1:*/*"] },
+    (details, callback) => {
+      callback({
+        requestHeaders: {
+          ...details.requestHeaders,
+          "x-lifeos-device-id": desktopDeviceId,
+        },
+      });
+    }
+  );
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: [`${webOrigin}/*`, "http://localhost:*/*", "http://127.0.0.1:*/*"] },
+    (details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          "Content-Security-Policy": [
+            `default-src 'self' ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
+              `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
+              `style-src 'self' 'unsafe-inline' https:; ` +
+              `font-src 'self' https: data:; ` +
+              `img-src 'self' data: https: blob:; ` +
+              `media-src 'self' blob: data: ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
+              `connect-src 'self' ${webOrigin} http://localhost:3456 http://localhost:3000 https: wss: ws:;`,
+          ],
+        },
+      });
+    }
+  );
 
   startAuthLoopbackServer();
 
@@ -555,7 +730,7 @@ app.whenReady().then(() => {
   // Dynamic Ledge: Cursor hover trigger at the top-middle of the screen
   // Auto-dismiss: When cursor moves away from the HUD, seamlessly close (for hover summons only)
   setInterval(() => {
-    if (!isHudEnabled || !hudWindow || hudWindow.isDestroyed()) return;
+    if (!canShowHud() || !hudWindow || hudWindow.isDestroyed()) return;
     try {
       const cursor = screen.getCursorScreenPoint();
       const primaryDisplay = screen.getPrimaryDisplay();
@@ -647,16 +822,93 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle("desktop:set-hud-enabled", async (_event, enabled: boolean) => {
-    isHudEnabled = Boolean(enabled);
-    if (!isHudEnabled && hudWindow && !hudWindow.isDestroyed() && hudWindow.isVisible()) {
-      hudWindow.hide();
-    }
-    return isHudEnabled;
+    return applyAmbientPreferences({ hudEnabled: Boolean(enabled) }).hudEnabled;
   });
 
   ipcMain.handle("desktop:is-hud-enabled", async () => {
-    return isHudEnabled;
+    return ambientPrefs.hudEnabled;
   });
+
+  ipcMain.handle("desktop:get-ambient-prefs", async () => {
+    return { ...ambientPrefs };
+  });
+
+  ipcMain.handle("desktop:set-ambient-prefs", async (_event, prefs: Partial<AmbientPreferences>) => {
+    return applyAmbientPreferences(prefs || {});
+  });
+
+  ipcMain.handle("desktop:set-auth-state", async (_event, authenticated: boolean) => {
+    const nextAuth = Boolean(authenticated);
+    const authChanged = isUserAuthenticated !== nextAuth;
+    isUserAuthenticated = nextAuth;
+    if (!nextAuth) {
+      if (hudWindow && !hudWindow.isDestroyed() && hudWindow.isVisible()) {
+        hudWindow.hide();
+      }
+      if (trayNudgeWindow && !trayNudgeWindow.isDestroyed() && trayNudgeWindow.isVisible()) {
+        trayNudgeWindow.hide();
+      }
+      supervisor?.setConversationActive(false);
+      supervisor?.stop();
+    } else {
+      if (supervisor) {
+        if (shouldStartWakeSupervisor(true, ambientPrefs)) {
+          if (!supervisor.isRunning()) {
+            supervisor.start();
+          }
+        } else {
+          supervisor.setConversationActive(false);
+          if (supervisor.isRunning()) {
+            supervisor.stop();
+          }
+        }
+      }
+      if (authChanged && trayNudgeWindow && !trayNudgeWindow.isDestroyed()) {
+        trayNudgeWindow.webContents.send("desktop:system-wake-check", {
+          reason: "startup",
+          timestampMs: Date.now(),
+        });
+      }
+    }
+  });
+
+  ipcMain.handle("desktop:set-hud-suppressed", async (_event, source: string, suppressed: boolean) => {
+    if (suppressed) {
+      hudSuppressSources.add(source);
+      if (hudWindow && !hudWindow.isDestroyed() && hudWindow.isVisible()) {
+        hudWindow.hide();
+      }
+      supervisor?.setConversationActive(false);
+    } else {
+      hudSuppressSources.delete(source);
+    }
+  });
+
+  ipcMain.handle("desktop:get-runtime-info", async () => ({
+    isPackaged: IS_PACKAGED,
+    authPort: AUTH_PORT,
+    authScheme: AUTH_SCHEME,
+    webUrl: WEB_URL,
+  }));
+
+  ipcMain.handle("desktop:voice-models-status", async () => desktopLocalVoice.getStatus());
+  ipcMain.handle("desktop:voice-models-download", async (_e, target: "stt" | "tts" | "all") =>
+    desktopLocalVoice.startDownload(target)
+  );
+  ipcMain.handle("desktop:voice-models-cancel", async (_e, target: "stt" | "tts" | "all") =>
+    desktopLocalVoice.cancelDownload(target)
+  );
+  ipcMain.handle("desktop:voice-models-remove", async (_e, id: "stt" | "tts") =>
+    desktopLocalVoice.removeModel(id)
+  );
+  ipcMain.handle("desktop:voice-transcribe", async (_e, wavBase64: string) => {
+    const t0 = Date.now();
+    const text = await desktopLocalVoice.transcribeWavBase64(wavBase64);
+    return { text, durationMs: Date.now() - t0 };
+  });
+  ipcMain.handle("desktop:voice-synthesize", async (_e, text: string, voiceId?: string) =>
+    desktopLocalVoice.synthesizeWavBase64(text, voiceId)
+  );
 
   ipcMain.handle(
     "desktop:set-tray-nudge-visible",
@@ -666,9 +918,11 @@ app.whenReady().then(() => {
         if (typeof height === "number" && Number.isFinite(height)) {
           positionTrayNudgeWindow(trayNudgeWindow, height);
         }
+        trayNudgeWindow.setAlwaysOnTop(true, "screen-saver");
         if (!trayNudgeWindow.isVisible()) {
           trayNudgeWindow.showInactive();
         }
+        trayNudgeWindow.moveTop();
       } else if (trayNudgeWindow.isVisible()) {
         trayNudgeWindow.hide();
       }
@@ -687,6 +941,28 @@ app.whenReady().then(() => {
     "desktop:broadcast-state-change",
     async (event, payload: { tags: string[]; deliverySeq?: number; event?: string; data?: unknown }) => {
       const senderId = event.sender.id;
+      if (payload?.event === "lifeos:dev-tray-preview" && trayNudgeWindow && !trayNudgeWindow.isDestroyed()) {
+        const previewKind = (payload.data as { kind?: string | null } | undefined)?.kind ?? null;
+        if (previewKind) {
+          const currentUrl = trayNudgeWindow.webContents.getURL();
+          if (!currentUrl.includes("/tray")) {
+            trayNudgeWindow.webContents.once("did-finish-load", () => {
+              if (trayNudgeWindow && !trayNudgeWindow.isDestroyed()) {
+                trayNudgeWindow.webContents.send("desktop:state-changed", payload);
+              }
+            });
+            trayNudgeWindow.loadURL(`${WEB_URL}/tray`);
+          }
+          const targetHeight = previewKind === "MORNING_WAKE_CHECKIN" ? 360 : 280;
+          positionTrayNudgeWindow(trayNudgeWindow, targetHeight);
+          trayNudgeWindow.setAlwaysOnTop(true, "screen-saver");
+          trayNudgeWindow.showInactive();
+          trayNudgeWindow.moveTop();
+        } else if (trayNudgeWindow.isVisible()) {
+          trayNudgeWindow.hide();
+        }
+      }
+
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed() && win.webContents.id !== senderId) {
           win.webContents.send("desktop:state-changed", payload);
@@ -706,19 +982,13 @@ app.whenReady().then(() => {
   );
 
   ipcMain.handle("desktop:start-wake-word", async () => {
-    if (supervisor && !supervisor.isRunning()) {
-      supervisor.start();
-      return true;
-    }
+    applyAmbientPreferences({ wakeWordEnabled: true });
     return supervisor?.isRunning() ?? false;
   });
 
   ipcMain.handle("desktop:stop-wake-word", async () => {
-    if (supervisor && supervisor.isRunning()) {
-      supervisor.stop();
-      return true;
-    }
-    return false;
+    applyAmbientPreferences({ wakeWordEnabled: false });
+    return true;
   });
 
   ipcMain.handle("desktop:is-wake-word-running", async () => {
@@ -734,20 +1004,21 @@ app.whenReady().then(() => {
     callback(true);
   });
 
-  // Initialize and start WakeSupervisor listening for "Hey Aven"
-  supervisor = new WakeSupervisor();
+  // Initialize WakeSupervisor (starts once desktop:set-auth-state(true) confirms user login)
+  supervisor = new WakeSupervisor({ webUrl: WEB_URL });
   supervisor.on("ready", (info) => {
     console.log("[Electron] 🎙️ Aven Wake Word detector is active and listening for 'Hey Aven':", info);
   });
 
   supervisor.on("wake", (payload) => {
+    if (!canShowHud()) return;
     // Strict keyword and confidence filter: ensure only verified "Hey Aven" activates the HUD
     if (payload.keyword !== "Hey Aven" || (typeof payload.confidence === "number" && payload.confidence < 0.78)) {
       console.log("[Electron] Discarded below-threshold wake trigger:", payload);
       return;
     }
     console.log("[Electron] ⚡ Verified 'Hey Aven' wake detected:", payload);
-    if (isHudEnabled && hudWindow && !hudWindow.isDestroyed()) {
+    if (hudWindow && !hudWindow.isDestroyed()) {
       hudSummonSource = "voice";
       hasHoveredHud = false;
       hudWindow.show();
@@ -759,8 +1030,9 @@ app.whenReady().then(() => {
   });
 
   supervisor.on("speech", (payload: any) => {
+    if (!canShowHud()) return;
     console.log(`[Electron] 🗣️ Forwarding user speech to HUD: "${payload.transcribed}"`);
-    if (isHudEnabled && hudWindow && !hudWindow.isDestroyed() && hudWindow.isVisible()) {
+    if (hudWindow && !hudWindow.isDestroyed() && hudWindow.isVisible()) {
       hudWindow.webContents.send("desktop:aven-speech", payload);
     }
   });
@@ -779,8 +1051,7 @@ app.whenReady().then(() => {
     console.warn("[Electron] WakeSupervisor halted after max retries:", info);
   });
 
-  // Start detector process on boot
-  supervisor.start();
+  // Do not start WakeSupervisor until desktop:set-auth-state(true) confirms user login
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -793,6 +1064,7 @@ app.on("before-quit", () => {
   isQuitting = true;
   stopAuthLoopbackServer();
   supervisor?.stop();
+  desktopLocalVoice.shutdown();
 });
 
 app.on("window-all-closed", () => {

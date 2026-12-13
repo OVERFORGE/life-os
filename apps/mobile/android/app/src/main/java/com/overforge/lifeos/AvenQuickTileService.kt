@@ -1,15 +1,15 @@
 package com.overforge.lifeos
 
+import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 /**
- * AvenQuickTileService
- * 
  * Android Quick Settings Tile for 1-tap Aven activation.
- * Deep links directly to Aven conversation surface without navigational friction.
+ * Uses API 34+ PendingIntent startActivityAndCollapse contract cleanly.
  */
 class AvenQuickTileService : TileService() {
 
@@ -24,13 +24,27 @@ class AvenQuickTileService : TileService() {
     override fun onClick() {
         super.onClick()
 
-        val avenIntent = Intent(Intent.ACTION_VIEW, Uri.parse("mobile://chat-modal")).apply {
+        val avenIntent = Intent(this, AvenActivity::class.java).apply {
+            action = "com.overforge.lifeos.ACTION_SUMMON_AVEN"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("mode", "voice")
         }
 
-        // Collapse status bar and launch Aven
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            1001,
+            avenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         unlockAndRun {
-            startActivityAndCollapse(avenIntent)
+            if (Build.VERSION.SDK_INT >= 34) {
+                startActivityAndCollapse(pendingIntent)
+            } else {
+                @Suppress("DEPRECATION")
+                @SuppressLint("StartActivityAndCollapseDeprecated")
+                startActivityAndCollapse(avenIntent)
+            }
         }
     }
 }

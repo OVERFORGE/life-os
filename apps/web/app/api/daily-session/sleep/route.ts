@@ -4,6 +4,7 @@ import { connectDB } from "@/server/db/connect";
 import { getTodayDateString } from "@/utils/date";
 import { DailySession } from "@/features/dailySession/models/DailySession";
 import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
+import { DailyLog } from "@/server/db/models/DailyLog";
 import { upsertDailyLogWithOutbox } from "@/features/daily-log/services/dailyLogEngine";
 import { upsertDailySessionWithOutbox } from "@/features/dailySession/services/dailySessionEngine";
 
@@ -28,6 +29,10 @@ export async function POST(req: Request) {
   const eodStrain =
     typeof body?.eodStrain === "number" && body.eodStrain >= 1 && body.eodStrain <= 5
       ? Math.round(body.eodStrain)
+      : undefined;
+  const eodEnergy =
+    typeof body?.eodEnergy === "number" && body.eodEnergy >= 1 && body.eodEnergy <= 5
+      ? Math.round(body.eodEnergy)
       : undefined;
 
   await connectDB();
@@ -59,6 +64,7 @@ export async function POST(req: Request) {
       userId,
       date,
       sleepTimestampUtc,
+      ...(eodEnergy !== undefined ? { eodEnergy } : {}),
       ...(eodMood !== undefined ? { eodMood } : {}),
       ...(eodStrain !== undefined ? { eodStrain } : {}),
     },
@@ -80,8 +86,8 @@ export async function POST(req: Request) {
     }
   }
 
-  // Persist EOD Mood & Strain to DailyLog if provided
-  if (eodMood !== undefined || eodStrain !== undefined) {
+  // Persist EOD Energy, Mood & Strain to DailyLog if provided
+  if (eodEnergy !== undefined || eodMood !== undefined || eodStrain !== undefined) {
     const dotUpdates: Record<string, any> = {
       "mental.scaleVersion": 5,
     };
@@ -92,6 +98,22 @@ export async function POST(req: Request) {
     if (eodStrain !== undefined) {
       dotUpdates["mental.eodStrain"] = eodStrain;
       dotUpdates["mental.stress"] = eodStrain;
+    }
+    if (eodEnergy !== undefined) {
+      const existingLog: any = await DailyLog.findOne({ userId, date }).lean();
+      const prevCheckins: any[] = Array.isArray(existingLog?.mental?.energyCheckins)
+        ? existingLog.mental.energyCheckins
+        : [];
+      dotUpdates["mental.energy"] = eodEnergy;
+      dotUpdates["mental.energyCheckins"] = [
+        ...prevCheckins,
+        {
+          timestampUtc: sleepTimestampUtc,
+          energy: eodEnergy,
+          ...(eodStrain !== undefined ? { strain: eodStrain } : {}),
+          source: "eod_wind_down",
+        },
+      ];
     }
 
     await upsertDailyLogWithOutbox({
@@ -111,5 +133,6 @@ export async function POST(req: Request) {
     date,
     sleepTimestampUtc,
     isComplete: true,
+    ...(eodEnergy !== undefined ? { eodEnergy } : {}),
   });
 }

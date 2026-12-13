@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- tapOn: "Nutrition"
+- tapOn:
+    label: "Scan new food item"
+- assertVisible: "Capture"

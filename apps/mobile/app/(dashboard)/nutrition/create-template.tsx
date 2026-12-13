@@ -4,11 +4,24 @@ import {
   View, Text, TextInput, TouchableOpacity, ScrollView,
   ActivityIndicator, Modal, Animated, Dimensions, SafeAreaView, Alert
 } from 'react-native';
+import { darkTheme, palette } from '@life-os/design-system';
 import { X, Check, Plus, Minus, Layers, Coffee, Sun, Moon, Apple } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { getFoodId, parseSafeInt, scaledMacros } from '../../../utils/nutritionMath';
+
+const C = {
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
+};
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -21,29 +34,12 @@ const MEAL_TYPES = [
 
 const NAME_PRESETS = ['Bulk Day', 'Cut Day', 'Rest Day', 'Cheat Day', 'Training Day', 'Fasting Day'];
 
-const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)',
-};
 // alias for quick find/replace below
 const COLORS = {
   bg: C.bg, card: C.card, border: C.border, border2: C.border,
   text: C.text, subtext: C.subtext, muted: C.muted,
   emerald: C.primary, emeraldBg: C.primaryBg,
 };
-
-// Scale macros based on gram ratio
-function scaledMacros(macros: any, baseWeight: number, amount: number) {
-  if (!macros || !baseWeight) return macros;
-  const ratio = amount / baseWeight;
-  return {
-    calories: Math.round((macros.calories || 0) * ratio),
-    protein: Math.round((macros.protein || 0) * ratio * 10) / 10,
-    carbs: Math.round((macros.carbs || 0) * ratio * 10) / 10,
-    fats: Math.round((macros.fats || 0) * ratio * 10) / 10,
-  };
-}
 
 interface TemplateItem {
   foodItem: any;
@@ -67,7 +63,7 @@ export default function CreateTemplateScreen() {
   const [pickerAmount, setPickerAmount] = useState('100');
   const [pickerQty, setPickerQty] = useState('1');
 
-  useSafeFocusEffect(
+  useFocusCallback(
     useCallback(() => {
       const load = async () => {
         setLoadingLibrary(true);
@@ -96,11 +92,12 @@ export default function CreateTemplateScreen() {
 
   const confirmAddFood = () => {
     if (!pickerFood) return;
-    const gramsPerUnit = parseInt(pickerAmount) || 100;
-    const qty = Math.max(1, parseInt(pickerQty) || 1);
+    const gramsPerUnit = Math.max(1, parseSafeInt(pickerAmount, pickerFood.baseWeight || 100));
+    const qty = Math.max(1, parseSafeInt(pickerQty, 1));
     const totalAmount = gramsPerUnit * qty;
+    const pid = getFoodId(pickerFood);
     const filtered = selectedItems.filter(
-      i => !(i.foodItem._id === pickerFood._id && i.mealType === pickerMealType)
+      i => !(getFoodId(i.foodItem) === pid && i.mealType === pickerMealType)
     );
     setSelectedItems([...filtered, { foodItem: pickerFood, mealType: pickerMealType, amount: totalAmount }]);
     setPickerFood(null);
@@ -116,7 +113,7 @@ export default function CreateTemplateScreen() {
     setIsSaving(true);
     try {
       const meals = selectedItems.map(si => ({
-        foodItemId: si.foodItem._id,
+        foodItemId: getFoodId(si.foodItem),
         mealType: si.mealType,
         customAmount: si.amount,
       }));
@@ -125,8 +122,8 @@ export default function CreateTemplateScreen() {
         body: JSON.stringify({ name: name.trim(), meals }),
       });
       if (!res.ok) throw new Error('Failed to save template');
-      toast.success('Template Saved!', `"${name}" is ready to use.`, { label: 'Back', onPress: () => router.back() });
-      setTimeout(() => router.back(), 1800);
+      toast.success('Template Saved!', `"${name}" is ready to use.`);
+      router.back();
     } catch (e: any) {
       toast.error('Save Failed', e.message);
     } finally {

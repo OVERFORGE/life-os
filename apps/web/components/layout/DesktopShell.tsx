@@ -6,11 +6,17 @@ import { TopNavigation } from "./TopNavigation";
 import { OfflineBanner } from "./OfflineBanner";
 import { CommandPalette } from "../ui/CommandPalette";
 import { AmbientActiveExecutionBanner } from "@/components/surface/AmbientActiveExecutionBanner";
-import { isElectronDesktop } from "@/lib/desktopBridge";
+import {
+  isElectronDesktop,
+  resolveAndSyncDesktopAmbientPrefs,
+  setDesktopAuthState,
+  setHudSuppressed,
+} from "@/lib/desktopBridge";
+import { ensureClientDeviceId } from "@/lib/clientDeviceId";
 import { usePathname, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-const PUBLIC_PATHS = ["/", "/login", "/desktop-login", "/desktop-callback", "/hud", "/tray"];
+const PUBLIC_PATHS = ["/", "/login", "/device-limit", "/desktop-login", "/desktop-callback", "/hud", "/tray"];
 
 export function DesktopShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -18,8 +24,9 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const { data: session, status } = useSession();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
-  // Restore sidebar collapsed preference from localStorage
+  // Restore sidebar collapsed preference & ensure stable client device ID cookie
   useEffect(() => {
+    ensureClientDeviceId(isElectronDesktop() ? "desktop" : "web");
     try {
       const saved = localStorage.getItem("lifeos_sidebar_collapsed");
       if (saved !== null) {
@@ -59,13 +66,67 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const isPublic = PUBLIC_PATHS.some(
     (p) => pathname === p || pathname.startsWith("/desktop-")
   );
+  const isOverlayRoute = pathname === "/hud" || pathname === "/tray";
+  const isLimitReached = Boolean((session as any)?.deviceLimitReached);
+  const isAuthenticated =
+    status === "authenticated" &&
+    Boolean(session?.user) &&
+    !isLimitReached &&
+    pathname !== "/login" &&
+    pathname !== "/device-limit";
+  const sessionUserKey =
+    (session?.user as { id?: string; email?: string } | undefined)?.id ||
+    session?.user?.email ||
+    "";
 
-  // Client-side auth guard — redirect unauthenticated users on protected pages
+  // Sync auth state and persisted ambient preferences with Electron desktop main process
   useEffect(() => {
+    if (status === "loading" || isOverlayRoute) return;
+    if (!isAuthenticated) {
+      void setDesktopAuthState(false);
+      return;
+    }
+
+    if (!isElectronDesktop()) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const syncDesktopSession = async () => {
+      await resolveAndSyncDesktopAmbientPrefs();
+      if (!cancelled) {
+        await setDesktopAuthState(true);
+      }
+    };
+
+    void syncDesktopSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [status, isAuthenticated, isOverlayRoute, sessionUserKey]);
+
+  useEffect(() => {
+    const isAvenFullRoute =
+      pathname === "/aven" || pathname.startsWith("/dashboard/assistant");
+    void setHudSuppressed("aven-route", isAvenFullRoute);
+    return () => {
+      void setHudSuppressed("aven-route", false);
+    };
+  }, [pathname]);
+
+  // Client-side auth guard — redirect over-limit or unauthenticated users on protected pages
+  useEffect(() => {
+    if (status === "loading") return;
+    const isLimitReached = Boolean((session as any)?.deviceLimitReached);
+    if (isLimitReached && pathname !== "/device-limit" && pathname !== "/login") {
+      router.replace("/device-limit");
+      return;
+    }
     if (!isPublic && (status === "unauthenticated" || (status === "authenticated" && !session?.user))) {
       router.replace("/login");
     }
-  }, [status, session, isPublic, router]);
+  }, [status, session, isPublic, pathname, router]);
 
   // For Desktop HUD and Right-Edge Tray overlays, ensure 100% transparent background
   if (pathname === "/hud" || pathname === "/tray") {

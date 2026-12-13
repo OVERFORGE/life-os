@@ -15,7 +15,7 @@ try {
   AndroidImportance = notifeeModule.AndroidImportance;
   AndroidVisibility = notifeeModule.AndroidVisibility;
   AlarmType = notifeeModule.AlarmType;
-} catch (_) {}
+} catch (_) { }
 
 export const REMINDER_CHANNEL_ID = 'lifeos_reminder_channel';
 export const CHECKIN_CHANNEL_ID = 'energyCheckinSchedule';
@@ -27,12 +27,12 @@ export async function ensureCheckinChannel() {
       id: CHECKIN_CHANNEL_ID,
       name: 'LifeOS Energy Check-Ins',
       importance: AndroidImportance ? AndroidImportance.HIGH : 4,
-      visibility: AndroidVisibility ? AndroidVisibility.PUBLIC : 1,
+      visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : 0,
       vibration: true,
       vibrationPattern: [0, 200, 150, 200],
       sound: 'default',
       lights: true,
-      lightColor: '#00F0FF',
+      lightColor: '#D98B2B',
     });
   } catch (e) {
     console.warn('[notifications] Failed to create checkin channel:', e);
@@ -46,12 +46,12 @@ export async function ensureReminderChannel() {
       id: REMINDER_CHANNEL_ID,
       name: 'LifeOS Task Reminders',
       importance: AndroidImportance ? AndroidImportance.HIGH : 4,
-      visibility: AndroidVisibility ? AndroidVisibility.PUBLIC : 1,
+      visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : 0,
       vibration: true,
       vibrationPattern: [0, 300, 200, 300],
       sound: 'default',
       lights: true,
-      lightColor: '#00F0FF',
+      lightColor: '#D98B2B',
     });
   } catch (e) {
     console.warn('[notifications] Failed to create reminder channel:', e);
@@ -74,7 +74,8 @@ export async function registerForPushNotificationsAsync() {
       name: 'default',
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#E8414A',
+      lightColor: '#D98B2B',
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
     });
     await ensureReminderChannel();
     await ensureCheckinChannel();
@@ -90,7 +91,7 @@ export async function registerForPushNotificationsAsync() {
     if (notifee) {
       try {
         await notifee.requestPermission();
-      } catch (_) {}
+      } catch (_) { }
     }
     if (finalStatus !== 'granted') {
       console.log('Failed to get notification permissions');
@@ -103,16 +104,56 @@ export async function registerForPushNotificationsAsync() {
 
 import { fetchWithAuth } from './api';
 
+export async function registerDevicePushTokenAsync(): Promise<string | null> {
+  if (Platform.OS !== 'android' || !Device.isDevice) {
+    return null;
+  }
+  try {
+    const tokenResult = await Notifications.getDevicePushTokenAsync();
+    const pushToken = typeof tokenResult?.data === 'string' ? tokenResult.data : '';
+    if (!pushToken) {
+      return null;
+    }
+
+    const res = await fetchWithAuth('/devices/push-token', {
+      method: 'POST',
+      body: JSON.stringify({
+        platform: 'ANDROID',
+        pushToken,
+        deviceName: Device.modelName || 'Android Device',
+        appVersion: '1.0.0',
+      }),
+    });
+    if (!res.ok) {
+      console.warn('[notifications] Failed to register FCM push token with backend:', res.status);
+    }
+    return pushToken;
+  } catch (err) {
+    // Graceful when Firebase google-services.json is not yet configured in local builds
+    console.warn('[notifications] Native push token unavailable:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 export async function scheduleDailyReminder() {
-  // Clear existings to prevent duplicates
-  await Notifications.cancelAllScheduledNotificationsAsync();
-  
+  // Targeted cancellation so task/checkin schedules are preserved
+  const existing = await Notifications.getAllScheduledNotificationsAsync();
+  for (const item of existing) {
+    if (
+      item.identifier === 'lifeos-daily-log' ||
+      item.identifier === 'lifeos-weight-reminder'
+    ) {
+      await Notifications.cancelScheduledNotificationAsync(item.identifier).catch(() => { });
+    }
+  }
+
   // Schedule 12 AM daily reminder
   await Notifications.scheduleNotificationAsync({
+    identifier: 'lifeos-daily-log',
     content: {
-      title: "Daily Log Reminder 🌙",
-      body: "Did you hit your goals today? Open LifeOS to log your progress before you sleep.",
-      data: { route: '/checkin' },
+      title: 'Daily Log Reminder',
+      body: 'Did you hit your goals today? Open LifeOS to log your progress before you sleep.',
+      data: { route: '/(stack)/activity' },
       sound: true,
     },
     trigger: {
@@ -128,16 +169,17 @@ export async function scheduleDailyReminder() {
     if (res.ok) {
       const data = await res.json();
       const prefs = data.preferences || {};
-      
+
       if (prefs.weightReminderEnabled !== false) {
         // Weekday starts from 1 (Sunday) in Expo Notifications
-        const day = (prefs.weightReminderDay ?? 0) + 1; 
+        const day = (prefs.weightReminderDay ?? 0) + 1;
         const hour = prefs.weightReminderHour ?? 9;
 
         await Notifications.scheduleNotificationAsync({
+          identifier: 'lifeos-weight-reminder',
           content: {
-            title: "Time for a Weigh-in",
-            body: "Consistent tracking helps LifeOS adapt your maintenance calories. Log your weight now!",
+            title: 'Time for a Weigh-in',
+            body: 'Consistent tracking helps LifeOS adapt your maintenance calories. Log your weight now.',
             data: { route: '/(dashboard)/health' },
             sound: true,
           },
@@ -172,14 +214,16 @@ export async function scheduleTaskReminders(task: {
   // If no explicit reminders, but task has dueDate and dueTime, derive reminder timestamp
   if (reminderList.length === 0 && task.dueDate && task.dueTime) {
     try {
-      const dueMatch = String(task.dueTime).match(/^(\d{1,2}):(\d{2})$/);
+      const dueMatch = String(task.dueTime).trim().match(/^(\d{1,2}):(\d{2})$/);
       if (dueMatch) {
-        const localDate = new Date(`${task.dueDate}T${task.dueTime}:00`);
+        const paddedHour = dueMatch[1].padStart(2, '0');
+        const paddedMin = dueMatch[2].padStart(2, '0');
+        const localDate = new Date(`${task.dueDate}T${paddedHour}:${paddedMin}:00`);
         if (!isNaN(localDate.getTime())) {
           reminderList.push(localDate.toISOString());
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   if (reminderList.length === 0) return;
@@ -192,99 +236,113 @@ export async function scheduleTaskReminders(task: {
       for (let i = 0; i < 10; i++) {
         await notifee.cancelNotification(`task-${task._id}-reminder-${i}`);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   for (let i = 0; i < reminderList.length; i++) {
     const reminderDate = new Date(reminderList[i]);
-    if (reminderDate <= now) continue; // skip past reminders
+    if (isNaN(reminderDate.getTime()) || reminderDate <= now) continue; // skip invalid/past reminders
 
     const minutesUntil = Math.round((reminderDate.getTime() - now.getTime()) / 60000);
     const timeLabel = reminderDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const notifId = `task-${task._id}-reminder-${i}`;
+    let scheduledViaNotifee = false;
 
-    // 1. Primary Android Delivery: Notifee Exact Alarm Trigger
+    // 1. Primary Android Delivery: Notifee Exact Alarm Trigger (no duplicate Expo trigger when active)
     if (notifee && Platform.OS === 'android') {
+      const notifPayload = {
+        id: notifId,
+        title: task.title,
+        body: minutesUntil <= 2
+          ? 'Scheduled focus time — ready to start?'
+          : `Due at ${timeLabel} — scheduled focus block`,
+        android: {
+          channelId: REMINDER_CHANNEL_ID,
+          importance: AndroidImportance ? AndroidImportance.HIGH : 4,
+          priority: 'high',
+          visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : 0,
+          smallIcon: 'notification_icon',
+          color: '#D98B2B',
+          pressAction: {
+            id: 'default',
+            launchActivity: 'default',
+          },
+          actions: [
+            {
+              title: 'Start',
+              pressAction: {
+                id: 'ACTION_START',
+              },
+            },
+            {
+              title: '+15m',
+              pressAction: {
+                id: 'ACTION_EXTEND',
+              },
+            },
+          ],
+          sound: 'default',
+          vibrationPattern: [0, 300, 200, 300],
+          lightColor: '#D98B2B',
+        },
+        data: {
+          route: `/(dashboard)/tools/tasks/${task._id}`,
+          taskId: task._id,
+          entityId: task._id,
+          idempotencySeed: task._id,
+          plannedDurationMinutes: String((task as any).metadata?.estimatedDuration || 15),
+        },
+      };
+
       try {
         await ensureReminderChannel();
-        await notifee.createTriggerNotification(
-          {
-            id: `task-${task._id}-reminder-${i}`,
-            title: task.title,
-            body: minutesUntil <= 2
-              ? `Scheduled focus time — ready to start?`
-              : `Due at ${timeLabel} — scheduled focus block`,
-            android: {
-              channelId: REMINDER_CHANNEL_ID,
-              importance: AndroidImportance ? AndroidImportance.HIGH : 4,
-              priority: 'high',
-              smallIcon: 'notification_icon',
-              color: '#00F0FF',
-              pressAction: {
-                id: 'default',
-                launchActivity: 'default',
-              },
-              actions: [
-                {
-                  title: 'Start',
-                  pressAction: {
-                    id: 'ACTION_START',
-                  },
-                },
-                {
-                  title: '+15m',
-                  pressAction: {
-                    id: 'ACTION_EXTEND',
-                  },
-                },
-              ],
-              sound: 'default',
-              vibrationPattern: [0, 300, 200, 300],
-              lightColor: '#00F0FF',
-            },
-            data: {
-              route: '/(dashboard)/tools/tasks',
-              taskId: task._id,
-              entityId: task._id,
-              idempotencySeed: task._id,
-              plannedDurationMinutes: String((task as any).metadata?.estimatedDuration || 15),
-            },
+        await notifee.createTriggerNotification(notifPayload, {
+          type: TriggerType ? TriggerType.TIMESTAMP : 0,
+          timestamp: reminderDate.getTime(),
+          alarmManager: {
+            type: AlarmType ? AlarmType.SET_EXACT_AND_ALLOW_WHILE_IDLE : 3,
           },
-          {
+        });
+        scheduledViaNotifee = true;
+      } catch {
+        // Fallback when SCHEDULE_EXACT_ALARM is denied: retry inexact Notifee trigger
+        try {
+          await notifee.createTriggerNotification(notifPayload, {
             type: TriggerType ? TriggerType.TIMESTAMP : 0,
             timestamp: reminderDate.getTime(),
-            alarmManager: {
-              type: AlarmType ? AlarmType.SET_EXACT_AND_ALLOW_WHILE_IDLE : 3,
-            },
-          }
-        );
-      } catch (err) {
-        console.warn('[notifications] Notifee trigger scheduling failed:', err);
+          });
+          scheduledViaNotifee = true;
+        } catch (err) {
+          console.warn('[notifications] Notifee trigger scheduling failed, falling back to Expo:', err);
+        }
       }
     }
 
-    // 2. Secondary / Fallback Delivery: Expo Notifications
-    try {
-      await Notifications.scheduleNotificationAsync({
-        identifier: `task-${task._id}-reminder-${i}`,
-        content: {
-          title: task.title,
-          body: minutesUntil <= 2
-            ? `Scheduled focus time — ready to start?`
-            : `Due at ${timeLabel} — scheduled focus block`,
-          data: {
-            route: '/(dashboard)/tools/tasks',
-            taskId: task._id,
-            entityId: task._id,
-            idempotencySeed: task._id,
+    // 2. Fallback / iOS Delivery: Expo Notifications ONLY when Notifee did not schedule
+    if (!scheduledViaNotifee) {
+      try {
+        await Notifications.scheduleNotificationAsync({
+          identifier: notifId,
+          content: {
+            title: task.title,
+            body: minutesUntil <= 2
+              ? 'Scheduled focus time — ready to start?'
+              : `Due at ${timeLabel} — scheduled focus block`,
+            data: {
+              route: `/(dashboard)/tools/tasks/${task._id}`,
+              taskId: task._id,
+              entityId: task._id,
+              idempotencySeed: task._id,
+            },
+            sound: true,
           },
-          sound: true,
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: reminderDate,
-        },
-      });
-    } catch (_) {}
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: reminderDate,
+          },
+        });
+      } catch (_) { }
+    }
   }
 }
 
@@ -331,10 +389,19 @@ export async function scheduleAllTaskReminders() {
           await Notifications.cancelScheduledNotificationAsync(n.identifier);
         }
       }
-    } catch (_) {}
+    } catch (_) { }
+
+    // Enforce iOS 64 local notification ceiling cleanly (leave room for daily/weight/checkin schedules)
+    const tasksToSchedule =
+      Platform.OS === 'ios'
+        ? allTasks
+          .filter((t) => t.status === 'pending' && t.dueDate)
+          .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)))
+          .slice(0, 45)
+        : allTasks;
 
     // Re-schedule for each pending task
-    for (const task of allTasks) {
+    for (const task of tasksToSchedule) {
       if (task.status !== 'pending') continue;
       await scheduleTaskReminders(task);
     }
@@ -361,7 +428,8 @@ export async function scheduleCheckinSlots(
   const nowMs = Date.now();
   await ensureCheckinChannel();
 
-  for (const slot of slots) {
+  const cappedSlots = Platform.OS === 'ios' ? slots.slice(0, 12) : slots;
+  for (const slot of cappedSlots) {
     const notifId = `checkin-${date}-${slot.slotIndex}`;
     const isActive = slot.status === 'PENDING' || slot.status === 'SNOOZED';
 
@@ -369,11 +437,11 @@ export async function scheduleCheckinSlots(
       if (notifee && Platform.OS === 'android') {
         try {
           await notifee.cancelNotification(notifId);
-        } catch (_) {}
+        } catch (_) { }
       }
       try {
         await Notifications.cancelScheduledNotificationAsync(notifId);
-      } catch (_) {}
+      } catch (_) { }
       continue;
     }
 
@@ -390,57 +458,70 @@ export async function scheduleCheckinSlots(
           ? 'Wrap up your day: overall mood & strain (1–5).'
           : 'Quick pulse: what is your energy level right now (1–5)?';
 
+    // Deduplicated scheduling: Notifee on Android, Expo fallback elsewhere
+    let scheduledViaNotifee = false;
     if (notifee && Platform.OS === 'android') {
+      const checkinPayload = {
+        id: notifId,
+        title,
+        body,
+        android: {
+          channelId: CHECKIN_CHANNEL_ID,
+          importance: AndroidImportance ? AndroidImportance.HIGH : 4,
+          priority: 'high',
+          visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : 0,
+          smallIcon: 'notification_icon',
+          color: '#D98B2B',
+          pressAction: { id: 'default', launchActivity: 'default' },
+          sound: 'default',
+        },
+        data: {
+          route: '/(dashboard)/tools/daily-log',
+          date,
+          slotIndex: String(slot.slotIndex),
+          kind: slot.kind,
+        },
+      };
+
       try {
-        await notifee.createTriggerNotification(
-          {
-            id: notifId,
-            title,
-            body,
-            android: {
-              channelId: CHECKIN_CHANNEL_ID,
-              importance: AndroidImportance ? AndroidImportance.HIGH : 4,
-              priority: 'high',
-              smallIcon: 'notification_icon',
-              color: '#00F0FF',
-              pressAction: { id: 'default', launchActivity: 'default' },
-              sound: 'default',
-            },
-            data: {
-              route: '/checkin',
-              date,
-              slotIndex: String(slot.slotIndex),
-              kind: slot.kind,
-            },
+        await notifee.createTriggerNotification(checkinPayload, {
+          type: TriggerType ? TriggerType.TIMESTAMP : 0,
+          timestamp: slot.scheduledAtUtc,
+          alarmManager: {
+            type: AlarmType ? AlarmType.SET_EXACT_AND_ALLOW_WHILE_IDLE : 3,
           },
-          {
+        });
+        scheduledViaNotifee = true;
+      } catch {
+        try {
+          await notifee.createTriggerNotification(checkinPayload, {
             type: TriggerType ? TriggerType.TIMESTAMP : 0,
             timestamp: slot.scheduledAtUtc,
-            alarmManager: {
-              type: AlarmType ? AlarmType.SET_EXACT_AND_ALLOW_WHILE_IDLE : 3,
-            },
-          }
-        );
-      } catch (err) {
-        console.warn('[notifications] Failed to schedule Notifee checkin trigger:', err);
+          });
+          scheduledViaNotifee = true;
+        } catch (err) {
+          console.warn('[notifications] Failed to schedule Notifee checkin trigger:', err);
+        }
       }
     }
 
-    try {
-      await Notifications.scheduleNotificationAsync({
-        identifier: notifId,
-        content: {
-          title,
-          body,
-          data: { route: '/checkin', date, slotIndex: slot.slotIndex, kind: slot.kind },
-          sound: true,
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: new Date(slot.scheduledAtUtc),
-        },
-      });
-    } catch (_) {}
+    if (!scheduledViaNotifee) {
+      try {
+        await Notifications.scheduleNotificationAsync({
+          identifier: notifId,
+          content: {
+            title,
+            body,
+            data: { route: '/(dashboard)/tools/daily-log', date, slotIndex: slot.slotIndex, kind: slot.kind },
+            sound: true,
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: new Date(slot.scheduledAtUtc),
+          },
+        });
+      } catch (_) { }
+    }
   }
 }
 

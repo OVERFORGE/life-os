@@ -30,9 +30,9 @@ export async function POST(req: NextRequest) {
 
     await connectDB();
 
-    const envelope = (await req.json()) as ISurfaceActionEnvelope;
+    const rawBody = (await req.json().catch(() => null)) as Record<string, any> | null;
 
-    if (!envelope || !envelope.actionType || !envelope.idempotencyKey) {
+    if (!rawBody || !rawBody.actionType || !rawBody.idempotencyKey) {
       return apiError(
         "Invalid action envelope: actionType and idempotencyKey are required",
         "VALIDATION_ERROR",
@@ -40,7 +40,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if ((envelope as any).userId && String((envelope as any).userId) !== String(userId)) {
+    // Canonical envelope + defensive legacy APK fallback (surfaceType/parameters -> sourceSurface/payload)
+    const envelope: ISurfaceActionEnvelope = {
+      sourceSurface: (rawBody.sourceSurface || rawBody.surfaceType || "ANDROID_WIDGET") as any,
+      actionType: rawBody.actionType,
+      entityId: rawBody.entityId || "active_entity",
+      timestampMs: typeof rawBody.timestampMs === "number" ? rawBody.timestampMs : Date.now(),
+      idempotencyKey: rawBody.idempotencyKey,
+      observedProjectionVersion:
+        typeof rawBody.observedProjectionVersion === "number" ? rawBody.observedProjectionVersion : 1,
+      payload: rawBody.payload ?? rawBody.parameters ?? {},
+      clientSessionToken:
+        typeof rawBody.clientSessionToken === "string" ? rawBody.clientSessionToken : "",
+    };
+
+    if (rawBody.userId && String(rawBody.userId) !== String(userId)) {
       return apiError("Forbidden: Caller userId does not match authenticated session", "FORBIDDEN", 403);
     }
 

@@ -2,7 +2,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useSafeFocusEffect } from '../../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../../utils/api';
 import { ArrowLeft, Plus } from 'lucide-react-native';
 
@@ -28,10 +28,36 @@ export default function GoalsListScreen() {
 
       const pressureMap = new Map((pressureData?.suggestions || []).map((s: any) => [s.goalId, s]));
 
-      const merged = goalsData.map((g: any) => ({
-        ...g,
-        pressure: pressureMap.get(g._id)?.pressure || null,
-      }));
+      const merged = goalsData.map((g: any) => {
+        const suggestion: any = pressureMap.get(g._id);
+        const rawScore =
+          suggestion?.pressureScore ??
+          suggestion?.pressure?.score ??
+          g.stats?.pressureScore ??
+          g.pressure?.score ??
+          null;
+        const derivedStatus =
+          suggestion?.pressure?.status ||
+          (typeof rawScore === 'number' && rawScore >= 0.75
+            ? 'overloaded'
+            : typeof rawScore === 'number' && rawScore >= 0.55
+              ? 'elevated'
+              : g.pressure?.status || 'aligned');
+        return {
+          ...g,
+          pressure:
+            suggestion || rawScore !== null
+              ? {
+                  ...(suggestion?.pressure || g.pressure || {}),
+                  score: rawScore,
+                  pressureScore: rawScore,
+                  status: derivedStatus,
+                  recommendedAction: suggestion?.recommendedAction,
+                  reason: suggestion?.reason,
+                }
+              : g.pressure || null,
+        };
+      });
 
       setGoals(merged);
     } catch (e) {
@@ -40,7 +66,7 @@ export default function GoalsListScreen() {
     setLoading(false);
   }, []);
 
-  useSafeFocusEffect(useCallback(() => { loadGoals(); }, [loadGoals]));
+  useFocusCallback(useCallback(() => { loadGoals(); }, [loadGoals]));
 
   async function bootstrap() {
     setBootstrapping(true);

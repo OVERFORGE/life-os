@@ -7,6 +7,27 @@ export interface StateChangeBroadcastPayload {
   data?: unknown;
 }
 
+export interface DesktopRuntimeInfo {
+  isPackaged: boolean;
+  authPort: number;
+  authScheme: string;
+  webUrl: string;
+}
+
+export interface DesktopVoiceModelsBridge {
+  getStatus: () => Promise<any>;
+  download: (target: "stt" | "tts" | "all") => Promise<any>;
+  cancel: (target: "stt" | "tts" | "all") => Promise<any>;
+  remove: (id: "stt" | "tts") => Promise<any>;
+  transcribe: (wavBase64: string) => Promise<{ text: string; durationMs: number }>;
+  synthesize: (text: string, voiceId?: string) => Promise<{ wavBase64: string; voice: string }>;
+}
+
+export interface DesktopAmbientPrefs {
+  wakeWordEnabled: boolean;
+  hudEnabled: boolean;
+}
+
 export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   toggleHud: (force?: boolean) => Promise<void>;
@@ -14,6 +35,11 @@ export interface DesktopBridge {
   setConversationActive: (active: boolean) => Promise<void>;
   setHudEnabled: (enabled: boolean) => Promise<boolean>;
   isHudEnabled: () => Promise<boolean>;
+  getAmbientPrefs: () => Promise<DesktopAmbientPrefs>;
+  setAmbientPrefs: (prefs: Partial<DesktopAmbientPrefs>) => Promise<DesktopAmbientPrefs>;
+  setAuthState: (authenticated: boolean) => Promise<void>;
+  setHudSuppressed: (source: string, suppressed: boolean) => Promise<void>;
+  getRuntimeInfo: () => Promise<DesktopRuntimeInfo>;
   setTrayNudgeVisible: (visible: boolean, height?: number) => Promise<void>;
   focusMainWindow: () => Promise<void>;
   broadcastStateChange: (payload: StateChangeBroadcastPayload) => Promise<void>;
@@ -30,6 +56,7 @@ export interface DesktopBridge {
   maximizeWindow: () => Promise<void>;
   closeWindow: () => Promise<void>;
   isMaximized: () => Promise<boolean>;
+  voiceModels: DesktopVoiceModelsBridge;
 }
 
 const desktopBridge: DesktopBridge = {
@@ -39,6 +66,13 @@ const desktopBridge: DesktopBridge = {
   setConversationActive: (active: boolean) => ipcRenderer.invoke("desktop:set-conversation-active", active),
   setHudEnabled: (enabled: boolean) => ipcRenderer.invoke("desktop:set-hud-enabled", enabled),
   isHudEnabled: () => ipcRenderer.invoke("desktop:is-hud-enabled"),
+  getAmbientPrefs: () => ipcRenderer.invoke("desktop:get-ambient-prefs"),
+  setAmbientPrefs: (prefs: Partial<DesktopAmbientPrefs>) =>
+    ipcRenderer.invoke("desktop:set-ambient-prefs", prefs),
+  setAuthState: (authenticated: boolean) => ipcRenderer.invoke("desktop:set-auth-state", authenticated),
+  setHudSuppressed: (source: string, suppressed: boolean) =>
+    ipcRenderer.invoke("desktop:set-hud-suppressed", source, suppressed),
+  getRuntimeInfo: () => ipcRenderer.invoke("desktop:get-runtime-info"),
   setTrayNudgeVisible: (visible: boolean, height?: number) =>
     ipcRenderer.invoke("desktop:set-tray-nudge-visible", visible, height),
   focusMainWindow: () => ipcRenderer.invoke("desktop:focus-main-window"),
@@ -78,7 +112,17 @@ const desktopBridge: DesktopBridge = {
   maximizeWindow: () => ipcRenderer.invoke("desktop:maximize"),
   closeWindow: () => ipcRenderer.invoke("desktop:close"),
   isMaximized: () => ipcRenderer.invoke("desktop:is-maximized"),
+  voiceModels: {
+    getStatus: () => ipcRenderer.invoke("desktop:voice-models-status"),
+    download: (target: "stt" | "tts" | "all") =>
+      ipcRenderer.invoke("desktop:voice-models-download", target),
+    cancel: (target: "stt" | "tts" | "all") =>
+      ipcRenderer.invoke("desktop:voice-models-cancel", target),
+    remove: (id: "stt" | "tts") => ipcRenderer.invoke("desktop:voice-models-remove", id),
+    transcribe: (wavBase64: string) => ipcRenderer.invoke("desktop:voice-transcribe", wavBase64),
+    synthesize: (text: string, voiceId?: string) =>
+      ipcRenderer.invoke("desktop:voice-synthesize", text, voiceId),
+  },
 };
 
 contextBridge.exposeInMainWorld("lifeosDesktop", desktopBridge);
-

@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { SseStreamParser } from "../chat/sseStreamParser";
 import { encodeAudioBlobToWav16k } from "./audioWav";
 import { getCacheEntry } from "@/lib/clientCache";
+import { base64ToWavBlob, blobToBase64 } from "@/lib/voiceModelsClient";
 
 export type VoiceStatus =
   | "idle"
@@ -209,7 +210,7 @@ export function useRealtimeVoice({
     activeStatusRef.current = status;
   }, [status]);
 
-  const handleBargeInRef = useRef<(text?: string) => void>(() => {});
+  const handleBargeInRef = useRef<(text?: string) => void>(() => { });
 
   /**
    * Stop any playing audio, clear queue, and release object URLs
@@ -219,20 +220,20 @@ export function useRealtimeVoice({
       try {
         reusableAudioRef.current.pause();
         reusableAudioRef.current.removeAttribute("src");
-      } catch (_) {}
+      } catch (_) { }
     }
 
     audioQueueRef.current.forEach((url) => {
       try {
         URL.revokeObjectURL(url);
-      } catch (_) {}
+      } catch (_) { }
     });
 
     pendingTTSSlotsRef.current.forEach((url) => {
       if (url) {
         try {
           URL.revokeObjectURL(url);
-        } catch (_) {}
+        } catch (_) { }
       }
     });
 
@@ -266,7 +267,7 @@ export function useRealtimeVoice({
         mediaRecorderRef.current.ondataavailable = null;
         mediaRecorderRef.current.onstop = null;
         mediaRecorderRef.current.stop();
-      } catch (_) {}
+      } catch (_) { }
     }
 
     recordedChunksRef.current = [];
@@ -292,7 +293,7 @@ export function useRealtimeVoice({
       if (speechRecognitionRef.current) {
         try {
           speechRecognitionRef.current.start();
-        } catch (_) {}
+        } catch (_) { }
       }
 
       activeStatusRef.current = "listening";
@@ -319,7 +320,7 @@ export function useRealtimeVoice({
         oldRecorder.ondataavailable = null;
         oldRecorder.onstop = null;
         oldRecorder.stop();
-      } catch (_) {}
+      } catch (_) { }
     }
 
     recordedChunksRef.current = [];
@@ -337,7 +338,7 @@ export function useRealtimeVoice({
       };
       recorder.start(100);
       mediaRecorderRef.current = recorder;
-    } catch (_) {}
+    } catch (_) { }
   }, []);
 
   /**
@@ -402,14 +403,14 @@ export function useRealtimeVoice({
         };
         recorder.start(100);
         mediaRecorderRef.current = recorder;
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // Ensure live speech recognition is active for real-time conversational barge-in
     if (speechRecognitionRef.current) {
       try {
         speechRecognitionRef.current.start();
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const nextAudioUrl = audioQueueRef.current.shift()!;
@@ -425,7 +426,7 @@ export function useRealtimeVoice({
       lastPlaybackEndedAtRef.current = performance.now();
       try {
         URL.revokeObjectURL(nextAudioUrl);
-      } catch (_) {}
+      } catch (_) { }
       playNextInQueue();
     };
 
@@ -434,7 +435,7 @@ export function useRealtimeVoice({
       console.warn("[VOICE] Audio playback error for segment:", e);
       try {
         URL.revokeObjectURL(nextAudioUrl);
-      } catch (_) {}
+      } catch (_) { }
       playNextInQueue();
     };
 
@@ -477,7 +478,26 @@ export function useRealtimeVoice({
 
       inFlightTTSCountRef.current++;
       try {
-        console.log(`[VOICE_TTS] Synthesizing [${index}]: "${clean}"`);
+        console.log(`[VOICE_TTS] Synthesizing [${index}] (${localVoiceRef.current}): "${clean}"`);
+
+        // 1. Prefer native Electron local Kokoro TTS via IPC when not forced to cloud
+        const desktopVoice =
+          typeof window !== "undefined" ? window.lifeosDesktop?.voiceModels : null;
+        if (enginePreferenceRef.current !== "cloud" && desktopVoice) {
+          try {
+            const localRes = await desktopVoice.synthesize(clean, localVoiceRef.current);
+            if (signal?.aborted) return;
+            const localBlob = base64ToWavBlob(localRes.wavBase64);
+            setActiveEngine("local");
+            const audioUrl = URL.createObjectURL(localBlob);
+            pendingTTSSlotsRef.current.set(index, audioUrl);
+            drainOrderedSlots();
+            return;
+          } catch {
+            // Fall through to cloud/server TTS if local TTS isn't installed yet
+          }
+        }
+
         const cachedProfile = getCacheEntry<{ name?: string; preferences?: { phoneticName?: string } }>("settings:profile")?.data;
         const params = new URLSearchParams({
           text: clean,
@@ -590,7 +610,7 @@ export function useRealtimeVoice({
             if (errData?.error?.message || errData?.error) {
               errorDetail = errData.error.message || errData.error;
             }
-          } catch (_) {}
+          } catch (_) { }
           throw new Error(errorDetail);
         }
 
@@ -710,13 +730,13 @@ export function useRealtimeVoice({
         };
         recorder.start(100);
         mediaRecorderRef.current = recorder;
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (speechRecognitionRef.current) {
       try {
         speechRecognitionRef.current.start();
-      } catch (_) {}
+      } catch (_) { }
     }
 
     activeStatusRef.current = "listening";
@@ -795,7 +815,7 @@ export function useRealtimeVoice({
       if (speechRecognitionRef.current) {
         try {
           speechRecognitionRef.current.stop();
-        } catch (_) {}
+        } catch (_) { }
       }
 
       console.log(`[VOICE] Finalizing turn (manual: ${isManual})...`);
@@ -842,6 +862,26 @@ export function useRealtimeVoice({
           console.warn("[VOICE] WAV conversion skipped, using original blob:", wavErr);
         }
 
+        // 2a. Prefer native Electron local Whisper STT via IPC when WAV conversion succeeded
+        const desktopVoice =
+          typeof window !== "undefined" ? window.lifeosDesktop?.voiceModels : null;
+        if (enginePreferenceRef.current !== "cloud" && desktopVoice && filename.endsWith(".wav")) {
+          try {
+            const wavBase64 = await blobToBase64(uploadBlob);
+            const localRes = await desktopVoice.transcribe(wavBase64);
+            setActiveEngine("local");
+            const localText = (localRes.text || "").trim();
+            if (localText.length > 0) {
+              await processUserSpeech(localText);
+            } else {
+              resetListeningTurn();
+            }
+            return;
+          } catch {
+            // Fall through to cloud STT if local model is not installed
+          }
+        }
+
         const formData = new FormData();
         formData.append("file", uploadBlob, filename);
         formData.append("engine", enginePreferenceRef.current);
@@ -856,7 +896,7 @@ export function useRealtimeVoice({
           try {
             const errData = await res.json();
             if (errData?.error) errorMsg = errData.error;
-          } catch (_) {}
+          } catch (_) { }
           throw new Error(errorMsg);
         }
 
@@ -1034,7 +1074,7 @@ export function useRealtimeVoice({
         const audio = new Audio();
         audio.src =
           "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-        audio.play().catch(() => {});
+        audio.play().catch(() => { });
         reusableAudioRef.current = audio;
       }
 
@@ -1111,14 +1151,14 @@ export function useRealtimeVoice({
             ) {
               try {
                 recognition.start();
-              } catch (_) {}
+              } catch (_) { }
             }
           };
 
           try {
             recognition.start();
             speechRecognitionRef.current = recognition;
-          } catch (_) {}
+          } catch (_) { }
         } catch (recErr) {
           console.warn("[VOICE] SpeechRecognition init error:", recErr);
         }
@@ -1154,7 +1194,7 @@ export function useRealtimeVoice({
         speechRecognitionRef.current.onerror = null;
         speechRecognitionRef.current.onend = null;
         speechRecognitionRef.current.stop();
-      } catch (_) {}
+      } catch (_) { }
       speechRecognitionRef.current = null;
     }
 
@@ -1163,14 +1203,14 @@ export function useRealtimeVoice({
         mediaRecorderRef.current.ondataavailable = null;
         mediaRecorderRef.current.onstop = null;
         mediaRecorderRef.current.stop();
-      } catch (_) {}
+      } catch (_) { }
       mediaRecorderRef.current = null;
     }
 
     if (analyserRef.current) {
       try {
         analyserRef.current.disconnect();
-      } catch (_) {}
+      } catch (_) { }
       analyserRef.current = null;
     }
 
@@ -1182,7 +1222,7 @@ export function useRealtimeVoice({
     if (audioContextRef.current) {
       try {
         audioContextRef.current.close();
-      } catch (_) {}
+      } catch (_) { }
       audioContextRef.current = null;
     }
 

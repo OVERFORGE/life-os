@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Activity inbox"
+- assertVisible: "Activity & Attention"
+- tapOn: "Attention"
+- tapOn: "History"
+- tapOn: "All"

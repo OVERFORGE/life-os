@@ -2,14 +2,21 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity, RefreshControl, SafeAreaView } from 'react-native';
 import { useRouter } from 'expo-router';
+import { darkTheme, palette } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../utils/api';
+import { withAlpha } from '../../../utils/chartColors';
 import { ArrowLeft, Target, TrendingUp, Flame, Shield, AlertTriangle, ChevronDown, ChevronUp, Dumbbell, Activity } from 'lucide-react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 export default function GymProgressDashboard() {
@@ -94,7 +101,7 @@ export default function GymProgressDashboard() {
                       <Text style={{ color: C.text, fontWeight: '900', fontSize: 24 }}>{data.status}</Text>
                     </View>
                   </View>
-                  <View style={{ width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: getStatusColor(data.status), backgroundColor: `${getStatusColor(data.status)}1A` }}>
+                  <View style={{ width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: getStatusColor(data.status), backgroundColor: withAlpha(getStatusColor(data.status), 0.12) }}>
                     <Text style={{ color: '#FFFDFC', fontWeight: '900', fontSize: 24 }}>{data.score}</Text>
                   </View>
                 </View>

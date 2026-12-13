@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
+import path from "node:path";
 
 const nextConfig: NextConfig = {
   ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
+  output: "standalone",
+  outputFileTracingRoot: path.join(__dirname, "../.."),
   serverExternalPackages: [
     "@life-os/execution-kernel",
     "mongoose",

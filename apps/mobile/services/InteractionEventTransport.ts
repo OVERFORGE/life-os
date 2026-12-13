@@ -1,24 +1,81 @@
 /**
- * LifeOS Mobile Realtime Event Transport (Phase 3 / Step 3 V2.2)
- * 
+ * LifeOS Mobile Realtime Event Transport (Phase 2 Hardened V2.2)
+ *
  * Native-compatible Server-Sent Events (SSE) streaming transport for React Native.
- * Avoids browser-only WHATWG ReadableStream APIs by using React Native's XMLHttpRequest
- * incremental response parsing (readyState 3 / LOADING).
- * 
- * Step 3 V2.2 Enhancements:
- * - Injects Authorization: Bearer <mobileJwt> from AsyncStorage (Condition 1)
- * - Transmits Last-Event-ID for 5-point exact interval coverage replay
- * - Handles system.resync_required for authoritative snapshot rehydration
- * - Handles selective SWR invalidation tags
+ * Uses XMLHttpRequest incremental response parsing (readyState 3 / LOADING) with:
+ * - Complete `\n\n` / `\r\n\r\n` frame buffering across partial TCP/XHR chunks
+ * - Multi-line `data:` concatenation per WHATWG SSE specification
+ * - 512 KB `responseText` buffer ceiling with automatic `Last-Event-ID` reconnect rotation
+ * - SecureStore Bearer token injection via getSecureToken()
  */
 
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_URL } from '../utils/api';
 
 export interface TransportOptions {
   endpoint?: string;
   heartbeatTimeoutMs?: number;
   reconnectIntervalMs?: number;
+  maxResponseBufferBytes?: number;
+}
+
+const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024;
+
+export interface ParsedSseFrame {
+  eventType: string;
+  eventId: number | null;
+  rawData: string | null;
+}
+
+export function extractCompleteSseFrames(
+  incomingBuffer: string
+): { frames: ParsedSseFrame[]; remainder: string } {
+  const normalized = incomingBuffer.replace(/\r\n/g, '\n');
+  const boundaryIdx = normalized.lastIndexOf('\n\n');
+  if (boundaryIdx === -1) {
+    return { frames: [], remainder: normalized };
+  }
+
+  const completePart = normalized.slice(0, boundaryIdx);
+  const remainder = normalized.slice(boundaryIdx + 2);
+  const rawMessages = completePart.split(/\n{2,}/);
+  const frames: ParsedSseFrame[] = [];
+
+  for (const msg of rawMessages) {
+    const trimmed = msg.trim();
+    if (!trimmed) continue;
+
+    const lines = msg.split('\n');
+    let eventType = 'message';
+    let eventId: number | null = null;
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        eventType = line.slice(6).trim() || 'message';
+      } else if (line.startsWith('id:')) {
+        const parsed = parseInt(line.slice(3).trim(), 10);
+        if (!Number.isNaN(parsed)) {
+          eventId = parsed;
+        }
+      } else if (line.startsWith('data:')) {
+        // SSE spec: strip at most one leading space after "data:"
+        const value = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
+        dataLines.push(value);
+      }
+    }
+
+    const rawData = dataLines.length > 0 ? dataLines.join('\n') : null;
+    if (eventId !== null || rawData !== null || eventType !== 'message') {
+      frames.push({
+        eventType,
+        eventId,
+        rawData,
+      });
+    }
+  }
+
+  return { frames, remainder };
 }
 
 export class InteractionEventTransport {
@@ -28,51 +85,39 @@ export class InteractionEventTransport {
   private onInvalidationCallback: ((tags: string[]) => void) | null = null;
   private onResyncRequiredCallback: (() => void) | null = null;
   private lastProcessedIndex = 0;
+  private sseBuffer = '';
   private isExplicitlyClosed = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private endpoint: string;
-  private lastAcknowledgedSeq: number = 0;
+  private maxResponseBufferBytes: number;
+  private lastAcknowledgedSeq = 0;
 
   constructor(options: TransportOptions = {}) {
     this.endpoint = options.endpoint || '/surface/events';
+    this.maxResponseBufferBytes = options.maxResponseBufferBytes || DEFAULT_MAX_RESPONSE_BYTES;
   }
 
-  /**
-   * Registers callback for incoming projection updates.
-   */
   public onProjection(cb: (projection: any) => void): this {
     this.onProjectionCallback = cb;
     return this;
   }
 
-  /**
-   * Registers callback for transport connection status changes.
-   */
   public onStatus(cb: (status: 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED') => void): this {
     this.onStatusCallback = cb;
     return this;
   }
 
-  /**
-   * Registers callback for selective invalidation tags.
-   */
   public onInvalidation(cb: (tags: string[]) => void): this {
     this.onInvalidationCallback = cb;
     return this;
   }
 
-  /**
-   * Registers callback for full snapshot resync requests.
-   */
   public onResyncRequired(cb: () => void): this {
     this.onResyncRequiredCallback = cb;
     return this;
   }
 
-  /**
-   * Starts native SSE streaming via XMLHttpRequest with Bearer token authentication.
-   */
   public async connect(): Promise<void> {
     this.isExplicitlyClosed = false;
     this.cleanup();
@@ -81,18 +126,18 @@ export class InteractionEventTransport {
       const url = `${API_URL}${this.endpoint}`;
       this.xhr = new XMLHttpRequest();
       this.lastProcessedIndex = 0;
+      this.sseBuffer = '';
 
       this.xhr.open('GET', url, true);
       this.xhr.setRequestHeader('Accept', 'text/event-stream');
       this.xhr.setRequestHeader('Cache-Control', 'no-cache');
 
-      // Security Condition 1: Inject Bearer Token
-      const token = await AsyncStorage.getItem('user_token');
+      const { getSecureToken } = await import('../utils/secureSession');
+      const token = await getSecureToken();
       if (token) {
         this.xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       }
 
-      // Reconnect Token: Last-Event-ID
       if (this.lastAcknowledgedSeq > 0) {
         this.xhr.setRequestHeader('Last-Event-ID', String(this.lastAcknowledgedSeq));
       }
@@ -100,21 +145,28 @@ export class InteractionEventTransport {
       this.xhr.onreadystatechange = () => {
         if (!this.xhr) return;
 
-        // readyState 3 (LOADING) or 4 (DONE) has response text
         if (this.xhr.readyState === 3 || this.xhr.readyState === 4) {
           if (this.xhr.status === 200) {
             this.reconnectAttempts = 0;
             this.onStatusCallback?.('CONNECTED');
             this.processResponseText(this.xhr.responseText);
+
+            if (this.xhr && this.xhr.responseText.length >= this.maxResponseBufferBytes) {
+              // Rotate connection before unbounded XHR responseText growth stalls JS memory
+              this.cleanup();
+              if (!this.isExplicitlyClosed) {
+                void this.connect();
+              }
+              return;
+            }
           } else if (this.xhr.status === 401 || this.xhr.status === 403) {
-            // Authentication rejection
             this.onStatusCallback?.('DISCONNECTED');
             this.disconnect();
             return;
           }
         }
 
-        if (this.xhr.readyState === 4) {
+        if (this.xhr && this.xhr.readyState === 4) {
           if (!this.isExplicitlyClosed) {
             this.scheduleReconnect();
           }
@@ -134,69 +186,40 @@ export class InteractionEventTransport {
     }
   }
 
-  /**
-   * Incrementally parses incoming SSE stream chunks.
-   */
   private processResponseText(fullText: string): void {
     if (!fullText || fullText.length <= this.lastProcessedIndex) return;
 
     const newChunk = fullText.substring(this.lastProcessedIndex);
     this.lastProcessedIndex = fullText.length;
 
-    const messages = newChunk.split('\n\n');
-    for (const msg of messages) {
-      const trimmed = msg.trim();
-      if (!trimmed) continue;
+    const { frames, remainder } = extractCompleteSseFrames(this.sseBuffer + newChunk);
+    this.sseBuffer = remainder;
 
-      const lines = trimmed.split('\n');
-      let eventType = 'message';
-      let eventId: number | null = null;
-      let rawData: string | null = null;
-
-      for (const line of lines) {
-        if (line.startsWith(':')) {
-          // Keep-alive heartbeat ping or comment flush; ignore
-          continue;
-        }
-        if (line.startsWith('event: ')) {
-          eventType = line.slice(7).trim();
-        } else if (line.startsWith('id: ')) {
-          const parsed = parseInt(line.slice(4).trim(), 10);
-          if (!isNaN(parsed)) {
-            eventId = parsed;
-          }
-        } else if (line.startsWith('data: ')) {
-          rawData = line.slice(6).trim();
-        }
+    for (const frame of frames) {
+      if (frame.eventId !== null && frame.eventId > this.lastAcknowledgedSeq) {
+        this.lastAcknowledgedSeq = frame.eventId;
       }
 
-      if (eventId !== null && eventId > this.lastAcknowledgedSeq) {
-        this.lastAcknowledgedSeq = eventId;
-      }
-
-      if (eventType === 'system.resync_required') {
+      if (frame.eventType === 'system.resync_required') {
         this.onResyncRequiredCallback?.();
         continue;
       }
 
-      if (rawData) {
+      if (frame.rawData) {
         try {
-          const payload = JSON.parse(rawData);
-          if (payload.type === 'INVALIDATE' && Array.isArray(payload.tags)) {
+          const payload = JSON.parse(frame.rawData);
+          if (payload?.type === 'INVALIDATE' && Array.isArray(payload.tags)) {
             this.onInvalidationCallback?.(payload.tags);
-          } else if (payload.projection) {
+          } else if (payload?.projection) {
             this.onProjectionCallback?.(payload.projection);
           }
         } catch {
-          // Ignore non-JSON frames
+          // Ignore non-JSON SSE control frames
         }
       }
     }
   }
 
-  /**
-   * Schedules reconnection with exponential backoff.
-   */
   private scheduleReconnect(): void {
     if (this.isExplicitlyClosed) return;
     this.onStatusCallback?.('RECONNECTING');
@@ -206,7 +229,7 @@ export class InteractionEventTransport {
     this.reconnectAttempts++;
 
     this.reconnectTimer = setTimeout(() => {
-      this.connect();
+      void this.connect();
     }, delay);
   }
 
@@ -214,18 +237,19 @@ export class InteractionEventTransport {
     if (this.xhr) {
       try {
         this.xhr.abort();
-      } catch {}
+      } catch {
+        // Ignore abort errors
+      }
       this.xhr = null;
     }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.sseBuffer = '';
+    this.lastProcessedIndex = 0;
   }
 
-  /**
-   * Disconnects the transport.
-   */
   public disconnect(): void {
     this.isExplicitlyClosed = true;
     this.cleanup();

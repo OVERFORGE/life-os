@@ -11,7 +11,8 @@
 
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
-import { fetchWithAuth, API_URL } from '../utils/api';
+import { fetchWithAuth } from '../utils/api';
+import { WidgetSyncBridge } from './WidgetSyncBridge';
 import {
   ACTION_START,
   ACTION_DONE,
@@ -39,15 +40,16 @@ const CHANNEL_ACTIVE = 'lifeos_active_execution';
 const CHANNEL_PROPOSAL = 'lifeos_proposal_channel';
 export const ACTIVE_NOTIF_ID = 'lifeos-active-execution-notif';
 
-// Design System Red for Active Execution Surface
-const EXECUTION_RED = '#E8414A';
+// Warm Intelligence Amber for Active Execution Surface
+const EXECUTION_AMBER = '#D98B2B';
+const EXECUTION_RED = '#D98B2B';
 
 export class ActiveExecutionNotificationManager {
   private static instance: ActiveExecutionNotificationManager;
   private isStarted = false;
   private eventTransport: any = null;
 
-  private constructor() {}
+  private constructor() { }
 
   public static getInstance(): ActiveExecutionNotificationManager {
     if (!ActiveExecutionNotificationManager.instance) {
@@ -110,7 +112,7 @@ export class ActiveExecutionNotificationManager {
         id: CHANNEL_ACTIVE,
         name: 'LifeOS Active Execution',
         importance: AndroidImportance.HIGH,
-        visibility: AndroidVisibility.PUBLIC,
+        visibility: AndroidVisibility.PRIVATE,
         vibration: false,
         sound: undefined,
       });
@@ -119,7 +121,7 @@ export class ActiveExecutionNotificationManager {
         id: CHANNEL_PROPOSAL,
         name: 'LifeOS Schedule Proposals',
         importance: AndroidImportance.HIGH,
-        visibility: AndroidVisibility.PUBLIC,
+        visibility: AndroidVisibility.PRIVATE,
         vibration: true,
         sound: 'default',
       });
@@ -158,7 +160,7 @@ export class ActiveExecutionNotificationManager {
       this.eventTransport.disconnect();
     }
 
-    const { InteractionEventTransport } = await import('./InteractionEventTransport');
+    const { InteractionEventTransport } = require('./InteractionEventTransport');
     this.eventTransport = new InteractionEventTransport();
     this.eventTransport
       .onProjection(async (projection: any) => {
@@ -178,7 +180,6 @@ export class ActiveExecutionNotificationManager {
   public async syncWithProjection(projection: any): Promise<void> {
     // 1. Sync Native Android Widget
     try {
-      const { WidgetSyncBridge } = await import('./WidgetSyncBridge');
       await WidgetSyncBridge.getInstance().syncProjectionToWidget(projection);
     } catch (e) {
       console.warn('[ActiveExecutionNotificationManager] Widget sync error:', e);
@@ -206,7 +207,7 @@ export class ActiveExecutionNotificationManager {
         body: `${active.title} (${active.plannedDurationMinutes}m)`,
         android: {
           channelId: CHANNEL_PROPOSAL,
-          color: EXECUTION_RED,
+          color: EXECUTION_AMBER,
           visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : undefined,
           pressAction: { id: 'default' },
           actions: [
@@ -221,6 +222,41 @@ export class ActiveExecutionNotificationManager {
           ],
         },
         data: {
+          route: '/(tabs)/day',
+          entityId,
+          idempotencySeed: seed,
+          observedProjectionVersion: version,
+          plannedDurationMinutes: active.plannedDurationMinutes,
+        },
+      });
+      return;
+    }
+
+    // Condition 2B: PAUSED ("Paused · Resume when ready.")
+    if (active.status === 'PAUSED') {
+      await notifee.displayNotification({
+        id: ACTIVE_NOTIF_ID,
+        title: `Paused · ${active.title}`,
+        body: 'Tap Resume when ready to continue.',
+        android: {
+          channelId: CHANNEL_ACTIVE,
+          color: EXECUTION_AMBER,
+          ongoing: true,
+          visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : undefined,
+          pressAction: { id: 'default' },
+          actions: [
+            {
+              title: 'Resume',
+              pressAction: { id: 'ACTION_RESUME' },
+            },
+            {
+              title: 'Done',
+              pressAction: { id: ACTION_DONE },
+            },
+          ],
+        },
+        data: {
+          route: '/(tabs)/day',
           entityId,
           idempotencySeed: seed,
           observedProjectionVersion: version,
@@ -262,6 +298,7 @@ export class ActiveExecutionNotificationManager {
           ],
         },
         data: {
+          route: '/(tabs)/day',
           entityId,
           idempotencySeed: seed,
           observedProjectionVersion: version,
@@ -275,14 +312,9 @@ export class ActiveExecutionNotificationManager {
   }
 
   /**
-   * Dismisses the active notification and returns the device to silence.
+   * Dismisses the active notification without blindly overwriting widget presentation state.
    */
   public async cancelNotification(): Promise<void> {
-    try {
-      const { WidgetSyncBridge } = await import('./WidgetSyncBridge');
-      await WidgetSyncBridge.getInstance().syncProjectionToWidget({ interactionMode: 'SILENT' });
-    } catch {}
-
     if (!notifee || Platform.OS !== 'android') return;
     try {
       await notifee.cancelNotification(ACTIVE_NOTIF_ID);

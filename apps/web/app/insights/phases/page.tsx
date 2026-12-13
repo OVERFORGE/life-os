@@ -1,42 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { PhaseTimeline } from "@/features/insights/phases/components/PhaseTimeline";
+import { useRouter } from "next/navigation";
+import { PhasesAndErasPanel } from "@/features/insights/PhasesAndErasPanel";
 
 export default function PhasesPage() {
-  const [phases, setPhases] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    fetch("/api/insights/phases", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d) => {
-        console.log("PHASE API DATA:", d);
-        setPhases(d.timeline); // ✅ THIS IS THE REAL DATA
-      })
-      .catch((err) => {
-        console.error("Failed to load phases:", err);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, []);
-
-  if (loading) {
-    return <div className="p-6 text-gray-400">Loading phases...</div>;
-  }
+  const router = useRouter();
 
   return (
-    <div className="min-h-screen bg-[#161618] text-gray-100">
-      <div className="max-w-4xl mx-auto p-6 space-y-6">
-        <h1 className="text-2xl font-semibold">Your Life Timeline</h1>
-
-        <div className="text-sm text-gray-400 max-w-2xl">
-          This is a timeline of the phases your life has gone through, detected from your behavior patterns.
-          Each bar represents a chapter.
-        </div>
-
-        <PhaseTimeline phases={phases} />
+    <div className="min-h-screen bg-[#111113] text-[#F7F5F0]">
+      <div className="max-w-[1280px] mx-auto px-6 py-6 md:py-8">
+        <PhasesAndErasPanel
+          initialMode="phases"
+          backLabel="Back to Vitals"
+          onBack={() => router.push("/vitals")}
+        />
       </div>
     </div>
   );

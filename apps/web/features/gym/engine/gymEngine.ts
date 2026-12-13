@@ -19,6 +19,7 @@ import {
 } from "@life-os/execution-kernel";
 
 export interface LogSessionInput {
+  clientSessionId?: string;
   routineId?: string;
   splitDayName?: string;
   workoutType?: string;
@@ -73,14 +74,29 @@ export async function logSession(
   const workoutModel = options?.workoutModel || WorkoutSession;
   const outboxService = options?.outboxService || OutboxStorageService.getInstance();
 
+  const resolvedClientSessionId =
+    input.clientSessionId ||
+    (options?.clientMutationId && options.clientMutationId.startsWith('gym_') ? options.clientMutationId : undefined);
+
+  if (resolvedClientSessionId) {
+    const existing = await workoutModel.findOne({
+      userId: String(userId),
+      clientSessionId: resolvedClientSessionId,
+    });
+    if (existing) {
+      return { success: true, session: existing, newVersion: existing.version || 1 };
+    }
+  }
+
   const sessionId = new mongoose.Types.ObjectId();
   const occurredAt = input.date ? new Date(input.date) : new Date();
   const dateOnly = input.dateOnly || resolveDateOnly(occurredAt, input.timezone);
-  const clientMutationId = options?.clientMutationId || `mut_workout_${sessionId}_v1`;
+  const clientMutationId = options?.clientMutationId || resolvedClientSessionId || `mut_workout_${sessionId}_v1`;
   const diffHash = `diff_workout_${sessionId}_1`;
 
   const domainUpdates: Record<string, any> = {
     userId: String(userId),
+    ...(resolvedClientSessionId ? { clientSessionId: resolvedClientSessionId } : {}),
     routineId: input.routineId || undefined,
     splitDayName: input.splitDayName || "",
     workoutType: input.workoutType || "workout",

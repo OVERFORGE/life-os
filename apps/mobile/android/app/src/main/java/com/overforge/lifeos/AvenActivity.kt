@@ -5,17 +5,14 @@ import android.os.Bundle
 import android.util.Log
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import com.facebook.react.modules.core.DeviceEventManagerModule
 
 /**
- * AvenActivity
- * 
- * Sovereign Dedicated Android Surface for Aven (Voice & Text modes).
- * Runs in its own separate task (taskAffinity="com.overforge.lifeos.aven").
- * Completely isolated from MainActivity / LifeOS dashboard.
- * Presents a transparent window directly over the user's home screen or current app.
- * Direct DefaultReactActivityDelegate eliminates coroutine lifecycle crashes.
+ * Dedicated transparent Android surface for Aven (Voice & Text modes).
+ * Propagates updated summon mode across warm singleTask launches.
  */
 class AvenActivity : ReactActivity() {
 
@@ -43,6 +40,21 @@ class AvenActivity : ReactActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+
+        val nextMode = intent.getStringExtra("mode") ?: "voice"
+        try {
+            val reactContext = reactHost?.currentReactContext
+            if (reactContext != null) {
+                val params = Arguments.createMap().apply {
+                    putString("mode", nextMode)
+                }
+                reactContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit("AvenSurfaceModeChanged", params)
+            }
+        } catch (t: Throwable) {
+            Log.w("AvenActivity", "Failed propagating new intent mode: ${t.message}")
+        }
     }
 
     override fun onPause() {

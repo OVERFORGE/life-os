@@ -10,6 +10,8 @@ import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetchWithAuth } from '../utils/api';
+import { getSecureToken, getSecureUserId } from '../utils/secureSession';
+import { WidgetSyncBridge } from './WidgetSyncBridge';
 
 let notifee: any = null;
 let EventType: any = null;
@@ -26,6 +28,7 @@ export const ACTION_START = 'ACTION_START';
 export const ACTION_DONE = 'ACTION_DONE';
 export const ACTION_LATER = 'ACTION_LATER';
 export const ACTION_PAUSE = 'ACTION_PAUSE';
+export const ACTION_RESUME = 'ACTION_RESUME';
 export const ACTION_EXTEND = 'ACTION_EXTEND';
 
 export async function computeMobileIdempotencyKey(
@@ -74,11 +77,20 @@ export async function handleHeadlessNotificationAction(event: any): Promise<void
   if (notification?.id && notifee) {
     try {
       await notifee.cancelNotification(notification.id);
-    } catch (_) {}
+    } catch (_) { }
   }
 
-  const token = await AsyncStorage.getItem('user_token');
-  const userId = (await AsyncStorage.getItem('user_id')) || 'usr_mobile_active';
+  const [token, userId] = await Promise.all([getSecureToken(), getSecureUserId()]);
+  if (!token || !userId) {
+    console.warn('[HeadlessActionReceiver] Ignoring action without authenticated secure session');
+    return;
+  }
+
+  // Enforce tenant isolation when notification carries originating userId
+  if (typeof data.userId === 'string' && data.userId.length > 0 && data.userId !== userId) {
+    console.warn('[HeadlessActionReceiver] Ignoring cross-user notification action');
+    return;
+  }
 
   let actionType: string;
   let payload: any;
@@ -87,6 +99,11 @@ export async function handleHeadlessNotificationAction(event: any): Promise<void
     case ACTION_START:
       actionType = 'start_execution';
       payload = { startedAtMs: Date.now(), plannedDurationMinutes: Number(data.plannedDurationMinutes) || 30 };
+      break;
+
+    case ACTION_RESUME:
+      actionType = 'resume_execution';
+      payload = { resumedAtMs: Date.now(), plannedDurationMinutes: Number(data.plannedDurationMinutes) || 30 };
       break;
 
     case ACTION_DONE:
@@ -124,13 +141,16 @@ export async function handleHeadlessNotificationAction(event: any): Promise<void
     idempotencyKey,
     observedProjectionVersion: observedVersion,
     payload,
-    clientSessionToken: token || '',
   };
 
   try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     console.log('[HeadlessActionReceiver] Dispatching action:', actionType, idempotencyKey);
     const res = await fetchWithAuth('/kernel/dispatch', {
       method: 'POST',
+      headers: {
+        'x-timezone': tz,
+      },
       body: JSON.stringify(envelope),
     });
 
@@ -139,7 +159,7 @@ export async function handleHeadlessNotificationAction(event: any): Promise<void
       const executionResult = responseData?.data;
 
       // Update or dismiss notification based on authoritative reprojection
-      const { ActiveExecutionNotificationManager } = await import('./ActiveExecutionNotificationManager');
+      const { ActiveExecutionNotificationManager } = require('./ActiveExecutionNotificationManager');
       const manager = ActiveExecutionNotificationManager.getInstance();
 
       if (executionResult?.reprojection) {
@@ -150,11 +170,12 @@ export async function handleHeadlessNotificationAction(event: any): Promise<void
 
       // Also trigger widget sync to guarantee instant widget freshness
       try {
-        const { WidgetSyncBridge } = await import('./WidgetSyncBridge');
         await WidgetSyncBridge.getInstance().syncSurfaceStateWithBackend();
-      } catch (_) {}
+      } catch (_) { }
+    } else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+      console.warn('[HeadlessActionReceiver] Terminal client rejection from kernel, not queuing offline:', res.status);
     } else {
-      console.warn('[HeadlessActionReceiver] Ingress returned non-ok:', res.status);
+      console.warn('[HeadlessActionReceiver] Transient error from kernel, queuing offline:', res.status);
       await handleOfflineFallback(envelope, actionType);
     }
   } catch (err) {
@@ -169,7 +190,6 @@ export async function handleHeadlessNotificationAction(event: any): Promise<void
  */
 async function handleOfflineFallback(envelope: any, actionType: string): Promise<void> {
   try {
-    const { WidgetSyncBridge } = await import('./WidgetSyncBridge');
     const bridged = await WidgetSyncBridge.getInstance().enqueueCanonicalOfflineAction(envelope);
 
     if (!bridged) {
@@ -188,14 +208,14 @@ async function handleOfflineFallback(envelope: any, actionType: string): Promise
 
     // Update active notification to reflect truthful provisional state
     if (notifee) {
-      const { ACTIVE_NOTIF_ID } = await import('./ActiveExecutionNotificationManager');
+      const { ACTIVE_NOTIF_ID } = require('./ActiveExecutionNotificationManager');
       await notifee.displayNotification({
         id: ACTIVE_NOTIF_ID,
         title: 'Syncing…',
         body: 'Waiting for connection to confirm execution…',
         android: {
           channelId: 'lifeos_active_execution',
-          color: '#E8414A',
+          color: '#D98B2B',
           ongoing: true,
           onlyAlertOnce: true,
         },
@@ -211,31 +231,47 @@ async function handleOfflineFallback(envelope: any, actionType: string): Promise
  */
 export async function flushOfflineActionQueue(): Promise<number> {
   try {
-    const { WidgetSyncBridge } = await import('./WidgetSyncBridge');
-    if (Platform.OS === 'android') {
-      await WidgetSyncBridge.getInstance().scheduleQueueReplay();
-      const count = await WidgetSyncBridge.getInstance().getCanonicalOfflineQueueCount();
-      console.log(`[HeadlessActionReceiver] Triggered WorkManager replay for canonical queue (${count} pending)`);
-      return count;
-    }
-
     const queueKey = '@lifeos_offline_action_queue';
     const existing = await AsyncStorage.getItem(queueKey);
-    if (!existing) return 0;
-    const queue: any[] = JSON.parse(existing);
-    if (queue.length === 0) return 0;
+    const jsQueue: any[] = existing ? JSON.parse(existing) : [];
+
+    if (Platform.OS === 'android') {
+      // Promote any JS-stored fallback envelopes into native canonical store first
+      const unbridged: any[] = [];
+      for (const item of jsQueue) {
+        const bridged = await WidgetSyncBridge.getInstance().enqueueCanonicalOfflineAction(item.envelope);
+        if (!bridged) {
+          unbridged.push(item);
+        }
+      }
+      if (jsQueue.length > 0 && unbridged.length === 0) {
+        await AsyncStorage.removeItem(queueKey);
+      }
+      await WidgetSyncBridge.getInstance().scheduleQueueReplay();
+      const count = await WidgetSyncBridge.getInstance().getCanonicalOfflineQueueCount();
+      if (unbridged.length === 0) {
+        console.log(`[HeadlessActionReceiver] Triggered WorkManager replay for canonical queue (${count} pending)`);
+        return count;
+      }
+    }
+
+    if (jsQueue.length === 0) return 0;
 
     let committedCount = 0;
     const remaining: any[] = [];
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-    for (const item of queue) {
+    for (const item of jsQueue) {
       try {
         const res = await fetchWithAuth('/kernel/dispatch', {
           method: 'POST',
+          headers: {
+            'x-timezone': tz,
+          },
           body: JSON.stringify(item.envelope),
         });
-        if (res.ok) {
-          committedCount++;
+        if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) {
+          if (res.ok) committedCount++;
         } else {
           remaining.push(item);
         }

@@ -1,0 +1,9 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- assertVisible: "CURRENT CADENCE"
+- assertVisible: "SHORTCUTS"
+- tapOn:
+    label: "Customize Cockpit shortcuts"
+- assertVisible: "Save Shortcuts"
+- tapOn: "Dismiss"

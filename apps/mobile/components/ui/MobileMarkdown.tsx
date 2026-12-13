@@ -1,15 +1,25 @@
 import React from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Linking, StyleSheet, Image } from 'react-native';
+import { isSafeExternalUrl } from '../../utils/urlSafety';
+import { stripThinkTags } from '../../utils/thinkFilter';
+
+export { isSafeExternalUrl };
+
+export function safeOpenUrl(rawUrl: unknown): void {
+  if (!isSafeExternalUrl(rawUrl)) return;
+  Linking.openURL(rawUrl.trim()).catch(() => {});
+}
 
 interface MobileMarkdownProps {
   content: string;
 }
 
 export function MobileMarkdown({ content }: MobileMarkdownProps) {
-  if (!content) return null;
+  const sanitizedContent = stripThinkTags(content);
+  if (!sanitizedContent) return null;
 
   // Split into raw lines and group into logical blocks (tables, lists, headers, paragraphs, carousel)
-  const lines = content.split('\n');
+  const lines = sanitizedContent.split('\n');
   const blocks: Array<{ type: 'header' | 'table' | 'quote' | 'list' | 'text' | 'carousel'; data: any }> = [];
 
   let currentTable: string[] = [];
@@ -133,17 +143,21 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
         if (linkMatch) {
           const label = linkMatch[1];
           const url = linkMatch[2];
+          const safeLink = isSafeExternalUrl(url);
           parts.push(
-            <TouchableOpacity
-              key={`link-${match.index}`}
-              onPress={() => Linking.openURL(url).catch(() => {})}
-              activeOpacity={0.7}
-              style={{ marginHorizontal: 2 }}
-            >
-              <Text style={[baseStyle, { color: '#E8414A', fontWeight: '700', textDecorationLine: 'underline' }]}>
+            safeLink ? (
+              <Text
+                key={`link-${match.index}`}
+                onPress={() => safeOpenUrl(url)}
+                style={[baseStyle, { color: '#D98B2B', fontWeight: '700', textDecorationLine: 'underline' }]}
+              >
                 {label}
               </Text>
-            </TouchableOpacity>
+            ) : (
+              <Text key={`link-${match.index}`} style={baseStyle}>
+                {label}
+              </Text>
+            )
           );
         }
       } else if (token.startsWith('**') && token.endsWith('**')) {
@@ -310,13 +324,15 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
 
                       <View style={styles.carouselFooter}>
                         <Text style={styles.carouselPrice}>{card.price || ''}</Text>
-                        <TouchableOpacity
-                          onPress={() => Linking.openURL(card.actionUrl).catch(() => {})}
-                          style={styles.carouselButton}
-                          activeOpacity={0.8}
-                        >
-                          <Text style={styles.carouselButtonText}>{card.actionLabel || 'View'}</Text>
-                        </TouchableOpacity>
+                        {isSafeExternalUrl(card.actionUrl) ? (
+                          <TouchableOpacity
+                            onPress={() => safeOpenUrl(card.actionUrl)}
+                            style={styles.carouselButton}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.carouselButtonText}>{card.actionLabel || 'View'}</Text>
+                          </TouchableOpacity>
+                        ) : null}
                       </View>
                     </View>
                   </View>
@@ -361,7 +377,7 @@ const styles = StyleSheet.create({
     width: 5,
     height: 5,
     borderRadius: 2.5,
-    backgroundColor: '#E8414A',
+    backgroundColor: '#D98B2B',
     marginTop: 7,
     marginRight: 8,
   },
@@ -372,8 +388,8 @@ const styles = StyleSheet.create({
   },
   quoteCard: {
     borderLeftWidth: 3,
-    borderLeftColor: '#E8414A',
-    backgroundColor: 'rgba(232,65,74,0.06)',
+    borderLeftColor: '#D98B2B',
+    backgroundColor: 'rgba(217,139,43,0.08)',
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,

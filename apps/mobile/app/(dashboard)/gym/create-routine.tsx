@@ -4,6 +4,7 @@ import { View, Text, TouchableOpacity, ScrollView, TextInput, ActivityIndicator,
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ArrowLeft, Trash2, Plus, X, Search, Check, ChevronDown, ChevronUp, Image as ImageIcon, MessageSquare, ArrowUp, ArrowDown } from 'lucide-react-native';
 import { fetchWithAuth } from '../../../utils/api';
+import { uploadImageUri } from '../../../utils/mediaUpload';
 import Animated, { FadeInDown, SlideInDown } from 'react-native-reanimated';
 import * as ImagePicker from 'expo-image-picker';
 
@@ -159,25 +160,22 @@ export default function CreateRoutineScreen() {
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       quality: 0.7,
-      base64: true,
+      base64: false,
     });
 
-    if (!result.canceled && result.assets[0].base64) {
+    if (!result.canceled && result.assets[0]?.uri) {
       setLoading(true);
       try {
-        const base64Img = `data:image/jpeg;base64,${result.assets[0].base64}`;
-        const res = await fetchWithAuth('/upload', {
-          method: 'POST',
-          body: JSON.stringify({ file: base64Img, folder: 'gym-routine-notes' })
+        const asset = result.assets[0];
+        const uploadedUrl = await uploadImageUri({
+          uri: asset.uri,
+          folder: 'gym-routine-notes',
+          fileName: asset.fileName || 'routine-note.jpg',
+          mimeType: asset.mimeType || 'image/jpeg',
         });
-        if (res.ok) {
-          const data = await res.json();
-          updateExercise(dayIdx, exIdx, 'exerciseImageUrl', data.url);
-        } else {
-          Alert.alert("Upload Failed", "Could not upload image to server.");
-        }
-      } catch (e) {
-        Alert.alert("Upload Error", "Network error during upload.");
+        updateExercise(dayIdx, exIdx, 'exerciseImageUrl', uploadedUrl);
+      } catch (e: any) {
+        Alert.alert('Upload Failed', e?.message || 'Could not upload image to server.');
       } finally {
         setLoading(false);
       }

@@ -7,6 +7,25 @@ import { updateUserProfileWithOutbox } from "@/features/user/services/userProfil
 import bcrypt from "bcryptjs";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function isValidHHMM(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 5 || value[2] !== ":") {
+    return false;
+  }
+  const h = Number(value.slice(0, 2));
+  const m = Number(value.slice(3, 5));
+  return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59;
+}
+
+function addMinutesToHHMM(hhmm: string, deltaMinutes: number): string {
+  const h = Number(hhmm.slice(0, 2));
+  const m = Number(hhmm.slice(3, 5));
+  const total = (((h * 60 + m + deltaMinutes) % 1440) + 1440) % 1440;
+  const nh = String(Math.floor(total / 60)).padStart(2, "0");
+  const nm = String(total % 60).padStart(2, "0");
+  return `${nh}:${nm}`;
+}
 
 export async function GET() {
   try {
@@ -18,6 +37,10 @@ export async function GET() {
     const user = await User.findById(userId).select("+password");
 
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const rawPrefs = (user as any).preferences?.toObject
+      ? (user as any).preferences.toObject()
+      : ((user as any).preferences || {});
 
     return NextResponse.json({
       name: user.name,
@@ -33,7 +56,14 @@ export async function GET() {
       maintenanceCalories: (user as any).maintenanceCalories ?? null,
       dietMode: (user as any).dietMode ?? null,
       dietModeCalorieOffset: (user as any).dietModeCalorieOffset ?? null,
-      preferences: (user as any).preferences || {},
+      preferences: {
+        ...rawPrefs,
+        windingDownTime: rawPrefs.windDownTime ?? null,
+        checkinCadenceHours: rawPrefs.checkinIntervalHours ?? null,
+        wakeWordEnabled: rawPrefs.wakeWordEnabled ?? true,
+        hudEnabled: rawPrefs.hudEnabled ?? true,
+      },
+      settings: (user as any).settings || {},
     });
   } catch (error: any) {
     console.error("User fetch error:", error);
@@ -88,9 +118,64 @@ export async function PUT(req: Request) {
       if (typeof p.usualWakeTime === "string" && /^\d{2}:\d{2}$/.test(p.usualWakeTime)) {
         updatePayload['preferences.usualWakeTime'] = p.usualWakeTime;
       }
+      const windDownInput = p.windDownTime !== undefined ? p.windDownTime : p.windingDownTime;
+      if (windDownInput === null || windDownInput === "") {
+        updatePayload['preferences.windDownTime'] = null;
+      } else if (isValidHHMM(windDownInput)) {
+        updatePayload['preferences.windDownTime'] = windDownInput;
+        if (p.usualSleepTime === undefined) {
+          updatePayload['preferences.usualSleepTime'] = addMinutesToHHMM(windDownInput, 30);
+        }
+      }
       if (p.energyCheckinCount !== undefined) {
         const count = Math.max(1, Math.min(8, Math.round(Number(p.energyCheckinCount))));
         if (Number.isFinite(count)) updatePayload['preferences.energyCheckinCount'] = count;
+      }
+      const cadenceInput = p.checkinIntervalHours !== undefined ? p.checkinIntervalHours : p.checkinCadenceHours;
+      if (cadenceInput === null) {
+        updatePayload['preferences.checkinIntervalHours'] = null;
+      } else if (cadenceInput !== undefined) {
+        const hrs = Math.round(Number(cadenceInput));
+        if (Number.isInteger(hrs) && hrs >= 1 && hrs <= 4) {
+          updatePayload['preferences.checkinIntervalHours'] = hrs;
+        }
+      }
+      if (typeof p.phoneticName === "string") {
+        updatePayload['preferences.phoneticName'] = p.phoneticName.trim().slice(0, 120);
+      }
+      if (typeof p.pronunciationPreference === "string") {
+        if (["auto", "custom", "voice_sample"].includes(p.pronunciationPreference)) {
+          updatePayload['preferences.pronunciationPreference.mode'] = p.pronunciationPreference;
+          if (typeof p.phoneticName === "string") {
+            updatePayload['preferences.pronunciationPreference.phoneticSpelling'] = p.phoneticName.trim().slice(0, 120);
+          }
+        }
+      } else if (p.pronunciationPreference && typeof p.pronunciationPreference === "object") {
+        if (["auto", "custom", "voice_sample"].includes(p.pronunciationPreference.mode)) {
+          updatePayload['preferences.pronunciationPreference.mode'] = p.pronunciationPreference.mode;
+        }
+        if (typeof p.pronunciationPreference.phoneticSpelling === "string") {
+          updatePayload['preferences.pronunciationPreference.phoneticSpelling'] = p.pronunciationPreference.phoneticSpelling.trim().slice(0, 120);
+        }
+      }
+      if (Array.isArray(p.mobileShortcuts)) {
+        const sanitizedShortcuts = Array.from(
+          new Set(
+            p.mobileShortcuts
+              .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+              .map((s: string) => s.trim().slice(0, 64))
+          )
+        ).slice(0, 12);
+        updatePayload['preferences.mobileShortcuts'] = sanitizedShortcuts;
+      }
+      if (p.ambientSpontaneousVoice !== undefined) {
+        updatePayload['preferences.ambientSpontaneousVoice'] = Boolean(p.ambientSpontaneousVoice);
+      }
+      if (p.wakeWordEnabled !== undefined) {
+        updatePayload['preferences.wakeWordEnabled'] = Boolean(p.wakeWordEnabled);
+      }
+      if (p.hudEnabled !== undefined) {
+        updatePayload['preferences.hudEnabled'] = Boolean(p.hudEnabled);
       }
       if (p.checkinMode === "auto_waking_window" || p.checkinMode === "manual") {
         updatePayload['preferences.checkinMode'] = p.checkinMode;
@@ -110,7 +195,16 @@ export async function PUT(req: Request) {
     if (body.settings !== undefined) {
       if (body.settings.timezone !== undefined) updatePayload['settings.timezone'] = body.settings.timezone;
     }
+
+    if (body.wakeWordEnabled !== undefined && updatePayload['preferences.wakeWordEnabled'] === undefined) {
+      updatePayload['preferences.wakeWordEnabled'] = Boolean(body.wakeWordEnabled);
+    }
+    if (body.hudEnabled !== undefined && updatePayload['preferences.hudEnabled'] === undefined) {
+      updatePayload['preferences.hudEnabled'] = Boolean(body.hudEnabled);
+    }
     
+    let savedPreferences: any = undefined;
+
     if (Object.keys(updatePayload).length > 0) {
       const profileRes = await updateUserProfileWithOutbox(userId, updatePayload, {
         clientMutationId: typeof body.clientMutationId === "string" ? body.clientMutationId : undefined,
@@ -122,16 +216,28 @@ export async function PUT(req: Request) {
           { status: profileRes.statusCode || 404 }
         );
       }
+      const rawSavedPrefs = profileRes.user?.preferences?.toObject
+        ? profileRes.user.preferences.toObject()
+        : (profileRes.user?.preferences || {});
+      savedPreferences = {
+        ...rawSavedPrefs,
+        windingDownTime: rawSavedPrefs.windDownTime ?? null,
+        checkinCadenceHours: rawSavedPrefs.checkinIntervalHours ?? null,
+        wakeWordEnabled: rawSavedPrefs.wakeWordEnabled ?? true,
+        hudEnabled: rawSavedPrefs.hudEnabled ?? true,
+      };
 
       if (
         updatePayload['preferences.usualSleepTime'] !== undefined ||
-        updatePayload['preferences.energyCheckinCount'] !== undefined
+        updatePayload['preferences.windDownTime'] !== undefined ||
+        updatePayload['preferences.energyCheckinCount'] !== undefined ||
+        updatePayload['preferences.checkinIntervalHours'] !== undefined
       ) {
         try {
           const { DailyCheckinScheduleModel } = await import("@/server/db/models/DailyCheckinScheduleModel");
           const { dailyCheckinScheduler, getActiveDate } = await import("@life-os/execution-kernel");
           const updatedUser: any = await User.findById(userId).select("settings preferences").lean();
-          const tz = updatedUser?.settings?.timezone || "UTC";
+          const tz = updatedUser?.settings?.timezone || req.headers.get("x-timezone") || "UTC";
           const rollover = updatedUser?.preferences?.dayRolloverHour ?? 4;
           const todayDate = getActiveDate(tz, rollover, new Date());
           const scheduleDoc: any = await DailyCheckinScheduleModel.findOne({ userId, date: todayDate });
@@ -163,7 +269,9 @@ export async function PUT(req: Request) {
               Date.now(),
               updatedUser?.preferences?.usualSleepTime || "23:30",
               updatedUser?.preferences?.energyCheckinCount ?? 4,
-              tz
+              tz,
+              updatedUser?.preferences?.windDownTime ?? null,
+              updatedUser?.preferences?.checkinIntervalHours ?? null
             );
             scheduleDoc.targetSleepTimestampUtc = res.targetSleepTimestampUtc;
             scheduleDoc.wakingWindowMinutes = res.wakingWindowMinutes;
@@ -180,19 +288,70 @@ export async function PUT(req: Request) {
     }
 
     // Handle password updating separately (requires fetching with password)
-    if (body.password && body.password.length >= 6) {
-      const userWithPw = await User.findById(userId).select('+password');
+    let passwordUpdated = false;
+    if (body.password !== undefined) {
+      if (typeof body.password !== "string" || body.password.length < 6) {
+        return NextResponse.json(
+          { error: "Password must be at least 6 characters." },
+          { status: 400 }
+        );
+      }
+      if (body.password.length > 128) {
+        return NextResponse.json(
+          { error: "Password must be 128 characters or fewer." },
+          { status: 400 }
+        );
+      }
+      if (body.confirmPassword !== undefined && body.confirmPassword !== body.password) {
+        return NextResponse.json(
+          { error: "New passwords do not match." },
+          { status: 400 }
+        );
+      }
+
+      const userWithPw = await User.findById(userId).select("+password");
       if (!userWithPw) return NextResponse.json({ error: "User not found" }, { status: 404 });
       if (userWithPw.password) {
-        if (!body.oldPassword) return NextResponse.json({ error: "Missing old password for validation" }, { status: 400 });
+        if (typeof body.oldPassword !== "string" || body.oldPassword.length === 0) {
+          return NextResponse.json(
+            { error: "Enter your current password first." },
+            { status: 400 }
+          );
+        }
         const isMatch = await bcrypt.compare(body.oldPassword, userWithPw.password);
-        if (!isMatch) return NextResponse.json({ error: "Incorrect old password" }, { status: 401 });
+        if (!isMatch) {
+          return NextResponse.json(
+            { error: "Current password is incorrect." },
+            { status: 401 }
+          );
+        }
       }
       userWithPw.password = body.password;
       await userWithPw.save();
+      passwordUpdated = true;
+
+      // Revoke all other active sessions upon password change (MOB-SEC-006)
+      try {
+        const { Session } = await import("@/server/db/models/Session");
+        const currentSessionId = (session as any)?.sessionId;
+        await Session.updateMany(
+          {
+            userId,
+            ...(currentSessionId ? { sessionToken: { $ne: currentSessionId } } : {}),
+            isRevoked: false,
+          },
+          { $set: { isRevoked: true, lastActive: new Date() } }
+        );
+      } catch (revErr) {
+        console.warn("Failed to revoke sessions on password change:", revErr);
+      }
     }
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({
+      success: true,
+      ...(passwordUpdated ? { hasPassword: true } : {}),
+      ...(savedPreferences !== undefined ? { preferences: savedPreferences } : {}),
+    });
   } catch (error: any) {
     console.error("User update error:", error);
     return NextResponse.json({ error: error.message || "Internal Server Error" }, { status: 500 });

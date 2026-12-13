@@ -1,0 +1,10 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Open settings"
+- tapOn: "Aven Voice"
+- assertVisible: "Voice"
+- back
+- tapOn: "Connections"
+- assertVisible: "Connected Apps"

@@ -1,10 +1,13 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import { useSession } from "next-auth/react";
 import { Mic, ArrowUp, Sparkles, Check, Copy, Loader2, X, Volume2 } from "lucide-react";
 import { useInteractionSurface } from "@/hooks/useInteractionSurface";
 import { AvenBlob } from "@/components/ai/AvenBlob";
 import { encodeAudioBlobToWav16k } from "@/features/voice/audioWav";
+import { subscribeStateChanged } from "@/lib/desktopBridge";
+import { base64ToWavBlob } from "@/lib/voiceModelsClient";
 
 /**
  * Aven Minimal HUD with Full-Duplex Voice & Interactive WebGL2 Assistant Orb
@@ -17,7 +20,10 @@ import { encodeAudioBlobToWav16k } from "@/features/voice/audioWav";
  * 5. Transparent frameless desktop overlay with zero glitching or accidental auto-dismiss.
  */
 export default function AvenHudPage() {
+  const { status: authStatus, data: session } = useSession();
   const { projection, completeTask } = useInteractionSurface();
+  const [selectedLocalVoice, setSelectedLocalVoice] = useState<string>("bm_george");
+  const [preferLocalVoice, setPreferLocalVoice] = useState<boolean>(true);
   const [input, setInput] = useState("");
   const [response, setResponse] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -33,10 +39,37 @@ export default function AvenHudPage() {
   const activeSourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Auto-focus input on mount
+  // Auto-focus input on mount & sync selected voice preference
   useEffect(() => {
     inputRef.current?.focus();
+    try {
+      const v = localStorage.getItem("lifeos_voice_kokoro_id");
+      if (v) setSelectedLocalVoice(v);
+      const p = localStorage.getItem("lifeos_voice_prefer_local");
+      if (p !== null) setPreferLocalVoice(p !== "false");
+    } catch {}
+    const unsub = subscribeStateChanged((payload) => {
+      if (payload?.event === "lifeos:voice-changed") {
+        const d = payload.data as { voiceId?: string; preferLocal?: boolean } | undefined;
+        if (d?.voiceId) setSelectedLocalVoice(d.voiceId);
+        if (typeof d?.preferLocal === "boolean") setPreferLocalVoice(d.preferLocal);
+      }
+    });
+
+    return () => unsub();
   }, []);
+
+  // Hide HUD if user is not authenticated
+  useEffect(() => {
+    if (authStatus === "unauthenticated") {
+      void (async () => {
+        try {
+          const { hideHudWindow } = await import("@/lib/desktopBridge");
+          await hideHudWindow();
+        } catch {}
+      })();
+    }
+  }, [authStatus]);
 
   // Force 100% transparency on html and body for frameless desktop overlay
   useEffect(() => {
@@ -46,6 +79,7 @@ export default function AvenHudPage() {
     document.documentElement.style.setProperty("background-color", "transparent", "important");
     document.body.style.setProperty("background", "transparent", "important");
     document.body.style.setProperty("background-color", "transparent", "important");
+
     return () => {
       document.documentElement.classList.remove("hud-transparent");
       document.body.classList.remove("hud-transparent");
@@ -109,6 +143,7 @@ export default function AvenHudPage() {
       }
     };
     window.addEventListener("keydown", handleKeyDown);
+
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [hideHud]);
 
@@ -135,24 +170,44 @@ export default function AvenHudPage() {
     setIsListening(false);
 
     try {
-      console.log(`[AvenHUD] 🔊 Requesting British TTS synthesis for: "${text.slice(0, 60)}..."`);
-      const res = await fetch("/api/voice/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          voice: "en-GB-RyanNeural",
-          rate: "+6%",
-          pitch: "+0Hz",
-        }),
-      });
+      const activeVoice =
+        (typeof window !== "undefined" && localStorage.getItem("lifeos_voice_kokoro_id")) ||
+        selectedLocalVoice ||
+        "bm_george";
+      const preferLocal =
+        typeof window !== "undefined"
+          ? localStorage.getItem("lifeos_voice_prefer_local") !== "false"
+          : preferLocalVoice;
 
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || `TTS returned status ${res.status}`);
+      let arrayBuffer: ArrayBuffer | null = null;
+      const desktopVoice = typeof window !== "undefined" ? window.lifeosDesktop?.voiceModels : null;
+      if (preferLocal && desktopVoice) {
+        try {
+          const localRes = await desktopVoice.synthesize(text, activeVoice);
+          arrayBuffer = await base64ToWavBlob(localRes.wavBase64).arrayBuffer();
+        } catch {}
       }
 
-      const arrayBuffer = await res.arrayBuffer();
+      if (!arrayBuffer) {
+        console.log(`[AvenHUD] 🔊 Requesting TTS (${activeVoice}) for: "${text.slice(0, 60)}..."`);
+        const res = await fetch("/api/voice/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            localVoice: activeVoice,
+            rate: "+6%",
+            pitch: "+0Hz",
+          }),
+        });
+
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `TTS returned status ${res.status}`);
+        }
+
+        arrayBuffer = await res.arrayBuffer();
+      }
       console.log(`[AvenHUD] 🔊 Received audio buffer (${arrayBuffer.byteLength} bytes). Decoding via Web Audio API...`);
 
       const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -339,6 +394,7 @@ export default function AvenHudPage() {
           }
         }
       });
+
       return () => {
         if (typeof unsub === "function") unsub();
       };
@@ -358,6 +414,7 @@ export default function AvenHudPage() {
           handleSendWithText(text);
         }
       });
+
       return () => {
         if (typeof unsub === "function") unsub();
       };
@@ -477,6 +534,10 @@ export default function AvenHudPage() {
     : isListening
     ? "listening"
     : "idle";
+
+  if (authStatus !== "authenticated" || !session?.user) {
+    return null;
+  }
 
   return (
     <div

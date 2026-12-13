@@ -14,6 +14,7 @@ export interface WakeDetectionEvent {
 
 export interface WakeSupervisorOptions {
   binaryPath?: string;
+  webUrl?: string;
   maxRestarts?: number;
   initialBackoffMs?: number;
 }
@@ -98,13 +99,16 @@ export class WakeSupervisor extends EventEmitter {
   private maxRestarts: number;
   private initialBackoffMs: number;
   private binaryPath: string;
+  private webUrl: string;
   private isVerifying: boolean = false;
   private isConversationActive: boolean = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options?: WakeSupervisorOptions) {
     super();
     this.maxRestarts = options?.maxRestarts ?? 5;
     this.initialBackoffMs = options?.initialBackoffMs ?? 1000;
+    this.webUrl = options?.webUrl || process.env.LIFEOS_WEB_URL || "http://localhost:3456";
 
     // Resolve binary path: release target, production resource path, or debug target
     const defaultReleasePath = path.resolve(
@@ -135,6 +139,10 @@ export class WakeSupervisor extends EventEmitter {
 
   public start(): void {
     this.isShuttingDown = false;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (this.child) return;
 
     if (!fs.existsSync(this.binaryPath)) {
@@ -146,14 +154,15 @@ export class WakeSupervisor extends EventEmitter {
     }
 
     try {
-      this.child = spawn(this.binaryPath, [], {
+      const spawnedChild = spawn(this.binaryPath, [], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
+      this.child = spawnedChild;
 
       let stdoutBuffer = "";
 
-      this.child.stdout?.on("data", (chunk: Buffer) => {
+      spawnedChild.stdout?.on("data", (chunk: Buffer) => {
         stdoutBuffer += chunk.toString("utf8");
         const lines = stdoutBuffer.split("\n");
         // Keep trailing incomplete line in buffer
@@ -183,13 +192,15 @@ export class WakeSupervisor extends EventEmitter {
         }
       });
 
-      this.child.stderr?.on("data", (chunk: Buffer) => {
+      spawnedChild.stderr?.on("data", (chunk: Buffer) => {
         console.warn(`[WakeDetector stderr] ${chunk.toString("utf8").trim()}`);
       });
 
-      this.child.on("exit", (code, signal) => {
-        this.child = null;
-        if (this.isShuttingDown) {
+      spawnedChild.on("exit", (code, signal) => {
+        if (this.child === spawnedChild) {
+          this.child = null;
+        }
+        if (this.isShuttingDown || this.child !== null) {
           this.emit("stopped", { code, signal });
           return;
         }
@@ -204,7 +215,12 @@ export class WakeSupervisor extends EventEmitter {
           console.log(
             `[WakeSupervisor] Restarting detector (attempt ${this.restartCount}/${this.maxRestarts}) in ${backoff}ms...`
           );
-          setTimeout(() => this.start(), backoff);
+          this.restartTimer = setTimeout(() => {
+            this.restartTimer = null;
+            if (!this.isShuttingDown) {
+              this.start();
+            }
+          }, backoff);
         } else {
           console.error(
             `[WakeSupervisor] Max restart attempts (${this.maxRestarts}) reached. Detector halted.`
@@ -267,14 +283,13 @@ export class WakeSupervisor extends EventEmitter {
         }
       }
 
-      // Fallback: If direct Groq API not reached, use local LifeOS backend proxy
+      // Fallback: If direct Groq API not reached, use configured LifeOS backend proxy
       if (!rawText) {
         try {
-          const webUrl = process.env.LIFEOS_WEB_URL || "http://localhost:3456";
           const fallbackFormData = new FormData();
           fallbackFormData.append("file", blob, "candidate.wav");
 
-          const proxyRes = await fetch(`${webUrl}/api/voice/transcribe`, {
+          const proxyRes = await fetch(`${this.webUrl}/api/voice/transcribe`, {
             method: "POST",
             body: fallbackFormData,
           });
@@ -387,16 +402,24 @@ export class WakeSupervisor extends EventEmitter {
 
   public stop(): void {
     this.isShuttingDown = true;
-    if (this.child) {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    const stoppingChild = this.child;
+    this.child = null;
+    if (stoppingChild) {
       try {
-        this.child.stdin?.write("EXIT\n");
+        stoppingChild.stdin?.write("EXIT\n");
       } catch {}
-      setTimeout(() => {
-        if (this.child) {
-          this.child.kill();
-          this.child = null;
-        }
+      const killTimer = setTimeout(() => {
+        try {
+          if (!stoppingChild.killed) {
+            stoppingChild.kill();
+          }
+        } catch {}
       }, 500);
+      stoppingChild.once("exit", () => clearTimeout(killTimer));
     }
   }
 }

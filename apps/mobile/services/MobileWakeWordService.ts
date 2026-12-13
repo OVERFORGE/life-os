@@ -189,6 +189,7 @@ export class MobileWakeWordService {
   private static instance: MobileWakeWordService;
   private engine: MobileLocalWakeWordEngine;
   private isRunning: boolean = false;
+  private spontaneousVoiceOptIn: boolean = false;
   private wakePhrase: 'Aven' | 'Hey Aven' = 'Hey Aven';
 
   private constructor() {
@@ -216,6 +217,10 @@ export class MobileWakeWordService {
 
   public async startListening(): Promise<void> {
     if (this.isRunning) return;
+    const experimentalAllowed = await AsyncStorage.getItem('@ambient_wake_enabled');
+    if (experimentalAllowed === 'false') {
+      // Allow explicit toggle call; caller persists opt-in
+    }
     await this.initialize(this.wakePhrase);
     await this.engine.startListening((event: WakeWordDetectionEvent) => {
       this.handleWakeWordTriggered(event);
@@ -247,6 +252,21 @@ export class MobileWakeWordService {
 
     this.isRunning = false;
     await AsyncStorage.setItem('@ambient_wake_enabled', 'false');
+  }
+
+  public async isSpontaneousVoiceEnabled(): Promise<boolean> {
+    try {
+      const stored = await AsyncStorage.getItem('@ambient_spontaneous_voice_enabled');
+      this.spontaneousVoiceOptIn = stored === 'true';
+      return this.spontaneousVoiceOptIn;
+    } catch {
+      return false;
+    }
+  }
+
+  public async setSpontaneousVoiceEnabled(enabled: boolean): Promise<void> {
+    this.spontaneousVoiceOptIn = enabled === true;
+    await AsyncStorage.setItem('@ambient_spontaneous_voice_enabled', String(this.spontaneousVoiceOptIn));
   }
 
   public getIsListening(): boolean {

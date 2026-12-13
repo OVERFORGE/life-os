@@ -4,7 +4,7 @@
  * Strictly typed, zero any, probabilistic evidence model with explicit provenance.
  */
 
-import { IEvidenceProvenance } from "../../telemetry/contracts/ObservationEventContracts";
+import type { IEvidenceProvenance } from "../../telemetry/contracts/ObservationEventContracts";
 
 export interface ITemporalValidity {
   validFrom: number;

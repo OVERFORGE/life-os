@@ -7,7 +7,7 @@ import {
   Moon,
   Sun,
   Smile,
-  Heart,
+  Compass,
   Brain,
   Dumbbell,
   Footprints,
@@ -40,6 +40,8 @@ import {
 } from "@/lib/offlineSyncQueue";
 import { GymProtocolPanel } from "@/features/vitals/GymProtocolPanel";
 import { NutritionHubPanel } from "@/features/vitals/NutritionHubPanel";
+import { PhasesAndErasPanel } from "@/features/insights/PhasesAndErasPanel";
+import { formatMonthSpan, getPhaseMeta } from "@/features/insights/humanizePhases";
 import type { PhysicalActivityItem } from "@/app/api/vitals/activity/route";
 
 /* ---------------- Types ---------------- */
@@ -200,7 +202,7 @@ export default function VitalsPage() {
   const router = useRouter();
   const todayStr = useMemo(() => getTodayDateString(), []);
 
-  const [activeView, setActiveView] = useState<"overview" | "gym" | "nutrition">("overview");
+  const [activeView, setActiveView] = useState<"overview" | "gym" | "nutrition" | "phases">("overview");
   const [timeframe, setTimeframe] = useState<"today" | "7d" | "30d">("today");
 
   const [isOnline, setIsOnline] = useState(true);
@@ -219,6 +221,8 @@ export default function VitalsPage() {
   const [templates, setTemplates] = useState<any[]>([]);
   const [healthContext, setHealthContext] = useState<any>(null);
   const [userProfile, setUserProfile] = useState<any>(null);
+  const [eras, setEras] = useState<any[]>([]);
+  const [phases, setPhases] = useState<any[]>([]);
 
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [isSleepHistoryOpen, setIsSleepHistoryOpen] = useState(false);
@@ -279,16 +283,16 @@ export default function VitalsPage() {
     }));
   }, []);
 
-  // Read ?view=gym|nutrition on mount
+  // Read ?view=gym|nutrition|phases on mount without SSR mismatch or synchronous effect setState
   useEffect(() => {
     if (typeof window === "undefined") return;
     const v = new URLSearchParams(window.location.search).get("view");
-    if (v === "gym" || v === "nutrition" || v === "overview") {
-      setActiveView(v);
+    if (v === "gym" || v === "nutrition" || v === "phases" || v === "overview") {
+      queueMicrotask(() => setActiveView(v));
     }
   }, []);
 
-  const switchView = (view: "overview" | "gym" | "nutrition") => {
+  const switchView = (view: "overview" | "gym" | "nutrition" | "phases") => {
     setActiveView(view);
     if (typeof window !== "undefined") {
       const url = view === "overview" ? "/vitals" : `/vitals?view=${view}`;
@@ -346,6 +350,12 @@ export default function VitalsPage() {
 
     const cUser = getCacheEntry<any>("settings:user");
     if (cUser?.data) setUserProfile(cUser.data);
+
+    const cEras = getCacheEntry<any[]>("vitals:eras");
+    if (cEras?.data) setEras(cEras.data);
+
+    const cPhases = getCacheEntry<any[]>("vitals:phases");
+    if (cPhases?.data) setPhases(cPhases.data);
   }, [todayStr, refreshQueueCounts, syncCheckinFormFromLog]);
 
   useEffect(() => {
@@ -565,6 +575,40 @@ export default function VitalsPage() {
         );
       }
 
+      if (need("vitals:eras")) {
+        tasks.push(
+          fetch("/api/insights/eras")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.eras && Array.isArray(d.eras)) {
+                setEras(d.eras);
+                setCacheEntry("vitals:eras", d.eras, {
+                  ...CACHE_TTLS.vitals,
+                  tags: ["insights", "vitals", "daily-log"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (need("vitals:phases")) {
+        tasks.push(
+          fetch("/api/insights/phases")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.timeline && Array.isArray(d.timeline)) {
+                setPhases(d.timeline);
+                setCacheEntry("vitals:phases", d.timeline, {
+                  ...CACHE_TTLS.vitals,
+                  tags: ["insights", "vitals", "daily-log"],
+                });
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
       await Promise.allSettled(tasks);
     },
     [todayStr, timeframe, syncCheckinFormFromLog]
@@ -575,7 +619,7 @@ export default function VitalsPage() {
   }, [loadData]);
 
   useReactiveInvalidation({
-    tags: ["daily-log", "dashboard", "world", "nutrition", "health", "gym", "telemetry", "activity", "all"],
+    tags: ["daily-log", "dashboard", "world", "nutrition", "health", "gym", "telemetry", "activity", "insights", "all"],
     onInvalidate: () => {
       void loadData(true);
     },
@@ -886,6 +930,46 @@ export default function VitalsPage() {
     timeframe,
   ]);
 
+  const phaseSummary = useMemo(() => {
+    const latestEra = eras.length > 0 ? eras[eras.length - 1] : null;
+    const latestPhase = phases.length > 0 ? phases[phases.length - 1] : null;
+    const rawState =
+      latestPhase?.phase || latestPhase?.state || latestEra?.dominantState || null;
+    const currentMeta = rawState ? getPhaseMeta(rawState) : null;
+
+    const rawEnergy =
+      latestEra?.summaryVector?.avgCapacity ??
+      latestPhase?.intelligence?.scores?.energy ??
+      latestPhase?.avgCapacity ??
+      null;
+    const avgEnergyPct =
+      typeof rawEnergy === "number" && Number.isFinite(rawEnergy)
+        ? Math.round((rawEnergy > 1 ? Math.min(100, rawEnergy) : Math.max(0, Math.min(1, rawEnergy)) * 100))
+        : null;
+
+    const rawStability = latestEra?.stability ?? latestPhase?.confidence ?? null;
+    const stabilityPct =
+      typeof rawStability === "number" && Number.isFinite(rawStability)
+        ? Math.round((rawStability > 1 ? Math.min(100, rawStability) : Math.max(0, Math.min(1, rawStability)) * 100))
+        : null;
+
+    const recentPhases = phases.slice(-8);
+    const totalDays = recentPhases.reduce(
+      (sum, p) => sum + Math.max(1, Number(p?.durationDays) || 1),
+      0
+    );
+
+    return {
+      latestEra,
+      latestPhase,
+      currentMeta,
+      avgEnergyPct,
+      stabilityPct,
+      recentPhases,
+      totalDays,
+    };
+  }, [eras, phases]);
+
   return (
     <div className="flex-1 h-full w-full overflow-y-auto bg-[#111113] text-[#F7F5F0] custom-h-scrollbar font-sans selection:bg-[#D98B2B]/30 select-none">
       {/* Toast Notification */}
@@ -946,6 +1030,17 @@ export default function VitalsPage() {
                 }`}
               >
                 Nutrition Hub
+              </button>
+              <button
+                type="button"
+                onClick={() => switchView("phases")}
+                className={`px-3.5 py-1.5 rounded-full font-medium transition-all cursor-pointer ${
+                  activeView === "phases"
+                    ? "bg-[#23242A] text-[#D98B2B] shadow-sm font-semibold"
+                    : "text-[#85827A] hover:text-[#F7F5F0]"
+                }`}
+              >
+                Phases &amp; Eras
               </button>
             </div>
           </div>
@@ -1053,10 +1148,10 @@ export default function VitalsPage() {
             </div>
 
             {/* 2x3 CORE TELEMETRY CARDS */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 md:auto-rows-[312px] gap-6">
               {/* CARD 1: Sleep & Rest */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
-                <div className="flex flex-col gap-4">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between h-full overflow-hidden hover:border-[#32343D] transition-colors shadow-lg">
+                <div className="flex-1 flex flex-col gap-3 min-h-0">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
@@ -1138,7 +1233,7 @@ export default function VitalsPage() {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4">
+                <div className="pt-3 border-t border-[#23242A]/80 mt-3 shrink-0">
                   <button
                     type="button"
                     onClick={() => setIsSleepHistoryOpen(true)}
@@ -1154,9 +1249,9 @@ export default function VitalsPage() {
               </div>
 
               {/* CARD 2: Energy & Mood */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
-                <div className="flex flex-col gap-4">
-                  <div className="flex items-center justify-between">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between h-full overflow-hidden hover:border-[#32343D] transition-colors shadow-lg">
+                <div className="flex-1 flex flex-col gap-3 min-h-0">
+                  <div className="flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Brain size={16} />
@@ -1171,8 +1266,8 @@ export default function VitalsPage() {
                   </div>
 
                   {energyCheckinsToday.length > 0 ? (
-                    <div className="flex flex-col gap-2.5">
-                      {energyCheckinsToday.slice(0, 3).map((ck, idx) => (
+                    <div className="flex-1 min-h-0 overflow-y-auto pr-1 custom-h-scrollbar flex flex-col gap-2">
+                      {energyCheckinsToday.map((ck, idx) => (
                         <div
                           key={`${ck.timestampUtc}-${idx}`}
                           className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex items-center justify-between gap-3"
@@ -1238,7 +1333,7 @@ export default function VitalsPage() {
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                <div className="pt-3 border-t border-[#23242A]/80 mt-3 shrink-0 flex items-center justify-between text-[11px] text-[#85827A]">
                   <span>
                     {energyCheckinsToday.length}{" "}
                     {energyCheckinsToday.length === 1 ? "check-in" : "check-ins"} today
@@ -1254,9 +1349,9 @@ export default function VitalsPage() {
               </div>
 
               {/* CARD 3: Physical Activity (Gym + Google Fit Continuous Walks >= 10m) */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
-                <div className="flex flex-col gap-4">
-                  <div className="flex items-center justify-between">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between h-full overflow-hidden hover:border-[#32343D] transition-colors shadow-lg">
+                <div className="flex-1 flex flex-col gap-3 min-h-0">
+                  <div className="flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
                         <Footprints size={16} />
@@ -1274,14 +1369,14 @@ export default function VitalsPage() {
                   </div>
 
                   {mergedActivities.length === 0 ? (
-                    <div className="py-6 text-center bg-[#111113]/50 border border-[#23242A] border-dashed rounded-xl px-3">
+                    <div className="flex-1 flex items-center justify-center text-center bg-[#111113]/50 border border-[#23242A] border-dashed rounded-xl px-3">
                       <p className="text-xs text-[#85827A]">
                         No workouts or walks (10m+) logged recently.
                       </p>
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-2.5">
-                      {mergedActivities.slice(0, 4).map((act) => {
+                    <div className="flex-1 min-h-0 overflow-y-auto pr-1 custom-h-scrollbar flex flex-col gap-2">
+                      {mergedActivities.map((act) => {
                         const isGym = act.kind === "gym";
                         return (
                           <div
@@ -1325,7 +1420,7 @@ export default function VitalsPage() {
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                <div className="pt-3 border-t border-[#23242A]/80 mt-3 shrink-0 flex items-center justify-between text-[11px] text-[#85827A]">
                   <span>
                     {activityCounts.gymCount} workouts · {activityCounts.walkCount} walks
                   </span>
@@ -1336,8 +1431,8 @@ export default function VitalsPage() {
               </div>
 
               {/* CARD 4: Nutrition & Water */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
-                <div className="flex flex-col gap-4">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between h-full overflow-hidden hover:border-[#32343D] transition-colors shadow-lg">
+                <div className="flex-1 flex flex-col gap-3 min-h-0">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
@@ -1405,7 +1500,7 @@ export default function VitalsPage() {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                <div className="pt-3 border-t border-[#23242A]/80 mt-3 shrink-0 flex items-center justify-between text-[11px] text-[#85827A]">
                   <span>Target: {calorieTarget.toLocaleString()} kcal</span>
                   <button
                     type="button"
@@ -1418,8 +1513,8 @@ export default function VitalsPage() {
               </div>
 
               {/* CARD 5: Rest & Recovery */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
-                <div className="flex flex-col gap-4">
+              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between h-full overflow-hidden hover:border-[#32343D] transition-colors shadow-lg">
+                <div className="flex-1 flex flex-col gap-3 min-h-0">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
@@ -1453,7 +1548,7 @@ export default function VitalsPage() {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
+                <div className="pt-3 border-t border-[#23242A]/80 mt-3 shrink-0 flex items-center justify-between text-[11px] text-[#85827A]">
                   <span>Sleep quality: {sleepQualityLabel(todayLog.sleep?.quality)}</span>
                   <button
                     type="button"
@@ -1465,62 +1560,127 @@ export default function VitalsPage() {
                 </div>
               </div>
 
-              {/* CARD 6: Stress Reflection */}
-              <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between hover:border-[#32343D] transition-colors shadow-lg">
-                <div className="flex flex-col gap-4">
-                  <div className="flex items-center justify-between">
+              {/* CARD 6: Phases & Eras (Replaces Stress Note) */}
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => switchView("phases")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    switchView("phases");
+                  }
+                }}
+                className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col justify-between h-full overflow-hidden hover:border-[#D98B2B]/50 transition-colors shadow-lg cursor-pointer group"
+              >
+                <div className="flex-1 flex flex-col gap-3 min-h-0">
+                  <div className="flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-[#23242A]/60 text-[#D98B2B]">
-                        <Heart size={16} />
+                        <Compass size={16} />
                       </div>
-                      <h3 className="text-sm font-bold text-[#F7F5F0]">Stress &amp; Notes</h3>
+                      <h3 className="text-sm font-bold text-[#F7F5F0]">Phases &amp; Eras</h3>
                     </div>
-                    <span className="text-xs text-[#85827A] font-mono">
-                      {latestStressScore !== null ? stressLabel(latestStressScore) : "—"}
-                    </span>
+                    {phaseSummary.currentMeta && (
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${phaseSummary.currentMeta.bgClass} ${phaseSummary.currentMeta.textClass} ${phaseSummary.currentMeta.borderClass}`}
+                      >
+                        {phaseSummary.currentMeta.label}
+                      </span>
+                    )}
                   </div>
 
-                  {!todayLog.reflection?.bothering && !todayLog.reflection?.win ? (
-                    <div className="py-4 flex flex-col items-center justify-center text-center gap-2">
-                      <div className="w-10 h-10 rounded-full bg-[#111113] border border-[#23242A] flex items-center justify-center text-[#85827A]">
-                        <Smile size={18} />
+                  {eras.length === 0 && phases.length === 0 ? (
+                    <div className="flex-1 flex flex-col items-center justify-center text-center bg-[#111113]/50 border border-[#23242A] border-dashed rounded-xl px-4 gap-1.5">
+                      <div className="text-xs font-semibold text-[#D8D5CD]">
+                        No chapters recorded yet
                       </div>
-                      <div className="text-xs font-semibold text-[#D8D5CD] mt-1">
-                        No notes recorded today
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsCheckInOpen(true)}
-                        className="mt-1 px-3.5 py-1.5 rounded-full bg-[#23242A] hover:bg-[#32343D] text-[#F7F5F0] text-xs font-medium transition-colors cursor-pointer"
-                      >
-                        + Add Note
-                      </button>
+                      <p className="text-[11px] text-[#85827A] leading-relaxed">
+                        Check in across a few days to see your phases and eras.
+                      </p>
                     </div>
                   ) : (
-                    <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex flex-col gap-2">
-                      {todayLog.reflection?.bothering && (
-                        <div className="text-xs text-[#D8D5CD] italic">
-                          &quot;{todayLog.reflection.bothering}&quot;
+                    <div className="flex-1 flex flex-col justify-between gap-2.5 min-h-0">
+                      <div className="bg-[#111113]/80 border border-[#23242A] rounded-xl p-3 flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#F7F5F0] truncate">
+                            {phaseSummary.latestEra?.narrative?.title ||
+                              phaseSummary.latestEra?.title ||
+                              `${phaseSummary.currentMeta?.label || "Current"} Chapter`}
+                          </span>
+                          <span className="text-[10px] font-mono text-[#85827A] shrink-0">
+                            {phaseSummary.latestEra
+                              ? formatMonthSpan(
+                                  phaseSummary.latestEra.from || phaseSummary.latestEra.fromDate,
+                                  phaseSummary.latestEra.to ?? phaseSummary.latestEra.toDate,
+                                  !(phaseSummary.latestEra.to ?? phaseSummary.latestEra.toDate)
+                                )
+                              : `${phaseSummary.latestPhase?.durationDays || 1}d`}
+                          </span>
                         </div>
-                      )}
-                      {todayLog.reflection?.win && (
-                        <div className="text-[11px] text-[#85827A]">
-                          Win: {todayLog.reflection.win}
+                        {(phaseSummary.latestEra?.narrative?.subtitle ||
+                          phaseSummary.latestEra?.subtitle) && (
+                          <p className="text-[11px] text-[#85827A] truncate">
+                            {phaseSummary.latestEra?.narrative?.subtitle ||
+                              phaseSummary.latestEra?.subtitle}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="bg-[#111113]/60 border border-[#23242A] rounded-xl px-3 py-2 flex items-center justify-between">
+                          <span className="text-[11px] text-[#85827A]">Energy</span>
+                          <span className="text-xs font-mono font-semibold text-[#D98B2B]">
+                            {phaseSummary.avgEnergyPct !== null
+                              ? `${phaseSummary.avgEnergyPct}%`
+                              : "—"}
+                          </span>
+                        </div>
+                        <div className="bg-[#111113]/60 border border-[#23242A] rounded-xl px-3 py-2 flex items-center justify-between">
+                          <span className="text-[11px] text-[#85827A]">Steady</span>
+                          <span className="text-xs font-mono font-semibold text-[#F7F5F0]">
+                            {phaseSummary.stabilityPct !== null
+                              ? `${phaseSummary.stabilityPct}%`
+                              : "—"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {phaseSummary.recentPhases.length > 0 && (
+                        <div className="flex items-center gap-1 h-2 w-full rounded-full bg-[#111113] p-0.5 border border-[#23242A]">
+                          {phaseSummary.recentPhases.map((p, idx) => {
+                            const meta = getPhaseMeta(p.phase || p.state);
+                            const days = Math.max(1, Number(p.durationDays) || 1);
+                            const widthPct = (days / Math.max(1, phaseSummary.totalDays)) * 100;
+                            return (
+                              <span
+                                key={String(p._id || idx)}
+                                style={{
+                                  width: `${Math.max(8, widthPct)}%`,
+                                  backgroundColor: meta.color,
+                                }}
+                                className="h-full rounded-full opacity-85"
+                              />
+                            );
+                          })}
                         </div>
                       )}
                     </div>
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-[#23242A]/80 mt-4 flex items-center justify-between text-[11px] text-[#85827A]">
-                  <span>{formattedTodayDate}</span>
-                  <button
-                    type="button"
-                    onClick={() => setIsCheckInOpen(true)}
-                    className="text-[#D98B2B] hover:text-[#ffb86c] font-medium cursor-pointer"
-                  >
-                    Edit note
-                  </button>
+                <div className="pt-3 border-t border-[#23242A]/80 mt-3 shrink-0 flex items-center justify-between text-[11px] text-[#85827A]">
+                  <span>
+                    {eras.length} {eras.length === 1 ? "era" : "eras"} · {phases.length}{" "}
+                    {phases.length === 1 ? "phase" : "phases"}
+                  </span>
+                  <span className="text-[#D98B2B] group-hover:text-[#ffb86c] font-medium flex items-center gap-1">
+                    <span>Open Phases</span>
+                    <ArrowRight
+                      size={12}
+                      className="transition-transform group-hover:translate-x-0.5"
+                    />
+                  </span>
                 </div>
               </div>
             </div>
@@ -1588,6 +1748,22 @@ export default function VitalsPage() {
             onNutritionLogChange={setNutritionLog}
             onRefresh={() => void loadData(true)}
             onToast={showToast}
+          />
+        )}
+
+        {/* ========================================================= */}
+        {/* VIEW 4: PHASES & ERAS                                     */}
+        {/* ========================================================= */}
+        {activeView === "phases" && (
+          <PhasesAndErasPanel
+            initialEras={eras}
+            initialPhases={phases}
+            backLabel="Back to Overview"
+            onBack={() => switchView("overview")}
+            onDataUpdated={(nextEras, nextPhases) => {
+              setEras(nextEras);
+              setPhases(nextPhases);
+            }}
           />
         )}
       </div>

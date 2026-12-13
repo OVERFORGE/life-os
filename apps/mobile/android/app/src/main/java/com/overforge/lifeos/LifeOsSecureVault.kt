@@ -14,12 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * LifeOsSecureVault
- * 
- * Android Keystore-backed credential vault.
- * Provides hardware-backed AES-256-GCM encryption for bearer tokens and session metadata.
- * Enables native headless components (WidgetActionReceiver) to retrieve credentials
- * securely without waking the React Native JavaScript engine.
+ * Android Keystore-backed hardware-encrypted credential vault.
  */
 object LifeOsSecureVault {
 
@@ -42,12 +37,9 @@ object LifeOsSecureVault {
             get() = expiresAtMs <= System.currentTimeMillis()
     }
 
-    /**
-     * Retrieves or generates the hardware-backed AES-256 key from Android Keystore.
-     */
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        
+
         if (keyStore.containsAlias(KEY_ALIAS)) {
             val keyEntry = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
             if (keyEntry != null) {
@@ -69,9 +61,6 @@ object LifeOsSecureVault {
         return keyGenerator.generateKey()
     }
 
-    /**
-     * Encrypts and securely persists the session credentials.
-     */
     @Synchronized
     fun storeSession(
         context: Context,
@@ -101,7 +90,9 @@ object LifeOsSecureVault {
                 .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                 .commit()
 
-            Log.d(TAG, "Session securely stored in Android Keystore vault for user: $userId")
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Session stored in Android Keystore vault")
+            }
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to store session in Keystore vault", t)
@@ -109,10 +100,6 @@ object LifeOsSecureVault {
         }
     }
 
-    /**
-     * Decrypts and retrieves the active session from Keystore.
-     * Returns null if no session exists, if decryption fails, if expired, or if device binding mismatch.
-     */
     @Synchronized
     fun getActiveSession(context: Context): ActiveSession? {
         return try {
@@ -136,16 +123,13 @@ object LifeOsSecureVault {
             val expiresAtMs = json.getLong("expiresAtMs")
             val deviceBindingId = json.optString("deviceBindingId", "")
 
-            // Validate expiration
             if (expiresAtMs <= System.currentTimeMillis()) {
-                Log.w(TAG, "Active session in vault has expired at $expiresAtMs (now=${System.currentTimeMillis()})")
                 return null
             }
 
-            // Validate device binding if present
             val currentDeviceId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
             if (deviceBindingId.isNotEmpty() && deviceBindingId != currentDeviceId) {
-                Log.e(TAG, "Device binding mismatch in Keystore vault! Session rejected.")
+                Log.w(TAG, "Device binding mismatch in Keystore vault; session rejected.")
                 return null
             }
 
@@ -156,15 +140,11 @@ object LifeOsSecureVault {
         }
     }
 
-    /**
-     * Completely zeroes and wipes stored session credentials.
-     */
     @Synchronized
     fun clearSession(context: Context): Boolean {
         return try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().clear().commit()
-            Log.d(TAG, "Session cleared from Keystore vault.")
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to clear session from vault", t)

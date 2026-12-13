@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 process.env.LIFEOS_ALLOW_TEST_MOCKS = "true";
 
-import { computeSurfaceActionIdempotencyKey } from "../experience/surface/contracts/InteractionSurfaceContracts";
+import { computeSurfaceActionIdempotencyKey } from "../experience/surface/server/surfaceIdempotency";
 import { KernelCapabilityService } from "../orchestration/kernel/KernelCapabilityService";
 import { ActionProposal } from "../orchestration/contracts/ActionProposalContracts";
 

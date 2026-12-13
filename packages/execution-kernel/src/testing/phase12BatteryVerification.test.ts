@@ -13,8 +13,8 @@ import assert from 'node:assert/strict';
 import { FEATURE_FLAGS } from '../../../../apps/mobile/utils/featureFlags';
 import {
   IInteractionSurfaceProjection,
-  computeSurfaceActionIdempotencyKey,
 } from '../experience/surface/contracts/InteractionSurfaceContracts';
+import { computeSurfaceActionIdempotencyKey } from '../experience/surface/server/surfaceIdempotency';
 import { InteractionSurfaceService } from '../experience/surface/InteractionSurfaceService';
 
 test('Phase 12: Feature flag delegates to V2.1.1 ActiveExecutionNotificationManager and eliminates polling', () => {

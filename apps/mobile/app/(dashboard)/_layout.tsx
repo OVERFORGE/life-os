@@ -1,12 +1,11 @@
 // CACHE BUST 
-import { Tabs } from 'expo-router';
+import { router, Tabs } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FloatingTabBar } from '../../components/navigation/FloatingTabBar';
 import { useEffect } from 'react';
 import { fetchWithAuth } from '../../utils/api';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
 import * as Notifications from 'expo-notifications';
-import { handleSpontaneousSpeech } from '../../utils/voiceAssistant';
 
 export default function DashboardLayout() {
   useEffect(() => {
@@ -22,35 +21,27 @@ export default function DashboardLayout() {
     // Re-schedule all task reminders on app boot
     scheduleAllTaskReminders().catch(e => console.log('Task reminder sync failed', e));
 
-    import('../../utils/persistentNotification')
-      .then(n => n.setupPersistentNotification())
-      .catch(e => console.warn('Persistent notification setup skipped:', e));
+    import('../../services/ActiveExecutionNotificationManager')
+      .then(({ ActiveExecutionNotificationManager }) => ActiveExecutionNotificationManager.getInstance().start())
+      .catch(e => console.warn('Active execution manager setup skipped:', e));
 
-    let sub1: { remove: () => void } | null = null;
     let sub2: { remove: () => void } | null = null;
 
     try {
-      // Listen for foreground push notifications to trigger voice
-      sub1 = Notifications.addNotificationReceivedListener(notification => {
-        const title = notification.request.content.title || 'Reminder';
-        const body = notification.request.content.body || 'You have a new reminder.';
-        const speechText = `${title}. ${body}`;
-        handleSpontaneousSpeech(speechText).catch(console.error);
-      });
-
-      // Listen for user tapping the notification when the app is in the background
-      sub2 = Notifications.addNotificationResponseReceivedListener(response => {
-        const title = response.notification.request.content.title || 'Reminder';
-        const body = response.notification.request.content.body || 'You have a new reminder.';
-        const speechText = `${title}. ${body}`;
-        handleSpontaneousSpeech(speechText).catch(console.error);
+      // Route explicitly to target screen carried in notification data (with safe fallback)
+      sub2 = Notifications.addNotificationResponseReceivedListener((response) => {
+        const targetRoute = response?.notification?.request?.content?.data?.route;
+        if (typeof targetRoute === 'string' && targetRoute.startsWith('/')) {
+          router.push(targetRoute as any);
+          return;
+        }
+        router.push('/(modals)/aven' as any);
       });
     } catch (err) {
       console.warn('Failed to attach notification listeners:', err);
     }
 
     return () => {
-      sub1?.remove();
       sub2?.remove();
     };
   }, []);

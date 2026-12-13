@@ -14,4 +14,20 @@ module.exports = defineConfig([
       'react-hooks/refs': 'warn',
     },
   },
+  {
+    files: ['**/__tests__/**', 'jest.setup.ts'],
+    languageOptions: {
+      globals: {
+        describe: 'readonly',
+        test: 'readonly',
+        it: 'readonly',
+        expect: 'readonly',
+        jest: 'readonly',
+        beforeEach: 'readonly',
+        afterEach: 'readonly',
+        beforeAll: 'readonly',
+        afterAll: 'readonly',
+      },
+    },
+  },
 ]);

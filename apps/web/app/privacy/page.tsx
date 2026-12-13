@@ -20,7 +20,7 @@ export default function PrivacyPage() {
         </Link>
 
         <div className="flex items-center gap-3">
-          <div className="p-3 rounded-2xl bg-[#E8414A]/10 border border-[#E8414A]/30 text-[#E8414A]">
+          <div className="p-3 rounded-2xl bg-[#D98B2B]/10 border border-[#D98B2B]/30 text-[#D98B2B]">
             <Shield className="w-6 h-6" />
           </div>
           <div>
@@ -45,7 +45,7 @@ export default function PrivacyPage() {
                 href="https://developers.google.com/terms/api-services-user-data-policy"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[#E8414A] underline hover:text-[#D62C35]"
+                className="text-[#D98B2B] underline hover:text-[#eaa13f]"
               >
                 Google API Services User Data Policy
               </a>
@@ -82,7 +82,7 @@ export default function PrivacyPage() {
               If you have any questions about this Privacy Policy or your data, contact the developer at:{" "}
               <a
                 href="mailto:dkdakshkhurana@gmail.com"
-                className="text-[#E8414A] underline hover:text-[#D62C35] font-mono"
+                className="text-[#D98B2B] underline hover:text-[#eaa13f] font-mono"
               >
                 dkdakshkhurana@gmail.com
               </a>

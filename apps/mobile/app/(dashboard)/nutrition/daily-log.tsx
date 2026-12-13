@@ -1,35 +1,37 @@
 // CACHE BUST 
 import React, { useState, useCallback } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, SafeAreaView, Modal, TextInput } from 'react-native';
+import {
+  ActivityIndicator,
+  SafeAreaView,
+  ScrollView,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, Trash2, Coffee, Sun, Moon, Apple, Activity, Dna, Zap } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
-import { BookOpen, Layers, X, Plus, Minus, Check } from 'lucide-react-native';
+import { formatLocalDateOnly } from '../../../utils/timezone';
+import { getFoodId, parseSafeInt, scaledMacros, sumMealTotals } from '../../../utils/nutritionMath';
+import { FoodPickerBottomSheet, NutritionSheetMode } from '../../../components/nutrition/FoodPickerBottomSheet';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 const MEAL_ICONS: Record<string, any> = {
   breakfast: Coffee, lunch: Sun, dinner: Moon, snack: Apple,
 };
-
-type SheetMode = null | 'library' | 'template';
-
-function scaledMacros(macros: any, baseWeight: number, amount: number) {
-  if (!macros || !baseWeight) return { calories: 0, protein: 0, carbs: 0, fats: 0 };
-  const r = amount / baseWeight;
-  return {
-    calories: Math.round((macros.calories || 0) * r),
-    protein: Math.round((macros.protein || 0) * r * 10) / 10,
-    carbs: Math.round((macros.carbs || 0) * r * 10) / 10,
-    fats: Math.round((macros.fats || 0) * r * 10) / 10,
-  };
-}
 
 function MacroChip({ label, value, unit = 'g', color = C.subtext }: any) {
   return (
@@ -50,14 +52,13 @@ export default function DailyLogScreen() {
 
   const [library, setLibrary] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
-  const [sheetMode, setSheetMode] = useState<SheetMode>(null);
+  const [sheetMode, setSheetMode] = useState<NutritionSheetMode>(null);
   const [selectedFood, setSelectedFood] = useState<any | null>(null);
   const [logAmount, setLogAmount] = useState('100');
   const [logQuantity, setLogQuantity] = useState(1);
   const [isLogging, setIsLogging] = useState(false);
 
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const today = formatLocalDateOnly();
   const targetDate = date || today;
   const isToday = targetDate === today;
 
@@ -89,7 +90,7 @@ export default function DailyLogScreen() {
     }
   };
 
-  useSafeFocusEffect(useCallback(() => { loadLog(); }, [targetDate]));
+  useFocusCallback(useCallback(() => { loadLog(); }, [targetDate]));
 
   const deleteMeal = async (mealIndex: number) => {
     if (!log) return;
@@ -134,18 +135,13 @@ export default function DailyLogScreen() {
     const m = scaledMacros(food.macros, food.baseWeight, amount);
     const existingMeals: any[] = (log?.meals || []).map((ml: any) => ({
       mealType: ml.mealType || 'snack',
-      foodItemId: typeof ml.foodItemId === 'object' ? ml.foodItemId._id || ml.foodItemId : ml.foodItemId,
+      foodItemId: getFoodId(ml.foodItemId),
       amount: ml.amount || 100,
       macros: ml.macros,
     }));
-    const newMeals = Array.from({ length: quantity }, () => ({ mealType, foodItemId: food._id, amount, macros: m }));
+    const newMeals = Array.from({ length: quantity }, () => ({ mealType, foodItemId: getFoodId(food), amount, macros: m }));
     const meals = [...existingMeals, ...newMeals];
-    const dailyTotals = meals.reduce((acc: any, ml: any) => ({
-      calories: acc.calories + (ml.macros?.calories || 0),
-      protein: acc.protein + (ml.macros?.protein || 0),
-      carbs: acc.carbs + (ml.macros?.carbs || 0),
-      fats: acc.fats + (ml.macros?.fats || 0),
-    }), { calories: 0, protein: 0, carbs: 0, fats: 0 });
+    const dailyTotals = sumMealTotals(meals);
 
     const res = await fetchWithAuth('/nutrition/log', {
       method: 'POST', body: JSON.stringify({ date: targetDate, meals, dailyTotals }),
@@ -155,7 +151,7 @@ export default function DailyLogScreen() {
 
   const confirmLogFood = async () => {
     if (!selectedFood) return;
-    const amt = parseInt(logAmount) || 100;
+    const amt = Math.max(1, parseSafeInt(logAmount, selectedFood.baseWeight || 100));
     setIsLogging(true);
     try {
       await logFoodItem(selectedFood, amt, 'snack', logQuantity);
@@ -320,138 +316,22 @@ export default function DailyLogScreen() {
       </View>
 
       {/* Bottom Sheet Modal */}
-      <Modal visible={sheetMode !== null} animationType="slide" transparent>
-        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.8)' }}>
-          <View style={{ backgroundColor: C.card, borderTopLeftRadius: 32, borderTopRightRadius: 32, height: '80%', borderTopWidth: 1, borderColor: C.border }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 24, borderBottomWidth: 1, borderBottomColor: C.border }}>
-              <Text style={{ color: C.text, fontSize: 18, fontWeight: '900' }}>
-                {sheetMode === 'library' ? (selectedFood ? 'Set Amount' : 'From Library') : 'Apply Day Template'}
-              </Text>
-              <TouchableOpacity onPress={closeSheet} style={{ padding: 8, backgroundColor: C.border, borderRadius: 16 }}>
-                <X color={C.subtext} size={16} />
-              </TouchableOpacity>
-            </View>
-
-            {sheetMode === 'library' && !selectedFood && (
-              <ScrollView contentContainerStyle={{ padding: 20 }}>
-                {library.length === 0 ? (
-                  <View style={{ alignItems: 'center', marginTop: 40 }}>
-                    <BookOpen color={C.muted} size={40} />
-                    <Text style={{ color: C.subtext, textAlign: 'center', marginTop: 16, fontWeight: '600' }}>Your library is empty. Go to home dashboard to scan meals.</Text>
-                  </View>
-                ) : (
-                  library.map(food => (
-                    <TouchableOpacity
-                      key={food._id}
-                      onPress={() => { setSelectedFood(food); setLogAmount(String(food.baseWeight || 100)); setLogQuantity(1); }}
-                      style={{ backgroundColor: C.bg, borderRadius: 16, padding: 18, marginBottom: 12, borderWidth: 1, borderColor: C.border, flexDirection: 'row', alignItems: 'center' }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: C.text, fontWeight: '800', fontSize: 15, marginBottom: 4 }}>{food.name}</Text>
-                        <Text style={{ color: C.muted, fontSize: 12, fontWeight: '600' }}>{food.macros?.calories} kcal · {food.macros?.protein}g P · base {food.baseWeight}g</Text>
-                      </View>
-                    </TouchableOpacity>
-                  ))
-                )}
-              </ScrollView>
-            )}
-
-            {sheetMode === 'library' && selectedFood && (
-              <View style={{ padding: 24 }}>
-                <TouchableOpacity onPress={() => setSelectedFood(null)} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
-                  <Text style={{ color: C.primary, fontSize: 14, fontWeight: '800' }}>← Back</Text>
-                </TouchableOpacity>
-                <Text style={{ color: C.text, fontSize: 24, fontWeight: '900', marginBottom: 4 }}>{selectedFood.name}</Text>
-                <Text style={{ color: C.muted, fontSize: 13, fontWeight: '600', marginBottom: 24 }}>Set the amount to log</Text>
-                {(() => {
-                  const m = scaledMacros(selectedFood.macros, selectedFood.baseWeight, parseInt(logAmount) || 100);
-                  const totalM = {
-                    calories: m.calories * logQuantity,
-                    protein: Math.round(m.protein * logQuantity * 10) / 10,
-                    carbs: Math.round(m.carbs * logQuantity * 10) / 10,
-                    fats: Math.round(m.fats * logQuantity * 10) / 10,
-                  };
-                  return (
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', backgroundColor: C.bg, borderRadius: 16, padding: 20, marginBottom: 24, borderWidth: 1, borderColor: C.border }}>
-                      {[{ v: totalM.calories, l: 'KCAL' }, { v: totalM.protein, l: 'P' }, { v: totalM.carbs, l: 'C' }, { v: totalM.fats, l: 'F' }].map(({ v, l }) => (
-                        <View key={l} style={{ alignItems: 'center' }}>
-                          <Text style={{ color: C.text, fontSize: 20, fontWeight: '900' }}>{Math.round(v || 0)}{l !== 'KCAL' ? 'g' : ''}</Text>
-                          <Text style={{ color: C.muted, fontSize: 10, fontWeight: '800', textTransform: 'uppercase', marginTop: 4 }}>{l}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  );
-                })()}
-                <View style={{ flexDirection: 'row', gap: 16, marginBottom: 32 }}>
-                  {/* Grams */}
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: C.muted, fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 12, textAlign: 'center' }}>Grams</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <TouchableOpacity onPress={() => setLogAmount(String(Math.max(10, parseInt(logAmount) - 10)))} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border }}>
-                        <Minus color={C.subtext} size={18} />
-                      </TouchableOpacity>
-                      <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 16, borderWidth: 1, borderColor: C.border, alignItems: 'center', paddingVertical: 8 }}>
-                        <TextInput style={{ color: C.text, fontSize: 20, fontWeight: '900', textAlign: 'center', padding: 0 }} keyboardType="numeric" value={logAmount} onChangeText={setLogAmount} />
-                      </View>
-                      <TouchableOpacity onPress={() => setLogAmount(String((parseInt(logAmount) || 0) + 10))} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border }}>
-                        <Plus color={C.subtext} size={18} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                  
-                  {/* Quantity */}
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: C.muted, fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 12, textAlign: 'center' }}>Quantity</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <TouchableOpacity onPress={() => setLogQuantity(q => Math.max(1, q - 1))} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border }}>
-                        <Minus color={C.subtext} size={18} />
-                      </TouchableOpacity>
-                      <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 16, borderWidth: 1, borderColor: C.border, alignItems: 'center', paddingVertical: 10 }}>
-                        <Text style={{ color: C.text, fontSize: 20, fontWeight: '900', textAlign: 'center' }}>{logQuantity}</Text>
-                      </View>
-                      <TouchableOpacity onPress={() => setLogQuantity(q => q + 1)} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border }}>
-                        <Plus color={C.subtext} size={18} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </View>
-                <TouchableOpacity onPress={confirmLogFood} disabled={isLogging} style={{ paddingVertical: 18, borderRadius: 16, alignItems: 'center', backgroundColor: isLogging ? C.border : C.primary }}>
-                  {isLogging ? <ActivityIndicator color="#FFFDFC" /> : <Text style={{ color: '#FFFDFC', fontWeight: '900', fontSize: 16 }}>Log to {targetDate}</Text>}
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {sheetMode === 'template' && (
-              <ScrollView contentContainerStyle={{ padding: 24 }}>
-                {templates.length === 0 ? (
-                  <View style={{ alignItems: 'center', marginTop: 40 }}>
-                    <Layers color={C.muted} size={40} />
-                    <Text style={{ color: C.subtext, textAlign: 'center', marginTop: 16, marginBottom: 24, fontWeight: '600' }}>No templates yet.</Text>
-                  </View>
-                ) : (
-                  templates.map(t => {
-                    const tplCals = (t.meals || []).reduce((sum: number, m: any) => {
-                      const food = typeof m.foodItemId === 'object' ? m.foodItemId : library.find(f => String(f._id) === String(m.foodItemId));
-                      if (!food?.macros) return sum;
-                      const r = (m.customAmount || food.baseWeight) / food.baseWeight;
-                      return sum + Math.round(food.macros.calories * r);
-                    }, 0);
-                    return (
-                      <TouchableOpacity key={t._id} onPress={() => logWholeTemplate(t)} disabled={isLogging} style={{ backgroundColor: C.bg, borderRadius: 16, padding: 18, marginBottom: 12, borderWidth: 1, borderColor: C.border, flexDirection: 'row', alignItems: 'center' }}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ color: C.text, fontWeight: '800', fontSize: 15, marginBottom: 4 }}>{t.name}</Text>
-                          <Text style={{ color: C.muted, fontSize: 12, fontWeight: '600' }}>{t.meals?.length || 0} meals{tplCals > 0 ? ` · ${tplCals} kcal` : ''}</Text>
-                        </View>
-                        {isLogging ? <ActivityIndicator color={C.primary} size="small" /> : <Check color={C.primary} size={20} />}
-                      </TouchableOpacity>
-                    );
-                  })
-                )}
-              </ScrollView>
-            )}
-          </View>
-        </View>
-      </Modal>
+      <FoodPickerBottomSheet
+        sheetMode={sheetMode}
+        selectedFood={selectedFood}
+        library={library}
+        templates={templates}
+        logAmount={logAmount}
+        logQuantity={logQuantity}
+        isLogging={isLogging}
+        confirmLabel={`Log to ${targetDate}`}
+        onClose={closeSheet}
+        onSelectFood={setSelectedFood}
+        onChangeAmount={setLogAmount}
+        onChangeQuantity={setLogQuantity}
+        onConfirmFood={confirmLogFood}
+        onSelectTemplate={logWholeTemplate}
+      />
     </SafeAreaView>
   );
 }

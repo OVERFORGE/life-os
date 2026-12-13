@@ -10,7 +10,7 @@
  * 3. Zero Client-Side Intelligence: All modes and allowed actions are pre-resolved by the kernel.
  */
 
-import { IInteractionSurfaceProjection } from "./InteractionSurfaceContracts";
+import type { IInteractionSurfaceProjection } from "./InteractionSurfaceContracts";
 
 export type WidgetDisplayState = 'CLEAR' | 'UPCOMING' | 'ACTIVE' | 'PROPOSAL';
 export type WidgetVisualIntent = 'CALM' | 'UPCOMING' | 'ACTIVE' | 'PROPOSAL';

@@ -1,14 +1,8 @@
 import { UserBehavioralProfile } from "../learning/BehaviorProfile";
 import { ExecutionGraphSnapshot } from "../kernel/ExecutionGraph";
+import type { MetricTrend, WorldTrend } from "./contracts/WorldMetricsContracts";
 
-export type MetricTrend = "Improving" | "Stable" | "Declining";
-
-export interface WorldTrend {
-  metricName: string;
-  trend: MetricTrend;
-  changeDescription: string;
-  confidence: number;
-}
+export type { MetricTrend, WorldTrend };
 
 /**
  * WorldTrendEngine Subsystem

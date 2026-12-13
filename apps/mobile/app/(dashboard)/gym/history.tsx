@@ -1,10 +1,10 @@
 // CACHE BUST 
-import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, Alert, SafeAreaView } from 'react-native';
+import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, Alert, SafeAreaView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Calendar, Trash2, Clock, PenLine } from 'lucide-react-native';
 import { useState, useCallback } from 'react';
 import { fetchWithAuth } from '../../../utils/api';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import React from 'react';
 
 const C = {
@@ -74,7 +74,7 @@ export default function HistoryPage() {
     }
   }, []);
 
-  useSafeFocusEffect(
+  useFocusCallback(
     useCallback(() => {
       loadSessions();
     }, [loadSessions])
@@ -102,26 +102,38 @@ export default function HistoryPage() {
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
       {/* Header */}
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: C.border }}>
-        <TouchableOpacity onPress={() => router.back()} style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
+        <TouchableOpacity
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}
+        >
           <ArrowLeft size={18} color={C.subtext} />
         </TouchableOpacity>
         <Text style={{ fontSize: 20, fontWeight: '900', color: C.text, marginLeft: 16 }}>Workout History</Text>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 100 }} showsVerticalScrollIndicator={false}>
-        {loading ? (
-          <ActivityIndicator color={C.primary} style={{ marginTop: 40 }} />
-        ) : weeklyGroups.length === 0 ? (
-          <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16, padding: 24, alignItems: 'center', marginTop: 16 }}>
-            <Calendar size={40} color={C.muted} style={{ marginBottom: 16 }} />
-            <Text style={{ color: C.text, fontWeight: '800', fontSize: 18, marginBottom: 8 }}>No Workouts Found</Text>
-            <Text style={{ color: C.subtext, textAlign: 'center', fontSize: 14 }}>
-              You haven&apos;t logged any past sessions. They will show up here once you do.
-            </Text>
-          </View>
-        ) : (
-          weeklyGroups.map((week) => (
-            <View key={week.monday.toISOString()} style={{ marginBottom: 32 }}>
+      {loading ? (
+        <ActivityIndicator color={C.primary} style={{ marginTop: 40 }} />
+      ) : (
+        <FlatList
+          data={weeklyGroups}
+          keyExtractor={(item) => item.monday.toISOString()}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 100 }}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews
+          ListEmptyComponent={
+            <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16, padding: 24, alignItems: 'center', marginTop: 16 }}>
+              <Calendar size={40} color={C.muted} style={{ marginBottom: 16 }} />
+              <Text style={{ color: C.text, fontWeight: '800', fontSize: 18, marginBottom: 8 }}>No Workouts Found</Text>
+              <Text style={{ color: C.subtext, textAlign: 'center', fontSize: 14 }}>
+                You haven&apos;t logged any past sessions. They will show up here once you do.
+              </Text>
+            </View>
+          }
+          renderItem={({ item: week }) => (
+            <View style={{ marginBottom: 32 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, borderBottomWidth: 1, borderBottomColor: C.border, paddingBottom: 8 }}>
                 <Text style={{ color: C.muted, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, fontSize: 11 }}>
                   {week.label}
@@ -133,13 +145,13 @@ export default function HistoryPage() {
                 <View key={s._id} style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16, padding: 16, marginBottom: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 6 }}>{s.splitDayName || 'Freestyle Session'}</Text>
-                    
+
                     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                       <Calendar size={12} color={C.muted} />
                       <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '600', marginLeft: 6, marginRight: 12 }}>
                         {new Date(s.date || s.createdAt).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
                       </Text>
-                      
+
                       <Clock size={12} color={C.muted} />
                       <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '600', marginLeft: 6, marginRight: 12 }}>
                         {formatDuration(s.durationSeconds)}
@@ -152,16 +164,22 @@ export default function HistoryPage() {
                       )}
                     </View>
                   </View>
-                  
+
                   <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TouchableOpacity 
+                    <TouchableOpacity
                       onPress={() => router.push({ pathname: '/(dashboard)/gym/edit-session', params: { id: s._id } })}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit ${s.splitDayName || 'workout'} session`}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                       style={{ padding: 10, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
                     >
                       <PenLine size={16} color={C.subtext} />
                     </TouchableOpacity>
-                    <TouchableOpacity 
-                      onPress={() => deleteSession(s._id)} 
+                    <TouchableOpacity
+                      onPress={() => deleteSession(s._id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Delete ${s.splitDayName || 'workout'} session`}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                       style={{ padding: 10, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border }}
                     >
                       <Trash2 size={16} color="#ef4444" />
@@ -170,9 +188,9 @@ export default function HistoryPage() {
                 </View>
               ))}
             </View>
-          ))
-        )}
-      </ScrollView>
+          )}
+        />
+      )}
     </SafeAreaView>
   );
 }

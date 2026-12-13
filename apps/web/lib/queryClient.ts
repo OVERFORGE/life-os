@@ -21,7 +21,7 @@ export function queryKeyToCacheMeta(queryKey: readonly unknown[]): CacheMeta | n
 
   if (queryKey[0] === "telemetry" && queryKey[1] === "energy-history" && typeof queryKey[2] === "string") {
     return {
-      cacheKey: `telemetry:energy-history:${queryKey[2]}`,
+      cacheKey: `telemetry:energy-history:v2:${queryKey[2]}`,
       ...CACHE_TTLS.telemetry,
       tags: ["telemetry", "dashboard", "world", "daily-log"],
     };

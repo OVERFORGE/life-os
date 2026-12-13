@@ -10,9 +10,7 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.View
 import android.widget.RemoteViews
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -21,22 +19,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * WidgetActionReceiver
- * 
  * Canonical Headless Action Ingress for LifeOS Android Ambient Widget.
- * Responsibilities:
- * 1. Receives button click broadcasts (ACTION_HEADLESS_DISPATCH) directly from launcher RemoteViews.
- * 2. Renders immediate provisional UI ("Completing…") without waiting for network.
- * 3. Enforces 5000ms watchdog timer (prevents infinite "Completing…" state).
- * 4. Authenticates via hardware-backed LifeOsSecureVault (Android Keystore).
- * 5. Computes byte-for-byte canonical SHA-256 idempotency key.
- * 6. Dispatches ISurfaceActionEnvelope directly to POST /api/kernel/dispatch.
- * 7. Evaluates KernelExecutionResult.outcome as the semantic execution oracle.
- * 8. Reconciles widget UI deterministically from kernel reprojection.
  */
 class WidgetActionReceiver : BroadcastReceiver() {
 
@@ -44,17 +32,10 @@ class WidgetActionReceiver : BroadcastReceiver() {
         private const val TAG = "WidgetActionReceiver"
         const val ACTION_HEADLESS_DISPATCH = "com.overforge.lifeos.ACTION_HEADLESS_DISPATCH"
         const val PREFS_NAME = GlanceWidgetProvider.PREFS_NAME
-        const val KEY_CANONICAL_QUEUE = "canonical_pending_actions"
-        const val KEY_CANONICAL_QUEUE_SHADOW = "canonical_pending_actions_shadow"
         const val DEFAULT_API_URL = "https://life-os-gamma-ten.vercel.app/api"
 
         private val executor = Executors.newSingleThreadExecutor()
 
-        /**
-         * Computes canonical logical idempotency key.
-         * Byte-for-byte compatible with TypeScript computeSurfaceActionIdempotencyKey():
-         * SHA-256("${userId}:${actionType}:${entityId}:${seed}")
-         */
         fun computeCanonicalIdempotencyKey(
             userId: String,
             actionType: String,
@@ -66,18 +47,133 @@ class WidgetActionReceiver : BroadcastReceiver() {
             val hashBytes = digest.digest(raw.toByteArray(StandardCharsets.UTF_8))
             return hashBytes.joinToString("") { "%02x".format(it) }
         }
+
+        fun applyReprojectionOrClear(context: Context, reprojectionJson: String?) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+
+            if (!reprojectionJson.isNullOrEmpty()) {
+                try {
+                    val rep = JSONObject(reprojectionJson)
+                    val active = rep.optJSONObject("activeExecution")
+                    val upcoming = rep.optJSONObject("upcomingCommitment")
+                    val activeStatus = active?.optString("status", "") ?: ""
+
+                    when {
+                        active != null && activeStatus == "ACTIVE" -> {
+                            val durationMins = active.optInt("plannedDurationMinutes", 30)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "ACTIVE")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "ACTIVE")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, active.optString("title", "Active Task"))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "Target: ${durationMins}m • Tap when done")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, "ACTIVE")
+                            editor.putLong(LifeOsWidgetBridgeModule.KEY_ACTIVE_STARTED_AT_MS, active.optLong("startedAtMs", System.currentTimeMillis()))
+                            editor.putInt(LifeOsWidgetBridgeModule.KEY_ACTIVE_PLANNED_MINS, durationMins)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_ENTITY_ID, active.optString("occurrenceId", active.optString("taskId", "")))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_IDEMPOTENCY_SEED, active.optString("idempotencySeed", ""))
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, false)
+                        }
+                        active != null && activeStatus == "PAUSED" -> {
+                            val durationMins = active.optInt("plannedDurationMinutes", 30)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "PAUSED")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "PAUSED")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, active.optString("title", "Paused Task"))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "Paused • Tap Resume")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, "PAUSED")
+                            editor.putLong(LifeOsWidgetBridgeModule.KEY_ACTIVE_STARTED_AT_MS, active.optLong("startedAtMs", System.currentTimeMillis()))
+                            editor.putInt(LifeOsWidgetBridgeModule.KEY_ACTIVE_PLANNED_MINS, durationMins)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_ENTITY_ID, active.optString("occurrenceId", active.optString("taskId", "")))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_IDEMPOTENCY_SEED, active.optString("idempotencySeed", ""))
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, true)
+                        }
+                        active != null && activeStatus == "PROPOSAL_PENDING" -> {
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "PROPOSAL")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "PROPOSAL")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, active.optString("title", "Ready to start?"))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "Ready to start?")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, "PROPOSAL")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_ENTITY_ID, active.optString("occurrenceId", active.optString("taskId", "")))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_IDEMPOTENCY_SEED, active.optString("idempotencySeed", ""))
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, false)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
+                        }
+                        upcoming != null -> {
+                            val upcomingId = upcoming.optString("commitmentId", "")
+                            val upcomingStarts = upcoming.optLong("startsAtMs", 0L)
+                            val mins = upcoming.optInt("minutesUntilStart", 0)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "UPCOMING")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "UPCOMING")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, upcoming.optString("title", "Upcoming Task"))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "${upcoming.optString("category", "Focus")} • Scheduled focus block")
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, if (mins <= 0) "STARTING NOW" else "IN ${mins}M")
+                            editor.putLong(LifeOsWidgetBridgeModule.KEY_NEXT_START_MS, upcomingStarts)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_NEXT_TITLE, upcoming.optString("title", "Upcoming Task"))
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_UPCOMING_ENTITY_ID, upcomingId)
+                            editor.putLong(LifeOsWidgetBridgeModule.KEY_UPCOMING_STARTS_AT_MS, upcomingStarts)
+                            editor.putString(LifeOsWidgetBridgeModule.KEY_UPCOMING_IDEMPOTENCY_SEED, upcomingId)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, true)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, false)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
+                            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, true)
+                        }
+                        else -> applySafeClear(editor)
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed to parse reprojection payload; applying CLEAR", t)
+                    applySafeClear(editor)
+                }
+            } else {
+                applySafeClear(editor)
+            }
+
+            editor.putLong(LifeOsWidgetBridgeModule.KEY_UPDATED_AT_MS, System.currentTimeMillis())
+            editor.commit()
+
+            val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
+                action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE
+            }
+            context.sendBroadcast(updateIntent)
+        }
+
+        private fun applySafeClear(editor: android.content.SharedPreferences.Editor) {
+            editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "CLEAR")
+            editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "CALM")
+            editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, "You're clear.")
+            editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "")
+            editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, "CLEAR")
+            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, false)
+            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, false)
+            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
+            editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, false)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_HEADLESS_DISPATCH) return
 
-        val actionType = intent.getStringExtra("action_type") ?: return
+        val rawActionType = intent.getStringExtra("action_type") ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentDisplayState = prefs.getString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "CLEAR") ?: "CLEAR"
+        val actionType = if (rawActionType == "start_execution" && currentDisplayState == "PAUSED") {
+            "resume_execution"
+        } else {
+            rawActionType
+        }
         val entityId = intent.getStringExtra("entity_id") ?: ""
         val seed = intent.getStringExtra("idempotency_seed") ?: entityId
 
-        Log.d(TAG, "Headless action triggered: $actionType for entity: $entityId (seed=$seed)")
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "Headless action triggered: $actionType for entity: $entityId")
+        }
 
-        // 1. Render Immediate Provisional UI ("Completing…")
         renderProvisionalState(context, actionType)
 
         val pendingResult = goAsync()
@@ -92,79 +188,75 @@ class WidgetActionReceiver : BroadcastReceiver() {
             }
         }
 
-        // 2. Schedule 5000ms Watchdog Timer to prevent UI freeze
         val mainHandler = Handler(Looper.getMainLooper())
-        var isCompleted = false
+        val isCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val watchdogRunnable = Runnable {
-            if (!isCompleted) {
-                Log.w(TAG, "Watchdog timer expired (5000ms) for action: $actionType. Transitioning to queued state.")
+            if (!isCompleted.get()) {
+                Log.w(TAG, "Watchdog timer expired (4800ms) for action: $actionType")
                 renderTruthfulState(context, "Offline • Queued", "#88888E")
             }
         }
-        mainHandler.postDelayed(watchdogRunnable, 5000)
+        mainHandler.postDelayed(watchdogRunnable, 4800)
 
         executor.execute {
             try {
-                // 3. Credential Check via Hardware-Backed LifeOsSecureVault with SharedPreferences Fallback
-                var userId: String? = null
-                var token: String? = null
-
                 val session = LifeOsSecureVault.getActiveSession(context)
-                if (session != null && !session.isExpired) {
-                    userId = session.userId
-                    token = session.token
-                } else {
-                    // Check fallback preferences if Keystore vault has not been seeded yet
-                    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    val fallbackToken = prefs.getString("auth_token", null)
-                    val fallbackUserId = prefs.getString("auth_user_id", "usr_current") ?: "usr_current"
-                    val fallbackExpires = prefs.getLong("auth_expires_at_ms", 0L)
-                    if (!fallbackToken.isNullOrEmpty() && (fallbackExpires == 0L || fallbackExpires > System.currentTimeMillis())) {
-                        userId = fallbackUserId
-                        token = fallbackToken
-                    }
-                }
+                val userId = session?.takeIf { !it.isExpired }?.userId
+                val token = session?.takeIf { !it.isExpired }?.token
 
                 if (userId.isNullOrEmpty() || token.isNullOrEmpty()) {
-                    Log.w(TAG, "No valid authenticated session in vault or preferences. Transitioning to AUTH_EXPIRED.")
+                    prefs.edit()
+                        .remove("auth_token")
+                        .remove("auth_user_id")
+                        .remove("auth_expires_at_ms")
+                        .commit()
                     mainHandler.removeCallbacks(watchdogRunnable)
-                    isCompleted = true
-                    renderTruthfulState(context, "Session Expired • Tap to sign in", "#E8414A")
+                    isCompleted.set(true)
+                    renderTruthfulState(context, "Session Expired • Tap to sign in", "#D98B2B")
                     return@execute
                 }
 
-                // 4. Compute Byte-for-Byte Canonical Idempotency Key
                 val idempotencyKey = computeCanonicalIdempotencyKey(userId, actionType, entityId, seed)
                 val actionId = UUID.randomUUID().toString()
-
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val observedVersion = prefs.getInt("projection_version", 1)
+
+                val actionPayload = JSONObject().apply {
+                    when (actionType) {
+                        "defer_execution" -> {
+                            put("deferMinutes", 15)
+                            put("reason", "Extended 15m from Android widget")
+                        }
+                        "pause_execution" -> put("pausedAtMs", System.currentTimeMillis())
+                        "resume_execution" -> put("resumedAtMs", System.currentTimeMillis())
+                        "start_execution" -> put("startedAtMs", System.currentTimeMillis())
+                        "complete_task" -> put("completedAtMs", System.currentTimeMillis())
+                    }
+                }
 
                 val envelope = JSONObject().apply {
                     put("envelopeVersion", 1)
                     put("actionId", actionId)
                     put("idempotencyKey", idempotencyKey)
-                    put("surfaceType", "ANDROID_WIDGET")
+                    put("sourceSurface", "ANDROID_WIDGET")
                     put("actionType", actionType)
                     put("entityId", entityId)
                     put("userId", userId)
                     put("timestampMs", System.currentTimeMillis())
                     put("observedProjectionVersion", observedVersion)
-                    put("parameters", JSONObject())
+                    put("payload", actionPayload)
                 }
 
-                // 5. Check Network Connectivity
                 if (!isNetworkAvailable(context)) {
-                    Log.i(TAG, "Network unavailable. Persisting action to canonical offline queue.")
-                    enqueueOfflineAction(context, idempotencyKey, envelope)
+                    if (CanonicalQueueStore.enqueueIfAbsent(context, idempotencyKey, envelope)) {
+                        LifeOsQueueReplayWorker.scheduleReplay(context)
+                    }
                     mainHandler.removeCallbacks(watchdogRunnable)
-                    isCompleted = true
+                    isCompleted.set(true)
                     renderTruthfulState(context, "Offline • Queued", "#88888E")
                     return@execute
                 }
 
-                // 6. Dispatch HTTP POST to /api/kernel/dispatch
                 var baseUrl = prefs.getString("api_base_url", DEFAULT_API_URL) ?: DEFAULT_API_URL
                 if (baseUrl.contains("10.0.2.2") || baseUrl.contains("localhost")) {
                     baseUrl = DEFAULT_API_URL
@@ -172,50 +264,44 @@ class WidgetActionReceiver : BroadcastReceiver() {
                 val dispatchUrl = if (baseUrl.endsWith("/api")) "$baseUrl/kernel/dispatch" else "$baseUrl/api/kernel/dispatch"
 
                 val result = executeDispatch(dispatchUrl, token, envelope)
-
                 mainHandler.removeCallbacks(watchdogRunnable)
-                isCompleted = true
+                isCompleted.set(true)
 
-                // 7. Evaluate Kernel Execution Result Oracle
-                when (result.httpCode) {
-                    200 -> {
-                        val outcome = result.outcome
-                        Log.i(TAG, "Kernel execution outcome: $outcome")
-
-                        when (outcome) {
+                when {
+                    result.httpCode == 200 -> {
+                        when (result.outcome) {
                             "EXECUTE_COMMITTED", "EXECUTE_WITH_UNDO", "REJECTED_IDEMPOTENT_DUPLICATE" -> {
-                                // Authoritative Success: Apply reprojection
                                 applyReprojectionOrClear(context, result.reprojectionJson)
                             }
-                            "REJECTED_STALE" -> {
-                                Log.w(TAG, "Action rejected as stale by kernel.")
-                                renderTruthfulState(context, "Task already modified", "#88888E")
-                            }
-                            "CONFIRMATION_REQUIRED" -> {
-                                Log.w(TAG, "Action requires confirmation.")
-                                renderTruthfulState(context, "Confirmation needed in Aven", "#88888E")
-                            }
-                            else -> {
-                                Log.w(TAG, "Unknown kernel outcome: $outcome")
-                                renderTruthfulState(context, "Action processed", "#88888E")
-                            }
+                            "REJECTED_STALE" -> renderTruthfulState(context, "Task already modified", "#88888E")
+                            "CONFIRMATION_REQUIRED" -> renderTruthfulState(context, "Confirmation needed in Aven", "#D98B2B")
+                            else -> renderTruthfulState(context, "Action processed", "#88888E")
                         }
                     }
-                    401, 403 -> {
-                        Log.e(TAG, "Authentication failed with HTTP ${result.httpCode}. Invalidating session.")
+                    result.httpCode == 401 || result.httpCode == 403 -> {
                         LifeOsSecureVault.clearSession(context)
-                        renderTruthfulState(context, "Session Expired • Tap to sign in", "#E8414A")
+                        CanonicalQueueStore.clearAll(context)
+                        prefs.edit()
+                            .remove("auth_token")
+                            .remove("auth_user_id")
+                            .remove("auth_expires_at_ms")
+                            .commit()
+                        renderTruthfulState(context, "Session Expired • Tap to sign in", "#D98B2B")
+                    }
+                    result.httpCode in 400..499 && result.httpCode != 408 && result.httpCode != 429 -> {
+                        renderTruthfulState(context, "Action unavailable", "#88888E")
                     }
                     else -> {
-                        Log.e(TAG, "Network dispatch failed with HTTP ${result.httpCode}. Enqueuing offline.")
-                        enqueueOfflineAction(context, idempotencyKey, envelope)
+                        if (CanonicalQueueStore.enqueueIfAbsent(context, idempotencyKey, envelope)) {
+                            LifeOsQueueReplayWorker.scheduleReplay(context)
+                        }
                         renderTruthfulState(context, "Offline • Queued", "#88888E")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Unhandled exception during headless action dispatch", t)
                 mainHandler.removeCallbacks(watchdogRunnable)
-                isCompleted = true
+                isCompleted.set(true)
                 renderTruthfulState(context, "Offline • Queued", "#88888E")
             } finally {
                 finishSafely()
@@ -232,13 +318,13 @@ class WidgetActionReceiver : BroadcastReceiver() {
 
             val pendingText = when (actionType) {
                 "start_execution" -> "Starting…"
+                "resume_execution" -> "Resuming…"
                 "complete_task" -> "Completing…"
                 "pause_execution" -> "Pausing…"
                 "defer_execution" -> "Extending…"
                 else -> "Updating…"
             }
 
-            // Update main title to show immediate pending progress
             views.setTextViewText(R.id.widget_active_title, pendingText)
             views.setTextViewText(R.id.widget_upcoming_title, pendingText)
             views.setTextViewText(R.id.txt_action_done, pendingText)
@@ -252,7 +338,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun renderTruthfulState(context: Context, statusMessage: String, badgeColorHex: String) {
+    private fun renderTruthfulState(context: Context, statusMessage: String, @Suppress("UNUSED_PARAMETER") badgeColorHex: String) {
         try {
             val appWidgetManager = AppWidgetManager.getInstance(context)
             val thisWidget = ComponentName(context, GlanceWidgetProvider::class.java)
@@ -264,7 +350,6 @@ class WidgetActionReceiver : BroadcastReceiver() {
             views.setTextViewText(R.id.widget_upcoming_title, statusMessage)
             views.setTextViewText(R.id.widget_proposal_title, statusMessage)
 
-            // Reset action buttons back from provisional pending state
             views.setTextViewText(R.id.txt_action_start, "Start")
             views.setTextViewText(R.id.txt_action_done, "Done")
 
@@ -273,120 +358,6 @@ class WidgetActionReceiver : BroadcastReceiver() {
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Error rendering truthful status state", t)
-        }
-    }
-
-    private fun applyReprojectionOrClear(context: Context, reprojectionJson: String?) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-
-        if (!reprojectionJson.isNullOrEmpty()) {
-            try {
-                val rep = JSONObject(reprojectionJson)
-                val active = rep.optJSONObject("activeExecution")
-                val upcoming = rep.optJSONObject("upcomingCommitment")
-
-                if (active != null && active.optString("status") == "ACTIVE") {
-                    val durationMins = active.optInt("plannedDurationMinutes", 30)
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "ACTIVE")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "ACTIVE")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, active.optString("title", "Active Task"))
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "Target: ${durationMins}m • Tap when done")
-                    editor.putLong(LifeOsWidgetBridgeModule.KEY_ACTIVE_STARTED_AT_MS, active.optLong("startedAtMs", System.currentTimeMillis()))
-                    editor.putInt(LifeOsWidgetBridgeModule.KEY_ACTIVE_PLANNED_MINS, durationMins)
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_ENTITY_ID, active.optString("occurrenceId", active.optString("taskId", "")))
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_IDEMPOTENCY_SEED, active.optString("idempotencySeed", ""))
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, true)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, true)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, true)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, false)
-                } else if (active != null && active.optString("status") == "PROPOSAL_PENDING") {
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "PROPOSAL")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "PROPOSAL")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, active.optString("title", "Ready to start?"))
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "Ready to start?")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, "PROPOSAL")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_ENTITY_ID, active.optString("occurrenceId", active.optString("taskId", "")))
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_IDEMPOTENCY_SEED, active.optString("idempotencySeed", ""))
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, true)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, true)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, false)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
-                } else if (upcoming != null) {
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "UPCOMING")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "UPCOMING")
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, upcoming.optString("title", "Upcoming Task"))
-                    editor.putLong(LifeOsWidgetBridgeModule.KEY_NEXT_START_MS, upcoming.optLong("startsAtMs", 0L))
-                    editor.putString(LifeOsWidgetBridgeModule.KEY_UPCOMING_ENTITY_ID, upcoming.optString("commitmentId", ""))
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, true)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, false)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
-                    editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, false)
-                } else {
-                    applySafeClear(editor)
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to parse reprojection payload. Applying safe CLEAR.", t)
-                applySafeClear(editor)
-            }
-        } else {
-            applySafeClear(editor)
-        }
-
-        editor.commit()
-
-        // Trigger widget update broadcast
-        val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
-            action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE
-        }
-        context.sendBroadcast(updateIntent)
-    }
-
-    private fun applySafeClear(editor: android.content.SharedPreferences.Editor) {
-        editor.putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "CLEAR")
-        editor.putString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "CALM")
-        editor.putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, "You're clear.")
-        editor.putString(LifeOsWidgetBridgeModule.KEY_SECONDARY_TEXT, "")
-        editor.putString(LifeOsWidgetBridgeModule.KEY_BADGE_TEXT, "CLEAR")
-        editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, false)
-        editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, false)
-        editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, false)
-        editor.putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, false)
-    }
-
-    @Synchronized
-    private fun enqueueOfflineAction(context: Context, idempotencyKey: String, envelope: JSONObject) {
-        try {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val queueRaw = prefs.getString(KEY_CANONICAL_QUEUE, "[]") ?: "[]"
-            val queue = JSONArray(queueRaw)
-
-            // Deduplication: Verify action with same idempotencyKey is not already in queue
-            for (i in 0 until queue.length()) {
-                val item = queue.getJSONObject(i)
-                if (item.optString("idempotencyKey") == idempotencyKey) {
-                    Log.d(TAG, "Action with idempotencyKey $idempotencyKey already in queue. Skipping duplicate enqueue.")
-                    return
-                }
-            }
-
-            val queueItem = JSONObject().apply {
-                put("idempotencyKey", idempotencyKey)
-                put("createdAtMs", System.currentTimeMillis())
-                put("status", "PENDING")
-                put("leaseExpiresAtMs", 0L)
-                put("envelope", envelope)
-            }
-
-            // Write shadow backup before updating primary queue
-            prefs.edit().putString(KEY_CANONICAL_QUEUE_SHADOW, queueRaw).commit()
-
-            queue.put(queueItem)
-            prefs.edit().putString(KEY_CANONICAL_QUEUE, queue.toString()).commit()
-            Log.i(TAG, "Action successfully enqueued into canonical offline store (count=${queue.length()})")
-            LifeOsQueueReplayWorker.scheduleReplay(context)
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to enqueue offline action", t)
         }
     }
 
@@ -410,13 +381,13 @@ class WidgetActionReceiver : BroadcastReceiver() {
             val url = URL(urlStr)
             conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
+            conn.connectTimeout = 3500
+            conn.readTimeout = 3500
             conn.doOutput = true
             conn.doInput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("x-timezone", "Asia/Kolkata")
+            conn.setRequestProperty("x-timezone", TimeZone.getDefault().id ?: "UTC")
 
             val os = OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8)
             os.write(payload.toString())
@@ -427,16 +398,15 @@ class WidgetActionReceiver : BroadcastReceiver() {
             val isSuccess = httpCode in 200..299
             val stream = if (isSuccess) conn.inputStream else conn.errorStream
 
-            val reader = BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8))
-            val sb = java.lang.StringBuilder()
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                sb.append(line)
-            }
-            reader.close()
+            val responseBody = if (stream != null) {
+                BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                    reader.readText()
+                }
+            } else ""
 
-            val responseBody = sb.toString()
-            Log.d(TAG, "Dispatch HTTP $httpCode response: $responseBody")
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Dispatch HTTP $httpCode")
+            }
 
             if (isSuccess && responseBody.isNotEmpty()) {
                 val rootJson = JSONObject(responseBody)

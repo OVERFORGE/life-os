@@ -70,6 +70,9 @@ export default function PersonalizationScreen() {
   const [reminderDay, setReminderDay] = useState(0);     // 0=Sun
   const [reminderHour, setReminderHour] = useState(9);   // 9am
   const [rolloverHour, setRolloverHour] = useState(4);   // 4am
+  const [windingDownTime, setWindingDownTime] = useState('23:00');
+  const [checkinCadenceHours, setCheckinCadenceHours] = useState<1 | 2 | 3 | 4>(3);
+  const [allowCloudStt, setAllowCloudStt] = useState(true);
   const [persistentNotifEnabled, setPersistentNotifEnabled] = useState(false); // Default false for Expo Go safety
 
   // Diet mode state
@@ -100,12 +103,22 @@ export default function PersonalizationScreen() {
         const d = await userRes.json();
         setUserName(d.name || '');
         const prefs = d.preferences || {};
-        setPhoneticName(prefs.phoneticName || '');
-        setPronunciationPreference(prefs.pronunciationPreference || 'auto');
+        const rawPron = prefs.pronunciationPreference;
+        const candidateMode =
+          typeof rawPron === 'string' ? rawPron : rawPron?.mode;
+        const resolvedMode: 'auto' | 'custom' | 'voice_sample' =
+          candidateMode === 'custom' || candidateMode === 'voice_sample'
+            ? candidateMode
+            : 'auto';
+        setPhoneticName(prefs.phoneticName || rawPron?.phoneticSpelling || '');
+        setPronunciationPreference(resolvedMode);
         setReminderEnabled(prefs.weightReminderEnabled !== false);
         setReminderDay(prefs.weightReminderDay ?? 0);
         setReminderHour(prefs.weightReminderHour ?? 9);
         setRolloverHour(prefs.dayRolloverHour ?? 4);
+        setWindingDownTime(prefs.windingDownTime || prefs.windDownTime || '23:00');
+        const cadence = Number(prefs.checkinCadenceHours ?? prefs.checkinIntervalHours ?? 3);
+        setCheckinCadenceHours(cadence >= 1 && cadence <= 4 ? (cadence as 1 | 2 | 3 | 4) : 3);
 
         if (d.dietMode) setDietMode(d.dietMode);
         
@@ -113,9 +126,11 @@ export default function PersonalizationScreen() {
         setMaintenanceCals(Math.round(baseMaintenance / 50) * 50);
       }
 
-      // Load local notification setting
+      // Load local notification & voice consent settings
       const notifSetting = await AsyncStorage.getItem('@persistent_notif_enabled');
       setPersistentNotifEnabled(notifSetting === 'true');
+      const cloudSttSetting = await AsyncStorage.getItem('@lifeos_allow_cloud_stt');
+      setAllowCloudStt(cloudSttSetting !== 'false');
     } catch (e) {
       console.error('Load prefs error:', e);
     } finally {
@@ -144,20 +159,31 @@ export default function PersonalizationScreen() {
             weightReminderDay: reminderDay,
             weightReminderHour: reminderHour,
             dayRolloverHour: rolloverHour,
+            windingDownTime,
+            windDownTime: windingDownTime,
+            checkinCadenceHours,
+            checkinIntervalHours: checkinCadenceHours,
           },
         }),
       });
       
-      // Save local notification setting
+      // Save local notification & privacy consent settings
+      await AsyncStorage.setItem('@ambient_notifs_enabled', persistentNotifEnabled ? 'true' : 'false');
       await AsyncStorage.setItem('@persistent_notif_enabled', persistentNotifEnabled ? 'true' : 'false');
-      
+      await AsyncStorage.setItem('@lifeos_allow_cloud_stt', allowCloudStt ? 'true' : 'false');
+
       if (persistentNotifEnabled) {
-        import('../../utils/persistentNotification').then(n => n.setupPersistentNotification());
+        import('../../services/ActiveExecutionNotificationManager').then(({ ActiveExecutionNotificationManager }) => {
+          void ActiveExecutionNotificationManager.getInstance().start();
+        });
       } else {
-        import('../../utils/persistentNotification').then(n => n.stopTaskRotation());
+        import('../../services/ActiveExecutionNotificationManager').then(({ ActiveExecutionNotificationManager }) => {
+          void ActiveExecutionNotificationManager.getInstance().cancelNotification();
+        });
       }
 
       if (res.ok) {
+        await AsyncStorage.setItem('user_phonetic_name', phoneticName.trim());
         setSaved(true);
         setTimeout(() => setSaved(false), 2500);
         // Reschedule notifications with new prefs
@@ -187,9 +213,12 @@ export default function PersonalizationScreen() {
         try {
           const formData = new FormData();
           const filename = uri.split('/').pop() || 'sample.m4a';
-          const fileRes = await fetch(uri);
-          const blob = await fileRes.blob();
-          formData.append('file', blob, filename);
+          const ext = filename.split('.').pop()?.toLowerCase();
+          const mimeType = ext === 'wav' ? 'audio/wav' : ext === 'mp3' ? 'audio/mpeg' : 'audio/m4a';
+          formData.append('audio', { uri, name: filename, type: mimeType } as any);
+          if (userName.trim()) {
+            formData.append('name', userName.trim());
+          }
 
           const sampleRes = await fetchWithAuth('/user/pronunciation-sample', {
             method: 'POST',
@@ -202,13 +231,15 @@ export default function PersonalizationScreen() {
 
           if (sampleRes.ok) {
             const result = await sampleRes.json();
-            if (result.phoneticName) {
-              setPhoneticName(result.phoneticName);
+            const learnedPhonetic = result.phoneticSpelling || result.phoneticName;
+            if (learnedPhonetic) {
+              setPhoneticName(learnedPhonetic);
               setPronunciationPreference('voice_sample');
-              Alert.alert('Pronunciation Learned', `Aven will pronounce your name as "${result.phoneticName}". Tap "Test Voice" to listen.`);
+              await AsyncStorage.setItem('user_phonetic_name', learnedPhonetic);
+              Alert.alert('Pronunciation Learned', `Aven will pronounce your name as "${learnedPhonetic}". Tap "Test Voice" to listen.`);
             }
           } else {
-            const err = await sampleRes.text();
+            await sampleRes.text();
             Alert.alert('Processing Error', 'Could not extract phonetic spelling from sample.');
           }
         } catch (err: any) {
@@ -238,7 +269,7 @@ export default function PersonalizationScreen() {
   const testVoicePronunciation = () => {
     if (isTestingVoice) return;
     setIsTestingVoice(true);
-    const targetName = phoneticName.trim() || userName || 'Daksh';
+    const targetName = phoneticName.trim() || userName || 'Friend';
     speakAndListen(
       `Hello ${targetName}. I am Aven, your executive operating system.`,
       () => {
@@ -479,6 +510,89 @@ export default function PersonalizationScreen() {
                 </Text>
               </>
             )}
+          </View>
+
+          {/* ── Winding-Down Time & Check-in Cadence ── */}
+          <View style={{ backgroundColor: C.card, borderRadius: 24, borderWidth: 1, borderColor: C.border, padding: 24, marginBottom: 24 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
+              <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(217,139,43,0.14)', alignItems: 'center', justifyContent: 'center', marginRight: 16 }}>
+                <Moon color="#D98B2B" size={20} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: C.text, fontSize: 16, fontWeight: '900' }}>Winding-Down & Rhythm</Text>
+                <Text style={{ color: C.muted, fontSize: 12, marginTop: 4, fontWeight: '600' }}>Controls EOD summary trigger & pulse check-in cadence</Text>
+              </View>
+            </View>
+
+            <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 10 }}>
+              Winding-Down Time ({windingDownTime})
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
+              {['21:30', '22:00', '22:30', '23:00', '23:30', '00:00', '01:00', '02:00'].map((slot) => {
+                const selected = windingDownTime === slot;
+                return (
+                  <TouchableOpacity
+                    key={slot}
+                    onPress={() => setWindingDownTime(slot)}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 10,
+                      borderRadius: 14,
+                      backgroundColor: selected ? 'rgba(217,139,43,0.18)' : C.bg,
+                      borderWidth: 1,
+                      borderColor: selected ? '#D98B2B' : C.border,
+                    }}
+                  >
+                    <Text style={{ color: selected ? '#F5E6C8' : C.subtext, fontSize: 13, fontWeight: selected ? '800' : '600' }}>
+                      {slot}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 10 }}>
+              Energy & Mood Check-In Cadence
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 18 }}>
+              {([1, 2, 3, 4] as const).map((hours) => {
+                const selected = checkinCadenceHours === hours;
+                return (
+                  <TouchableOpacity
+                    key={hours}
+                    onPress={() => setCheckinCadenceHours(hours)}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 12,
+                      borderRadius: 14,
+                      alignItems: 'center',
+                      backgroundColor: selected ? 'rgba(217,139,43,0.18)' : C.bg,
+                      borderWidth: 1,
+                      borderColor: selected ? '#D98B2B' : C.border,
+                    }}
+                  >
+                    <Text style={{ color: selected ? '#F5E6C8' : C.subtext, fontSize: 13, fontWeight: selected ? '800' : '600' }}>
+                      {hours}h
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, borderTopWidth: 1, borderTopColor: C.border }}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={{ color: C.text, fontSize: 14, fontWeight: '700' }}>Cloud Voice Transcription Consent</Text>
+                <Text style={{ color: C.muted, fontSize: 11, marginTop: 2 }}>
+                  Allow sending recorded audio to cloud Whisper when local voice transcription is unavailable
+                </Text>
+              </View>
+              <Switch
+                value={allowCloudStt}
+                onValueChange={setAllowCloudStt}
+                trackColor={{ false: '#2A2B2F', true: '#D98B2B' }}
+                thumbColor="#F7F5F0"
+              />
+            </View>
           </View>
 
           {/* ── Day Rollover Hour ── */}

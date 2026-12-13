@@ -1,10 +1,33 @@
-// CACHE BUST 
 import { useEffect } from 'react';
 import { View, Text, Image } from 'react-native';
 import { useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
+import { darkTheme } from '@life-os/design-system';
+import { migrateLegacySessionOnBoot } from '../utils/secureSession';
+
+export function resolveBootDeepLink(initialUrl: string | null): string {
+  if (!initialUrl) return '/(tabs)/cockpit';
+
+  if (initialUrl.includes('aven-transient')) {
+    const isTextMode = /[?&]mode=text\b/i.test(initialUrl);
+    return isTextMode ? '/aven-transient?mode=text' : '/aven-transient?mode=voice';
+  }
+
+  if (initialUrl.includes('aven-voice')) {
+    return '/(modals)/aven-voice';
+  }
+
+  if (initialUrl.includes('chat-modal') || initialUrl.includes('/aven')) {
+    return '/(modals)/aven';
+  }
+
+  if (initialUrl.includes('checkin')) {
+    return '/(stack)/checkin';
+  }
+
+  return '/(tabs)/cockpit';
+}
 
 export default function SplashScreen() {
   const router = useRouter();
@@ -12,58 +35,60 @@ export default function SplashScreen() {
   useEffect(() => {
     async function checkAuth() {
       try {
-        const token = await AsyncStorage.getItem('user_token');
-        if (!token) {
+        const boot = await migrateLegacySessionOnBoot();
+        if (!boot.authenticated) {
           router.replace('/login');
           return;
         }
 
         const initialUrl = await Linking.getInitialURL();
-        if (initialUrl && initialUrl.includes('aven-transient')) {
-          router.replace('/aven-transient?mode=voice' as any);
-          return;
-        }
-        if (initialUrl && initialUrl.includes('chat-modal')) {
-          router.replace('/chat-modal');
-          return;
-        }
-
-        router.replace('/(dashboard)');
-        return;
+        const destination = resolveBootDeepLink(initialUrl);
+        router.replace(destination as any);
       } catch (e) {
-        console.error("Error reading token or deep link", e);
+        console.error('Error reading session or deep link', e);
         router.replace('/login');
       }
     }
-    
-    // Give the splash screen at least 1s before redirecting if we have a token
+
     const timer = setTimeout(() => {
-      checkAuth();
-    }, 1000);
-    
+      void checkAuth();
+    }, 800);
+
     return () => clearTimeout(timer);
   }, [router]);
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#161618', alignItems: 'center', justifyContent: 'center' }}>
-      <Animated.View entering={FadeIn.duration(1000)} exiting={FadeOut.duration(500)} style={{ alignItems: 'center' }}>
-        <View style={{ width: 100, height: 100, borderRadius: 24, backgroundColor: 'rgba(232,65,74,0.1)', alignItems: 'center', justifyContent: 'center', marginBottom: 32, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)' }}>
-          <Image 
-            source={require('../assets/images/logo.png')} 
-            style={{ width: 70, height: 70 }} 
+    <View style={{ flex: 1, backgroundColor: darkTheme.colors.background.base, alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View entering={FadeIn.duration(800)} exiting={FadeOut.duration(400)} style={{ alignItems: 'center' }}>
+        <View
+          style={{
+            width: 96,
+            height: 96,
+            borderRadius: 28,
+            backgroundColor: 'rgba(217,139,43,0.12)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginBottom: 28,
+            borderWidth: 1,
+            borderColor: 'rgba(217,139,43,0.35)',
+          }}
+        >
+          <Image
+            source={require('../assets/images/logo.png')}
+            style={{ width: 64, height: 64 }}
             resizeMode="contain"
           />
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-          <Text style={{ fontSize: 32, fontWeight: 'bold', letterSpacing: 2, color: '#FFFDFC', textTransform: 'uppercase' }}>
+          <Text style={{ fontSize: 32, fontWeight: '700', letterSpacing: 2, color: darkTheme.colors.text.primary, textTransform: 'uppercase' }}>
             Life
           </Text>
-          <Text style={{ fontSize: 32, fontWeight: 'bold', letterSpacing: 2, color: 'rgba(236,231,227,0.5)', textTransform: 'uppercase' }}>
+          <Text style={{ fontSize: 32, fontWeight: '700', letterSpacing: 2, color: darkTheme.colors.brand.primary, textTransform: 'uppercase' }}>
             OS
           </Text>
         </View>
-        <Text style={{ fontSize: 10, color: 'rgba(236,231,227,0.5)', letterSpacing: 4, textTransform: 'uppercase', marginTop: 8 }}>
-          Syncing Telemetry...
+        <Text style={{ fontSize: 10, color: darkTheme.colors.text.muted, letterSpacing: 3.5, textTransform: 'uppercase', marginTop: 8 }}>
+          Synchronizing Environment
         </Text>
       </Animated.View>
     </View>

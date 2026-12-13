@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
+import { encodeOAuthState, normalizeOAuthSource } from "@/server/auth/oauthState";
 
 export async function GET(req: NextRequest) {
   const session = await getAuthSession();
@@ -39,8 +40,8 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const customRedirectUri = req.nextUrl.searchParams.get("redirect_uri");
-  const redirectUri = customRedirectUri || process.env.GOOGLE_REDIRECT_URI || `${baseUrl}/api/connections/google/callback`;
+  const source = normalizeOAuthSource(req.nextUrl.searchParams.get("source"));
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${baseUrl}/api/connections/google/callback`;
 
   const scopes = [
     "https://www.googleapis.com/auth/calendar",
@@ -63,9 +64,13 @@ export async function GET(req: NextRequest) {
     scope: scopes,
     access_type: "offline",
     prompt: "consent",
-    state: userId || "lifeos_session",
+    state: encodeOAuthState(userId, source),
     include_granted_scopes: "true",
   });
 
-  return NextResponse.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+  const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  if (req.nextUrl.searchParams.get("mode") === "json") {
+    return NextResponse.json({ authorizeUrl: authUrl });
+  }
+  return NextResponse.redirect(authUrl);
 }

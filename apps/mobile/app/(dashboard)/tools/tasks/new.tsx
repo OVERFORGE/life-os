@@ -5,9 +5,13 @@ import {
   ActivityIndicator, Platform, Alert, KeyboardAvoidingView
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Calendar, Clock, Timer, X, Plus } from 'lucide-react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { darkTheme, palette } from '@life-os/design-system';
+import { ArrowLeft, Bell, Calendar, Clock, Timer, X, Plus } from 'lucide-react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { fetchWithAuth } from '../../../../utils/api';
+import { formatLocalDateOnly } from '../../../../utils/timezone';
+import { scheduleAllTaskReminders, scheduleTaskReminders } from '../../../../utils/notifications';
 
 const PRIORITIES = [
   { key: 'low',    label: 'Low',    color: 'rgba(236,231,227,0.7)',  border: 'rgba(236,231,227,0.2)',  activeBg: 'rgba(236,231,227,0.06)' },
@@ -17,6 +21,7 @@ const PRIORITIES = [
 
 export default function NewTaskScreen() {
   const router = useRouter();
+  const qc = useQueryClient();
   const [loading, setLoading] = useState(false);
   const [goals, setGoals] = useState<any[]>([]);
 
@@ -34,6 +39,10 @@ export default function NewTaskScreen() {
   const [estimatedDuration, setEstimatedDuration] = useState('');
   const [subtasks, setSubtasks] = useState<string[]>([]);
   const [newSubtask, setNewSubtask] = useState('');
+  const [reminders, setReminders] = useState<Date[]>([]);
+  const [showReminderPicker, setShowReminderPicker] = useState(false);
+  const [pickerMode, setPickerMode] = useState<'date' | 'time'>('date');
+  const [pendingReminder, setPendingReminder] = useState<Date>(new Date());
 
   const fetchGoals = async () => {
     try {
@@ -63,15 +72,24 @@ export default function NewTaskScreen() {
     }
     const payload = {
       title, description,
-      dueDate: dueDate.toISOString().split('T')[0],
+      dueDate: formatLocalDateOnly(dueDate),
       dueTime: dueTime ? `${dueTime.getHours().toString().padStart(2, '0')}:${dueTime.getMinutes().toString().padStart(2, '0')}` : null,
       priority, recurring, goalId,
       metadata: { energyCost, estimatedDuration: estimatedDuration ? parseInt(estimatedDuration) : null },
       subtasks: subtasks.map(t => ({ title: t, done: false })),
+      reminders: reminders.map(r => r.toISOString()),
     };
     try {
       const res = await fetchWithAuth('/tasks/create', { method: 'POST', body: JSON.stringify(payload) });
-      if (res.ok) router.back();
+      if (res.ok) {
+        const resData = await res.json().catch(() => null);
+        if (resData?.task) {
+          scheduleTaskReminders(resData.task).catch(() => {});
+        }
+        scheduleAllTaskReminders().catch(() => {});
+        void qc.invalidateQueries({ queryKey: ['tasks'] });
+        router.back();
+      }
       else Alert.alert('Error', 'Failed to create task.');
     } catch (e) {
       Alert.alert('Error', 'Network error.');
@@ -277,6 +295,54 @@ export default function NewTaskScreen() {
               <Text style={{ color: 'rgba(236,231,227,0.3)', fontSize: 10 }}>Deep Work (4-5)</Text>
             </View>
           </View>
+        </View>
+
+        {/* Reminders */}
+        <View style={{ marginBottom: 28 }}>
+          {sectionLabel(`Reminders (${reminders.length})`)}
+          {reminders.map((r, idx) => (
+            <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: darkTheme.colors.background.card, borderRadius: 12, borderWidth: 1, borderColor: palette.neutral[700], paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 }}>
+              <Bell size={13} color={darkTheme.colors.brand.primary} style={{ marginRight: 10 }} />
+              <Text style={{ flex: 1, color: darkTheme.colors.text.secondary, fontSize: 13 }}>
+                {r.toLocaleDateString([], { month: 'short', day: 'numeric' })} at {r.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setReminders(prev => prev.filter((_, i) => i !== idx))}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Remove reminder"
+              >
+                <X size={15} color={darkTheme.colors.text.muted} />
+              </TouchableOpacity>
+            </View>
+          ))}
+          <TouchableOpacity
+            onPress={() => { setPendingReminder(new Date()); setPickerMode('date'); setShowReminderPicker(true); }}
+            accessibilityRole="button"
+            accessibilityLabel="Add Reminder"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(217,139,43,0.1)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(217,139,43,0.35)', paddingHorizontal: 14, paddingVertical: 12 }}
+          >
+            <Plus size={15} color={darkTheme.colors.brand.primary} />
+            <Text style={{ color: darkTheme.colors.brand.primary, fontSize: 13, fontWeight: '600' }}>Add Reminder</Text>
+          </TouchableOpacity>
+          {showReminderPicker && (
+            <DateTimePicker
+              value={pendingReminder}
+              mode={Platform.OS === 'ios' ? 'datetime' : pickerMode}
+              display="default"
+              onChange={(e, d) => {
+                if (Platform.OS === 'ios') {
+                  setShowReminderPicker(false);
+                  if (d) { setReminders(prev => [...prev, d].sort((a, b) => a.getTime() - b.getTime())); setPendingReminder(new Date()); }
+                } else {
+                  if (e.type === 'set' && d) {
+                    if (pickerMode === 'date') { const nd = new Date(pendingReminder); nd.setFullYear(d.getFullYear(), d.getMonth(), d.getDate()); setPendingReminder(nd); setPickerMode('time'); }
+                    else { const nt = new Date(pendingReminder); nt.setHours(d.getHours(), d.getMinutes(), 0, 0); setReminders(prev => [...prev, nt].sort((a, b) => a.getTime() - b.getTime())); setShowReminderPicker(false); }
+                  } else setShowReminderPicker(false);
+                }
+              }}
+            />
+          )}
         </View>
 
         {/* Estimated duration */}

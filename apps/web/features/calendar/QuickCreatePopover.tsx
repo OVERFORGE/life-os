@@ -4,8 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Calendar, Clock, X } from "lucide-react";
 import {
-  CanonicalOccurrenceKind,
   CREATE_KIND_OPTIONS,
+  CreateItemKind,
   DraftCreateSelection,
   formatDurationCompact,
   formatTimeRange,
@@ -21,7 +21,7 @@ interface QuickCreatePopoverProps {
     dateOnly: string;
     startMinute: number;
     durationMinutes: number;
-    kind: CanonicalOccurrenceKind;
+    kind: CreateItemKind;
   }) => void;
   onCancel: () => void;
 }
@@ -40,7 +40,7 @@ export function QuickCreatePopover({
   onCancel,
 }: QuickCreatePopoverProps) {
   const [title, setTitle] = useState("");
-  const [kind, setKind] = useState<CanonicalOccurrenceKind>("WORK_SESSION");
+  const [kind, setKind] = useState<CreateItemKind>("WORK_SESSION");
   const [editingTime, setEditingTime] = useState(false);
 
   const cardRef = useRef<HTMLDivElement>(null);
@@ -153,7 +153,13 @@ export function QuickCreatePopover({
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="New event title..."
+            placeholder={
+              kind === "TASK"
+                ? "New task..."
+                : kind === "TRANSITION_BUFFER"
+                ? "Commute or transit..."
+                : "New title..."
+            }
             className="w-full bg-[#111113] border border-[#2A2B33] focus:border-[#D98B2B] rounded-xl px-3 py-2 text-sm font-medium text-[#F7F5F0] placeholder:text-stone-500 outline-none transition-colors"
           />
 
@@ -225,7 +231,7 @@ export function QuickCreatePopover({
           </div>
 
           {/* Category pills (human-friendly 1-word labels) */}
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-5 gap-1">
             {CREATE_KIND_OPTIONS.map((opt) => {
               const selected = kind === opt.value;
               return (

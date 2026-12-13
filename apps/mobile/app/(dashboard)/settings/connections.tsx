@@ -10,6 +10,8 @@ import {
   Modal,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
+import * as Linking from 'expo-linking';
 import {
   ChevronLeft,
   Plug,
@@ -98,6 +100,34 @@ export default function ConnectionsSettingsScreen() {
   const handleConnect = async (providerId: string, displayName: string) => {
     setActionLoading(providerId);
     try {
+      const oauthKind = providerId.startsWith('google')
+        ? 'google'
+        : providerId === 'spotify'
+          ? 'spotify'
+          : null;
+
+      if (oauthKind) {
+        const authInitRes = await fetchWithAuth(`/connections/${oauthKind}/authorize?source=mobile&mode=json`);
+        if (authInitRes.ok) {
+          const { authorizeUrl } = await authInitRes.json();
+          if (authorizeUrl) {
+            const redirectUri = Linking.createURL('oauth-complete');
+            const authResult = await WebBrowser.openAuthSessionAsync(authorizeUrl, redirectUri);
+            if (authResult.type === 'success' || authResult.type === 'dismiss') {
+              await loadConnections();
+              return;
+            }
+            if (authResult.type === 'cancel') {
+              return;
+            }
+          }
+        } else {
+          const errPayload = await authInitRes.json().catch(() => ({}));
+          Alert.alert('OAuth Unavailable', errPayload.error || `Configure ${displayName} OAuth client credentials on the server.`);
+          return;
+        }
+      }
+
       const res = await fetchWithAuth(`/connections/${encodeURIComponent(providerId)}/connect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -108,9 +138,10 @@ export default function ConnectionsSettingsScreen() {
         Alert.alert('Connected', `${displayName} is now connected. Aven can interact with this service.`);
         await loadConnections();
       } else {
-        Alert.alert('Error', `Couldn't connect ${displayName}. Please try again.`);
+        const errPayload = await res.json().catch(() => ({}));
+        Alert.alert('Error', errPayload.error || `Couldn't connect ${displayName}. Please try again.`);
       }
-    } catch (e) {
+    } catch {
       Alert.alert('Error', 'Connection failed');
     } finally {
       setActionLoading(null);

@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, RefreshControl, Dimensions, SafeAreaView, ActivityIndicator } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { darkTheme, palette } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../../../../../utils/api';
+import { alignChartLabels, withAlpha } from '../../../../../../../utils/chartColors';
 import { ArrowLeft, TrendingUp, TrendingDown, Minus, BarChart2 } from 'lucide-react-native';
 import { LineChart } from 'react-native-chart-kit';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)',
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 const SCREEN_W = Dimensions.get('window').width;
@@ -103,7 +110,7 @@ export default function SpecificSetProgressScreen() {
               </Text>
               <LineChart
                 data={{
-                  labels: chartLabels.length > 5 ? chartLabels.filter((_, i) => i % 2 === 0) : chartLabels,
+                  labels: alignChartLabels(chartLabels, 5),
                   datasets: [{ data: chartData.length > 0 ? chartData : [0] }],
                 }}
                 width={SCREEN_W - 80}
@@ -114,8 +121,8 @@ export default function SpecificSetProgressScreen() {
                   backgroundGradientFrom: C.card,
                   backgroundGradientTo: C.card,
                   decimalPlaces: 1,
-                  color: (opacity = 1) => `rgba(232,65,74,${opacity})`,
-                  labelColor: () => 'rgba(236,231,227,0.4)',
+                  color: (opacity = 1) => withAlpha(C.primary, opacity),
+                  labelColor: () => 'rgba(245,230,200,0.45)',
                   style: { borderRadius: 16 },
                   propsForDots: { r: '5', strokeWidth: '2', stroke: C.primary },
                   propsForBackgroundLines: { stroke: C.border },
@@ -139,7 +146,7 @@ export default function SpecificSetProgressScreen() {
                 <View key={idx} style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 20, padding: 20, marginBottom: 16 }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: C.border }}>
                     <Text style={{ color: C.text, fontWeight: '900', fontSize: 14 }}>{dateLabel}</Text>
-                    <View style={{ backgroundColor: `${color}20`, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: `${color}50` }}>
+                    <View style={{ backgroundColor: withAlpha(color, 0.14), paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: withAlpha(color, 0.35) }}>
                       <Text style={{ color, fontWeight: '900', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1 }}>Grade {label}</Text>
                     </View>
                   </View>

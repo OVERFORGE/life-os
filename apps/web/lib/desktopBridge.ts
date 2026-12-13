@@ -13,6 +13,27 @@ export interface StateChangeBroadcastPayload {
   data?: unknown;
 }
 
+export interface DesktopRuntimeInfo {
+  isPackaged: boolean;
+  authPort: number;
+  authScheme: string;
+  webUrl: string;
+}
+
+export interface DesktopVoiceModelsBridge {
+  getStatus: () => Promise<any>;
+  download: (target: "stt" | "tts" | "all") => Promise<any>;
+  cancel: (target: "stt" | "tts" | "all") => Promise<any>;
+  remove: (id: "stt" | "tts") => Promise<any>;
+  transcribe: (wavBase64: string) => Promise<{ text: string; durationMs: number }>;
+  synthesize: (text: string, voiceId?: string) => Promise<{ wavBase64: string; voice: string }>;
+}
+
+export interface DesktopAmbientPrefs {
+  wakeWordEnabled: boolean;
+  hudEnabled: boolean;
+}
+
 export interface DesktopBridge {
   openExternal?: (url: string) => Promise<boolean>;
   toggleHud?: (force?: boolean) => Promise<void>;
@@ -20,6 +41,11 @@ export interface DesktopBridge {
   setConversationActive?: (active: boolean) => Promise<void>;
   setHudEnabled?: (enabled: boolean) => Promise<boolean>;
   isHudEnabled?: () => Promise<boolean>;
+  getAmbientPrefs?: () => Promise<DesktopAmbientPrefs>;
+  setAmbientPrefs?: (prefs: Partial<DesktopAmbientPrefs>) => Promise<DesktopAmbientPrefs>;
+  setAuthState?: (authenticated: boolean) => Promise<void>;
+  setHudSuppressed?: (source: string, suppressed: boolean) => Promise<void>;
+  getRuntimeInfo?: () => Promise<DesktopRuntimeInfo>;
   setTrayNudgeVisible?: (visible: boolean, height?: number) => Promise<void>;
   focusMainWindow?: () => Promise<void>;
   broadcastStateChange?: (payload: StateChangeBroadcastPayload) => Promise<void>;
@@ -36,6 +62,7 @@ export interface DesktopBridge {
   maximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;
   isMaximized?: () => Promise<boolean>;
+  voiceModels?: DesktopVoiceModelsBridge;
 }
 
 export function isElectronDesktop(): boolean {
@@ -124,6 +151,36 @@ export async function setHudEnabled(enabled: boolean): Promise<boolean> {
     }
   }
   return enabled;
+}
+
+/**
+ * Queries persisted desktop ambient preferences (wake word & floating HUD).
+ */
+export async function getDesktopAmbientPrefs(): Promise<DesktopAmbientPrefs | null> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.getAmbientPrefs) {
+    try {
+      return await window.lifeosDesktop.getAmbientPrefs();
+    } catch (err) {
+      console.warn("[desktopBridge] Electron getAmbientPrefs error:", err);
+    }
+  }
+  return null;
+}
+
+/**
+ * Updates and persists desktop ambient preferences (wake word & floating HUD).
+ */
+export async function setDesktopAmbientPrefs(
+  prefs: Partial<DesktopAmbientPrefs>
+): Promise<DesktopAmbientPrefs | null> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.setAmbientPrefs) {
+    try {
+      return await window.lifeosDesktop.setAmbientPrefs(prefs);
+    } catch (err) {
+      console.warn("[desktopBridge] Electron setAmbientPrefs error:", err);
+    }
+  }
+  return null;
 }
 
 /**
@@ -280,5 +337,124 @@ export function subscribeSystemWakeCheck(
     return window.lifeosDesktop.onSystemWakeCheck(callback);
   }
   return () => {};
+}
+
+export async function setDesktopAuthState(authenticated: boolean): Promise<void> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.setAuthState) {
+    try {
+      await window.lifeosDesktop.setAuthState(authenticated);
+    } catch {}
+  }
+}
+
+export async function setHudSuppressed(source: string, suppressed: boolean): Promise<void> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.setHudSuppressed) {
+    try {
+      await window.lifeosDesktop.setHudSuppressed(source, suppressed);
+    } catch {}
+  }
+}
+
+export async function getDesktopRuntimeInfo(): Promise<DesktopRuntimeInfo | null> {
+  if (typeof window !== "undefined" && window.lifeosDesktop?.getRuntimeInfo) {
+    try {
+      return await window.lifeosDesktop.getRuntimeInfo();
+    } catch {}
+  }
+  return null;
+}
+
+export const AMBIENT_WAKEWORD_STORAGE_KEY = "lifeos_ambient_wakeword";
+export const AMBIENT_HUD_STORAGE_KEY = "lifeos_ambient_hud";
+
+export function readCachedAmbientPrefs(): Partial<DesktopAmbientPrefs> {
+  const result: Partial<DesktopAmbientPrefs> = {};
+  if (typeof window === "undefined") return result;
+  try {
+    const savedWake = localStorage.getItem(AMBIENT_WAKEWORD_STORAGE_KEY);
+    if (savedWake === "true" || savedWake === "false") {
+      result.wakeWordEnabled = savedWake === "true";
+    }
+    const savedHud = localStorage.getItem(AMBIENT_HUD_STORAGE_KEY);
+    if (savedHud === "true" || savedHud === "false") {
+      result.hudEnabled = savedHud === "true";
+    }
+  } catch {}
+  return result;
+}
+
+export function writeCachedAmbientPrefs(prefs: Partial<DesktopAmbientPrefs>): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (typeof prefs.wakeWordEnabled === "boolean") {
+      localStorage.setItem(AMBIENT_WAKEWORD_STORAGE_KEY, String(prefs.wakeWordEnabled));
+    }
+    if (typeof prefs.hudEnabled === "boolean") {
+      localStorage.setItem(AMBIENT_HUD_STORAGE_KEY, String(prefs.hudEnabled));
+    }
+  } catch {}
+}
+
+export function extractAmbientPrefsFromUser(
+  userData: { preferences?: Record<string, unknown> } | null | undefined
+): Partial<DesktopAmbientPrefs> {
+  const prefs = userData?.preferences;
+  if (!prefs || typeof prefs !== "object") return {};
+  return {
+    ...(typeof prefs.wakeWordEnabled === "boolean"
+      ? { wakeWordEnabled: prefs.wakeWordEnabled }
+      : {}),
+    ...(typeof prefs.hudEnabled === "boolean"
+      ? { hudEnabled: prefs.hudEnabled }
+      : {}),
+  };
+}
+
+/**
+ * Pushes partial ambient preferences to Electron desktop using atomic IPC when available,
+ * or individual legacy bridges for backward compatibility.
+ */
+export async function syncAmbientPrefsToDesktop(
+  prefs: Partial<DesktopAmbientPrefs>
+): Promise<void> {
+  if (prefs.wakeWordEnabled === undefined && prefs.hudEnabled === undefined) {
+    return;
+  }
+  if (typeof window === "undefined" || !window.lifeosDesktop) return;
+
+  if (window.lifeosDesktop.setAmbientPrefs) {
+    await setDesktopAmbientPrefs(prefs);
+    return;
+  }
+
+  if (typeof prefs.hudEnabled === "boolean") {
+    await setHudEnabled(prefs.hudEnabled);
+  }
+  if (typeof prefs.wakeWordEnabled === "boolean") {
+    if (prefs.wakeWordEnabled) {
+      await startWakeWord();
+    } else {
+      await stopWakeWord();
+    }
+  }
+}
+
+export async function resolveAndSyncDesktopAmbientPrefs(): Promise<Partial<DesktopAmbientPrefs>> {
+  let resolved: Partial<DesktopAmbientPrefs> = readCachedAmbientPrefs();
+  try {
+    const res = await fetch("/api/user", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      const dbPrefs = extractAmbientPrefsFromUser(data);
+      if (Object.keys(dbPrefs).length > 0) {
+        resolved = { ...resolved, ...dbPrefs };
+        writeCachedAmbientPrefs(resolved);
+      }
+    }
+  } catch {
+    // Offline fallback preserves cached localStorage or Electron userData prefs
+  }
+  await syncAmbientPrefsToDesktop(resolved);
+  return resolved;
 }
 

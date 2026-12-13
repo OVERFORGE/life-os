@@ -1,0 +1,8 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn: "Tasks"
+- tapOn:
+    label: "New task"
+- inputText: "Maestro Verification Task"
+- assertVisible: "Maestro Verification Task"

@@ -1,0 +1,8 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- assertVisible: "Explore"
+- assertVisible: "Vitals"
+- assertVisible: "Memory Space"

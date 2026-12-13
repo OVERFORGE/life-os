@@ -295,13 +295,21 @@ export class InteractionSurfaceService {
     const scheduledDue = occurrences
       .filter((occ) => {
         if (occ.status !== "SCHEDULED") return false;
+        if (
+          occ.kind === "TRANSITION_BUFFER" ||
+          occ.locationContext?.category === "TRANSIT"
+        ) {
+          return false;
+        }
         const startMs = occ.plannedInterval.startIsoUtc
           ? new Date(occ.plannedInterval.startIsoUtc).getTime()
           : 0;
         const diffMs = startMs - nowMs;
-        // Due if at or past start time (or within 30s clock drift), and overdue by up to 60 minutes.
+        const durationMs = (occ.plannedInterval.durationMinutes || 30) * 60 * 1000;
+        const maxOverdueMs = Math.min(60 * 60 * 1000, Math.max(15 * 60 * 1000, durationMs));
+        // Due if at or past start time (or within 30s clock drift), and overdue within the active window (capped at 60m).
         // Future tasks (> 30s away) remain in upcomingCommitment (GLANCE mode) so notifications don't fire prematurely.
-        return diffMs <= 30 * 1000 && diffMs >= -60 * 60 * 1000;
+        return diffMs <= 30 * 1000 && diffMs >= -maxOverdueMs;
       })
       .sort((a, b) => {
         const isTaskA = a.linkedEntity?.entityType === "task" ? 1 : 0;

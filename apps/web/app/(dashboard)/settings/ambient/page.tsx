@@ -35,35 +35,52 @@ export default function AmbientSettingsPage() {
   const [micStatus, setMicStatus] = useState<"IDLE" | "TESTING" | "PASSED" | "DENIED">("IDLE");
   const [micVolume, setMicVolume] = useState<number>(0);
 
-  // Restore settings from localStorage
+  // Restore settings from DB preferences (authoritative) with localStorage fallback
   useEffect(() => {
-    try {
-      const savedWake = localStorage.getItem("lifeos_ambient_wakeword");
-      const isWakeEnabled = savedWake === "true";
-      setWakeWordEnabled(isWakeEnabled);
-      if (isWakeEnabled) {
-        import("@/lib/desktopBridge").then(({ startWakeWord }) => startWakeWord());
-      } else {
-        import("@/lib/desktopBridge").then(({ stopWakeWord }) => stopWakeWord());
-      }
+    let cancelled = false;
 
-      const savedHud = localStorage.getItem("lifeos_ambient_hud");
-      if (savedHud !== null) {
-        const isEnabled = savedHud === "true";
-        setHudEnabledState(isEnabled);
-        import("@/lib/desktopBridge").then(({ setHudEnabled }) => setHudEnabled(isEnabled));
-      }
+    const hydrateAmbientPrefs = async () => {
+      try {
+        const savedNotifs = localStorage.getItem("lifeos_ambient_notifs");
+        if (savedNotifs !== null) setNotificationsEnabled(savedNotifs === "true");
 
-      const savedNotifs = localStorage.getItem("lifeos_ambient_notifs");
-      if (savedNotifs !== null) setNotificationsEnabled(savedNotifs === "true");
+        const savedTray = localStorage.getItem("lifeos_ambient_tray");
+        if (savedTray !== null) setDesktopTrayEnabled(savedTray === "true");
 
-      const savedTray = localStorage.getItem("lifeos_ambient_tray");
-      if (savedTray !== null) setDesktopTrayEnabled(savedTray === "true");
+        const savedHotkeys = localStorage.getItem("lifeos_ambient_hotkeys");
+        if (savedHotkeys !== null) setGlobalShortcutEnabled(savedHotkeys === "true");
+      } catch {}
 
-      const savedHotkeys = localStorage.getItem("lifeos_ambient_hotkeys");
-      if (savedHotkeys !== null) setGlobalShortcutEnabled(savedHotkeys === "true");
-    } catch {}
+      try {
+        const { resolveAndSyncDesktopAmbientPrefs } = await import("@/lib/desktopBridge");
+        const resolved = await resolveAndSyncDesktopAmbientPrefs();
+        if (cancelled) return;
+        if (typeof resolved.wakeWordEnabled === "boolean") {
+          setWakeWordEnabled(resolved.wakeWordEnabled);
+        }
+        if (typeof resolved.hudEnabled === "boolean") {
+          setHudEnabledState(resolved.hudEnabled);
+        }
+      } catch {}
+    };
+
+    void hydrateAmbientPrefs();
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const persistAmbientPref = async (patch: { wakeWordEnabled?: boolean; hudEnabled?: boolean }) => {
+    try {
+      await fetch("/api/user", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferences: patch }),
+      });
+    } catch (err) {
+      console.warn("[AmbientSettings] Preference DB sync warning:", err);
+    }
+  };
 
   const saveSetting = (key: string, value: boolean, setter: (v: boolean) => void) => {
     setter(value);
@@ -80,6 +97,7 @@ export default function AmbientSettingsPage() {
     } catch (err) {
       console.warn("[AmbientSettings] HUD toggle bridge error:", err);
     }
+    await persistAmbientPref({ hudEnabled: enabled });
   };
 
   const handleWakeWordToggle = async (enabled: boolean) => {
@@ -94,6 +112,7 @@ export default function AmbientSettingsPage() {
     } catch (err) {
       console.warn("[AmbientSettings] Wake word toggle bridge error:", err);
     }
+    await persistAmbientPref({ wakeWordEnabled: enabled });
   };
 
   const toggleNotifications = async (enabled: boolean) => {

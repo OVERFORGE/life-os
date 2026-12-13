@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import { ArrowLeft, Check, Calendar, Dumbbell, Flame } from 'lucide-react-native';
 import { useState, useCallback } from 'react';
 import { fetchWithAuth } from '../../../utils/api';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import React from 'react';
 
 const C = {
@@ -42,7 +42,7 @@ export default function LogPastWorkout() {
     }
   };
 
-  useSafeFocusEffect(
+  useFocusCallback(
     useCallback(() => {
       void loadRoutines();
     }, [])

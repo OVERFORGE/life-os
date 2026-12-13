@@ -8,7 +8,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.text.format.DateFormat
@@ -18,15 +17,9 @@ import android.widget.RemoteViews
 import java.util.Date
 
 /**
- * GlanceWidgetProvider
- * 
  * Android Home Screen Widget (Class A Glance Surface).
- * Multi-state presentation membrane supporting CLEAR, UPCOMING, ACTIVE, and PROPOSAL states.
- * Follows the Executioners design palette:
- * - Neutral Obsidian #161618 surface
- * - Muted Neutral dot #88888E for CLEAR
- * - Amber dot #F59E0B for UPCOMING & PROPOSAL
- * - Crimson red #E8414A strictly for ACTIVE execution chronometer and affirm buttons.
+ * Styled with Warm Intelligence palette (#17171A surface, #D98B2B Radiant Amber accent,
+ * #F5E6C8 Warm Sand, #6B8E7B Sage affirm, #88888E muted).
  */
 class GlanceWidgetProvider : AppWidgetProvider() {
 
@@ -66,21 +59,33 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    alarmManager.canScheduleExactAlarms()
                 } else {
-                    alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                    true
                 }
-                Log.d(TAG, "Scheduled exact widget alarm for $triggerAtMs (in ${(triggerAtMs - System.currentTimeMillis()) / 1000}s)")
+
+                if (canScheduleExact) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                    } else {
+                        alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    // Safe fallback when user declines Settings -> Alarms & Reminders special access
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                } else {
+                    alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                }
             } catch (e: Throwable) {
-                Log.w(TAG, "Failed to schedule exact alarm: ${e.message}")
+                Log.w(TAG, "Failed to schedule widget wakeup alarm: ${e.message}")
             }
         }
 
         fun updateWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int) {
             try {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                
+
                 var displayState = prefs.getString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, "CLEAR") ?: "CLEAR"
                 var visualIntent = prefs.getString(LifeOsWidgetBridgeModule.KEY_VISUAL_INTENT, "CALM") ?: "CALM"
                 var primaryTitle = prefs.getString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, "You're clear.") ?: "You're clear."
@@ -105,9 +110,6 @@ class GlanceWidgetProvider : AppWidgetProvider() {
 
                 val nowMs = System.currentTimeMillis()
 
-                // NATIVE AUTONOMOUS TEMPORAL TRANSITION:
-                // If a future commitment was scheduled and the clock has now reached or passed nextStartMs,
-                // autonomously promote UPCOMING or CLEAR states into PROPOSAL ("Ready to start?") right on the home screen!
                 if (nextStartMs > 0 && nowMs >= nextStartMs && (nowMs - nextStartMs) < 3600000L) {
                     if (displayState == "UPCOMING" || (displayState == "CLEAR" && nextTitle.isNotEmpty())) {
                         displayState = "PROPOSAL"
@@ -123,10 +125,7 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                         }
                     }
                 } else if (nextStartMs > nowMs) {
-                    // Arm native alarm to trigger widget update at exact start second
                     scheduleNextWakeup(context, nextStartMs)
-
-                    // Dynamic relative minute badge when in UPCOMING state
                     if (displayState == "UPCOMING") {
                         val minsRemaining = Math.max(1, Math.ceil((nextStartMs - nowMs) / 60000.0).toInt())
                         badgeText = "IN ${minsRemaining}M"
@@ -134,40 +133,52 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                 }
 
                 val views = RemoteViews(context.packageName, R.layout.widget_glance_layout)
+                applyHeaderAndPalette(views, visualIntent, badgeText)
 
-                // 1. Header Styling & Status Dot
-                applyHeaderAndPalette(views, visualIntent, displayState, badgeText)
-
-                // 2. Mutually Exclusive Content State Containers
+                val showActiveContainer = displayState == "ACTIVE" || displayState == "PAUSED"
                 views.setViewVisibility(R.id.container_state_clear, if (displayState == "CLEAR") View.VISIBLE else View.GONE)
                 views.setViewVisibility(R.id.container_state_upcoming, if (displayState == "UPCOMING") View.VISIBLE else View.GONE)
-                views.setViewVisibility(R.id.container_state_active, if (displayState == "ACTIVE") View.VISIBLE else View.GONE)
+                views.setViewVisibility(R.id.container_state_active, if (showActiveContainer) View.VISIBLE else View.GONE)
                 views.setViewVisibility(R.id.container_state_proposal, if (displayState == "PROPOSAL") View.VISIBLE else View.GONE)
 
                 when (displayState) {
                     "ACTIVE" -> {
                         views.setTextViewText(R.id.widget_active_title, primaryTitle)
                         views.setTextViewText(R.id.widget_active_subtitle, "Target: ${activePlannedMins}m")
-                        
-                        // Native Chronometer: calculate elapsed base time
-                        if (activeStartedAtMs > 0) {
-                            val elapsedSinceStart = System.currentTimeMillis() - activeStartedAtMs
-                            val baseTime = SystemClock.elapsedRealtime() - elapsedSinceStart
-                            views.setChronometer(R.id.widget_chronometer, baseTime, "%s", true)
+                        views.setTextViewText(R.id.txt_action_start, "Start")
+
+                        val baseTime = if (activeStartedAtMs > 0) {
+                            SystemClock.elapsedRealtime() - (nowMs - activeStartedAtMs)
                         } else {
-                            views.setChronometer(R.id.widget_chronometer, SystemClock.elapsedRealtime(), "%s", true)
+                            SystemClock.elapsedRealtime()
                         }
+                        views.setChronometer(R.id.widget_chronometer, baseTime, "%s", true)
+                    }
+                    "PAUSED" -> {
+                        views.setTextViewText(R.id.widget_active_title, "Paused · $primaryTitle")
+                        views.setTextViewText(R.id.widget_active_subtitle, "Tap Resume to continue")
+                        views.setTextViewText(R.id.txt_action_start, "Resume")
+
+                        val baseTime = if (activeStartedAtMs > 0) {
+                            SystemClock.elapsedRealtime() - (nowMs - activeStartedAtMs)
+                        } else {
+                            SystemClock.elapsedRealtime()
+                        }
+                        views.setChronometer(R.id.widget_chronometer, baseTime, "%s", false)
                     }
                     "UPCOMING" -> {
                         views.setTextViewText(R.id.widget_upcoming_title, primaryTitle)
                         views.setTextViewText(R.id.widget_upcoming_subtitle, secondaryText)
+                        views.setTextViewText(R.id.txt_action_start, "Start")
                     }
                     "PROPOSAL" -> {
                         views.setTextViewText(R.id.widget_proposal_title, primaryTitle)
                         views.setTextViewText(R.id.widget_proposal_subtitle, if (secondaryText.isNotEmpty()) secondaryText else "Ready to start?")
+                        views.setTextViewText(R.id.txt_action_start, "Start")
                     }
-                    else -> { // CLEAR
+                    else -> {
                         views.setTextViewText(R.id.widget_clear_title, primaryTitle)
+                        views.setTextViewText(R.id.txt_action_start, "Start")
                         if (nextStartMs > 0 && nextTitle.isNotEmpty()) {
                             val timeStr = DateFormat.getTimeFormat(context).format(Date(nextStartMs))
                             views.setTextViewText(R.id.widget_clear_subtitle, "Nothing scheduled right now")
@@ -183,31 +194,27 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                     }
                 }
 
-                // 3. Action Controls Row
                 val hasAnyAction = canStart || canComplete || canPause || canExtend
                 views.setViewVisibility(R.id.container_action_controls, if (hasAnyAction) View.VISIBLE else View.GONE)
 
-                // [Start] Button (Amber-accented Obsidian with vector icon, NEVER CRIMSON)
                 views.setViewVisibility(R.id.btn_action_start, if (canStart) View.VISIBLE else View.GONE)
                 if (canStart) {
                     val startEntity = if (activeEntityId.isNotEmpty()) activeEntityId else upcomingEntityId
                     val startSeed = if (activeSeed.isNotEmpty()) activeSeed else upcomingSeed
-                    bindActionBroadcast(context, views, R.id.btn_action_start, "start_execution", startEntity, startSeed)
+                    val startAction = if (displayState == "PAUSED") "resume_execution" else "start_execution"
+                    bindActionBroadcast(context, views, R.id.btn_action_start, startAction, startEntity, startSeed)
                 }
 
-                // [Done] Button (Crimson affirm with vector checkmark for Active execution)
                 views.setViewVisibility(R.id.btn_action_done, if (canComplete) View.VISIBLE else View.GONE)
                 if (canComplete) {
                     bindActionBroadcast(context, views, R.id.btn_action_done, "complete_task", activeEntityId, activeSeed)
                 }
 
-                // [Pause] Button (Neutral with vector pause)
                 views.setViewVisibility(R.id.btn_action_pause, if (canPause) View.VISIBLE else View.GONE)
                 if (canPause) {
                     bindActionBroadcast(context, views, R.id.btn_action_pause, "pause_execution", activeEntityId, activeSeed)
                 }
 
-                // [+15m] Extend Button (Neutral)
                 views.setViewVisibility(R.id.btn_action_extend, if (canExtend) View.VISIBLE else View.GONE)
                 if (canExtend) {
                     val extendEntity = if (activeEntityId.isNotEmpty()) activeEntityId else upcomingEntityId
@@ -215,7 +222,6 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                     bindActionBroadcast(context, views, R.id.btn_action_extend, "defer_execution", extendEntity, extendSeed)
                 }
 
-                // 4. Root Card Tap Intent (Opens MainActivity)
                 val launchIntent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
@@ -227,8 +233,6 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                 )
                 views.setOnClickPendingIntent(R.id.widget_root, pendingLaunch)
 
-                // 5. Aven Summon Intents: Launches dedicated AvenActivity in isolated task
-                // 5A. Voice Mode Intent (Monochrome Mic)
                 val voiceIntent = Intent(context, AvenActivity::class.java).apply {
                     action = "com.overforge.lifeos.ACTION_SUMMON_AVEN"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -242,7 +246,6 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                 )
                 views.setOnClickPendingIntent(R.id.widget_aven_voice_button, pendingVoice)
 
-                // 5B. Text Mode Intent (Monochrome Message)
                 val textIntent = Intent(context, AvenActivity::class.java).apply {
                     action = "com.overforge.lifeos.ACTION_SUMMON_AVEN"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -265,30 +268,35 @@ class GlanceWidgetProvider : AppWidgetProvider() {
         private fun applyHeaderAndPalette(
             views: RemoteViews,
             intent: String,
-            displayState: String,
             badgeText: String
         ) {
             when (intent) {
                 "ACTIVE" -> {
-                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_crimson)
-                    // In active mode, Chronometer inside card handles time, badge is hidden or shows ACTIVE
+                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
                     views.setViewVisibility(R.id.widget_mode_badge, View.GONE)
                 }
+                "PAUSED" -> {
+                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
+                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#D98B2B"))
+                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_active)
+                    views.setTextViewText(R.id.widget_mode_badge, badgeText)
+                    views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
+                }
                 "PROPOSAL" -> {
-                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_crimson)
-                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#E8414A"))
-                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_muted)
+                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
+                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#D98B2B"))
+                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_active)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
                 "UPCOMING" -> {
-                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_gray)
-                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#88888E"))
+                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
+                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#F5E6C8"))
                     views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_muted)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
-                else -> { // CALM / CLEAR
+                else -> {
                     views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_gray)
                     views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#88888E"))
                     views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_muted)

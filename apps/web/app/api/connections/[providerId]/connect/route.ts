@@ -3,7 +3,7 @@ import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 import { apiSuccess, apiError } from "@/lib/apiResponse";
 import { UserProviderConnection } from "@/server/db/models/UserProviderConnection";
-import { ProviderRegistry } from "@life-os/execution-kernel";
+import { ProviderRegistry, CredentialVault } from "@life-os/execution-kernel";
 
 type RouteParams = { params: Promise<{ providerId: string }> };
 
@@ -40,7 +40,9 @@ export async function POST(req: NextRequest, props: RouteParams) {
           authType: provider.authType,
           connectedAccount,
           grantedScopes: provider.requiredScopes,
-          ...(body.accessToken ? { encryptedTokenPayload: body.accessToken } : {}),
+          ...(body.accessToken
+            ? { encryptedTokenPayload: CredentialVault.encrypt(String(body.accessToken)) }
+            : {}),
           lastSuccessfulSync: new Date(),
           consecutiveFailures: 0,
           updatedAt: new Date(),

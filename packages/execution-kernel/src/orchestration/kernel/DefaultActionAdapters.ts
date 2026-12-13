@@ -595,8 +595,35 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
           const currentStart = occ.plannedInterval?.startIsoUtc
             ? new Date(occ.plannedInterval.startIsoUtc).getTime()
             : serverNow;
+          const durationMinutes = occ.plannedInterval?.durationMinutes || 15;
           const newStartMs = Math.max(serverNow, currentStart) + deferMinutes * 60 * 1000;
-          const newEndMs = newStartMs + (occ.plannedInterval?.durationMinutes || 15) * 60 * 1000;
+          const newEndMs = newStartMs + durationMinutes * 60 * 1000;
+          const occTz = occ.plannedInterval?.timezone || "UTC";
+          const toMinuteInTz = (ms: number, tz: string, fallback: number) => {
+            try {
+              const parts = new Intl.DateTimeFormat("en-GB", {
+                timeZone: tz,
+                hour12: false,
+                hour: "2-digit",
+                minute: "2-digit",
+              }).formatToParts(new Date(ms));
+              const hh = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+              const mm = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+              return hh * 60 + mm;
+            } catch {
+              return fallback;
+            }
+          };
+          const newStartMinute = toMinuteInTz(
+            newStartMs,
+            occTz,
+            ((occ.plannedInterval?.startMinute || 0) + deferMinutes) % 1440
+          );
+          const newEndMinute = toMinuteInTz(
+            newEndMs,
+            occTz,
+            ((occ.plannedInterval?.endMinute || 0) + deferMinutes) % 1440
+          );
           const currentVersion = typeof occ.version === "number" ? occ.version : 1;
           const currentEpoch = typeof occ.mutationEpoch === "number" ? occ.mutationEpoch : 0;
           const nextVersion = currentVersion + 1;
@@ -607,8 +634,8 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
             status: "SCHEDULED",
             "plannedInterval.startIsoUtc": new Date(newStartMs).toISOString(),
             "plannedInterval.endIsoUtc": new Date(newEndMs).toISOString(),
-            "plannedInterval.startMinute": (occ.plannedInterval?.startMinute || 0) + deferMinutes,
-            "plannedInterval.endMinute": (occ.plannedInterval?.endMinute || 0) + deferMinutes,
+            "plannedInterval.startMinute": newStartMinute,
+            "plannedInterval.endMinute": newEndMinute,
           };
 
           const eventDraft = {

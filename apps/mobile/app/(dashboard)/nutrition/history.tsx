@@ -1,15 +1,22 @@
 // CACHE BUST 
 import React, { useState, useCallback, useMemo } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, SafeAreaView } from 'react-native';
+import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, ChevronLeft, ChevronRight, CalendarDays, Activity } from 'lucide-react-native';
 import { Stack, useRouter } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../utils/api';
+import { formatLocalDateOnly } from '../../../utils/timezone';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 // --- Date Utils ---
@@ -73,7 +80,7 @@ export default function NutritionHistoryScreen() {
   }, [weekStart, weekEnd]);
 
   // Use focus effect so going back from Daily Log forces a refetch of history
-  useSafeFocusEffect(useCallback(() => { 
+  useFocusCallback(useCallback(() => { 
     // Always enforce the current weekStart when refocused to prevent stale UI
     loadHistory(); 
   }, [loadHistory]));
@@ -130,9 +137,9 @@ export default function NutritionHistoryScreen() {
           </View>
         ) : (
           daysOfWeek.map((dayDate, idx) => {
-            const dateStr = getLocalDateString(dayDate);
+            const dateStr = formatLocalDateOnly(dayDate);
             const logEntry = logs.find(l => l.date === dateStr);
-            const isToday = dateStr === getLocalDateString(new Date());
+            const isToday = dateStr === formatLocalDateOnly();
 
             return (
               <TouchableOpacity

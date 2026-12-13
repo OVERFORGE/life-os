@@ -3,6 +3,7 @@ import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 import { UserProviderConnection } from "@/server/db/models/UserProviderConnection";
 import { CredentialVault } from "@life-os/execution-kernel";
+import { decodeOAuthState, renderConnectionCallbackHtml } from "@/server/auth/oauthState";
 
 const GOOGLE_PROVIDER_IDS = [
   { providerId: "google_calendar", displayName: "Google Calendar" },
@@ -31,11 +32,16 @@ export async function GET(req: NextRequest) {
     await connectDB();
 
     const session = await getAuthSession();
-    const userId = (session?.user as any)?.id || state;
-
-    if (!userId) {
-      return NextResponse.redirect(`${baseUrl}/settings/connections?error=unauthorized`);
+    const decodedState = decodeOAuthState(state);
+    if (!decodedState.valid || !decodedState.userId) {
+      return NextResponse.json({ error: "Invalid or expired OAuth state" }, { status: 403 });
     }
+    const sessionUserId = (session?.user as any)?.id;
+    if (sessionUserId && sessionUserId !== decodedState.userId) {
+      return NextResponse.json({ error: "OAuth session user mismatch" }, { status: 403 });
+    }
+    const userId = decodedState.userId;
+    const source = decodedState.source;
 
     let clientId = process.env.GOOGLE_CLIENT_ID;
     let clientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -107,8 +113,9 @@ export async function GET(req: NextRequest) {
 
       const updatedPrefs: Record<string, string> = {
         ...existingPrefs,
-        token: accessToken,
       };
+      delete updatedPrefs.token;
+      delete updatedPrefs.accessToken;
       if (refreshToken) {
         updatedPrefs.refreshToken = CredentialVault.encrypt(refreshToken);
       }
@@ -145,101 +152,14 @@ export async function GET(req: NextRequest) {
 
     await Promise.all(updates);
 
-    const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>Google Workspace Connected — LifeOS</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      background: #161618;
-      color: #ECE7E3;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      margin: 0;
-      padding: 24px;
-    }
-    .card {
-      background: #1F2023;
-      border: 1px solid #2A2B2F;
-      border-radius: 16px;
-      padding: 36px 32px;
-      max-width: 440px;
-      width: 100%;
-      text-align: center;
-      box-shadow: 0 20px 40px rgba(0,0,0,0.5);
-    }
-    .badge {
-      width: 56px;
-      height: 56px;
-      border-radius: 50%;
-      background: rgba(232, 65, 74, 0.1);
-      border: 1px solid rgba(232, 65, 74, 0.3);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 auto 20px;
-      color: #E8414A;
-    }
-    h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px; color: #FFFDFC; }
-    p { font-size: 13.5px; color: #9BA1A6; margin: 0 0 16px; line-height: 1.5; }
-    .email {
-      display: inline-block;
-      background: #161618;
-      border: 1px solid #2A2B2F;
-      padding: 6px 14px;
-      border-radius: 20px;
-      font-size: 12.5px;
-      color: #ECE7E3;
-      font-family: monospace;
-      margin-bottom: 24px;
-    }
-    .btn {
-      display: block;
-      width: 100%;
-      padding: 12px;
-      background: #E8414A;
-      color: #FFFDFC;
-      border: none;
-      border-radius: 10px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      text-decoration: none;
-      transition: background 0.2s;
-    }
-    .btn:hover {
-      background: #D62C35;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="badge">
-      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="20 6 9 17 4 12"></polyline>
-      </svg>
-    </div>
-    <h1>Google Workspace Connected</h1>
-    <p>Calendar, Drive, Contacts, Gmail, Tasks, and Fit are now fully synchronized with LifeOS.</p>
-    <div class="email">${userEmail}</div>
-    <a href="/settings/connections?google_success=true" class="btn" id="closeBtn">Return to Connections</a>
-  </div>
-
-  <script>
-    if (window.opener) {
-      window.opener.postMessage({ type: "LIFEOS_GOOGLE_AUTH_SUCCESS", email: "${userEmail}" }, "*");
-      setTimeout(() => { window.close(); }, 1200);
-    } else {
-      setTimeout(() => { window.location.href = "/settings/connections?google_success=true"; }, 1500);
-    }
-  </script>
-</body>
-</html>`;
+    const html = renderConnectionCallbackHtml({
+      title: "Google Workspace Connected",
+      subtitle: "Calendar, Drive, Contacts, Gmail, Tasks, and Fit are now linked with LifeOS.",
+      account: userEmail,
+      provider: "google",
+      source,
+      webRedirectUrl: "/settings?tab=connections&google_success=true",
+    });
 
     return new NextResponse(html, {
       status: 200,

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, GripVertical } from "lucide-react";
 import {
   clampMinutes,
   computeOverlappingLayout,
@@ -12,11 +13,15 @@ import {
   formatHourAxisLabel,
   formatTimeRange,
   getKindDisplay,
+  getLinkedTaskId,
   HOURS_24,
+  isTaskBlock,
+  KIND_DISPLAY_MAP,
   MIN_DURATION_MINUTES,
   SNAP_MINUTES,
   snapMinutes,
   TimelineBlock,
+  UnscheduledTask,
 } from "./calendarLabels";
 
 interface DayTimelineViewProps {
@@ -26,6 +31,7 @@ interface DayTimelineViewProps {
   liveTimeBadge: string;
   blocks: TimelineBlock[];
   conflicts: ConflictPair[];
+  anytimeTasks?: UnscheduledTask[];
   activeDraft: DraftCreateSelection | null;
   dragTaskPreview: DragTaskPreview | null;
   onDraftCreate: (draft: DraftCreateSelection) => void;
@@ -36,6 +42,8 @@ interface DayTimelineViewProps {
     newDurationMin: number
   ) => void;
   onSelectBlock: (block: TimelineBlock) => void;
+  onToggleTaskComplete?: (taskId: string, currentlyCompleted: boolean) => void;
+  onStartTaskDrag?: (task: UnscheduledTask, e: React.PointerEvent) => void;
 }
 
 type GestureState =
@@ -66,16 +74,20 @@ export function DayTimelineView({
   liveTimeBadge,
   blocks,
   conflicts,
+  anytimeTasks = [],
   activeDraft,
   dragTaskPreview,
   onDraftCreate,
   onMoveOrResizeBlock,
   onSelectBlock,
+  onToggleTaskComplete,
+  onStartTaskDrag,
 }: DayTimelineViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<GestureState | null>(null);
   const rafRef = useRef<number | null>(null);
+  const [anytimeExpanded, setAnytimeExpanded] = useState(true);
 
   const [renderTick, setRenderTick] = useState(0);
   const forceGestureRender = () => {
@@ -323,6 +335,10 @@ export function DayTimelineView({
 
         <div className="hidden sm:flex items-center gap-3 text-[11px] text-stone-400">
           <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            Task
+          </span>
+          <span className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
             Focus
           </span>
@@ -335,11 +351,80 @@ export function DayTimelineView({
             Routine
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#7AA2B8]" />
-            Buffer
+            <span className="w-2 h-2 rounded-full bg-stone-500" />
+            Transit
           </span>
         </div>
       </div>
+
+      {/* Collapsible Anytime Tasks Strip (untimed tasks due on selectedDate) */}
+      {anytimeTasks.length > 0 && (
+        <div className="mt-3 rounded-xl bg-[#111113]/75 border border-[#23242A] px-3 py-2">
+          <button
+            type="button"
+            onClick={() => setAnytimeExpanded((prev) => !prev)}
+            className="flex items-center justify-between w-full text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              {anytimeExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-stone-400" />
+              )}
+              <span className="text-[11px] font-semibold text-stone-300">
+                Anytime today
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#1E1F24] text-stone-400">
+                {anytimeTasks.length}
+              </span>
+            </div>
+            <span className="text-[10px] text-stone-500">
+              Check off or drag onto an hour slot
+            </span>
+          </button>
+
+          {anytimeExpanded && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {anytimeTasks.map((task) => {
+                const done = task.status === "completed";
+                return (
+                  <div
+                    key={task.id}
+                    onPointerDown={(e) => {
+                      if ((e.target as HTMLElement).closest("button")) return;
+                      onStartTaskDrag?.(task, e);
+                    }}
+                    className={`group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors select-none ${
+                      onStartTaskDrag ? "cursor-grab active:cursor-grabbing" : ""
+                    } ${
+                      done
+                        ? "bg-[#17171A]/60 border-[#23242A] text-stone-500"
+                        : "bg-[#191B1F] border-[#2D313A] hover:border-[#D98B2B]/50 text-[#F7F5F0]"
+                    }`}
+                  >
+                    {onStartTaskDrag && (
+                      <GripVertical className="w-3 h-3 text-stone-600 group-hover:text-stone-400 shrink-0" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onToggleTaskComplete?.(task.id, done)}
+                      className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                        done
+                          ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                          : "border-stone-500 hover:border-emerald-400"
+                      }`}
+                      title={done ? "Mark pending" : "Complete task"}
+                    >
+                      {done && <Check className="w-2.5 h-2.5" />}
+                    </button>
+                    <span className={done ? "line-through" : ""}>{task.title}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 24-Hour Scrollable Grid */}
       <div
@@ -483,7 +568,12 @@ export function DayTimelineView({
               const isCompact = heightPx < 40;
               const isTiny = heightPx < 28;
 
-              const kindMeta = getKindDisplay(block.kind);
+              const linkedTaskId = getLinkedTaskId(block);
+              const isTask = isTaskBlock(block);
+              const isCompleted = block.status === "COMPLETED";
+              const isTransit =
+                block.kind === "TRANSITION_BUFFER" || Boolean(block.isNonProductiveBuffer);
+              const kindMeta = isTask ? KIND_DISPLAY_MAP.TASK : getKindDisplay(block.kind);
               const isConflict = conflictBlockIds.has(block.blockId);
               const layout = blockLayoutMap.get(block.blockId) || {
                 col: 0,
@@ -529,6 +619,8 @@ export function DayTimelineView({
                       isConflict
                         ? "bg-[#251F18]/95 border-amber-500/35"
                         : `${kindMeta.bg} ${kindMeta.border} ${kindMeta.hoverBorder}`
+                    } ${isTransit ? "border-dashed opacity-75" : ""} ${
+                      isCompleted ? "opacity-60" : ""
                     }`}
                   >
                     {/* Top Resize Handle */}
@@ -556,12 +648,39 @@ export function DayTimelineView({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                isConflict ? "bg-amber-400" : kindMeta.dot
+                            {isTask && linkedTaskId ? (
+                              <button
+                                type="button"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleTaskComplete?.(linkedTaskId, isCompleted);
+                                }}
+                                className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                  isCompleted
+                                    ? "bg-emerald-500/25 border-emerald-400 text-emerald-300"
+                                    : "border-stone-500 hover:border-emerald-400"
+                                }`}
+                                title={isCompleted ? "Mark pending" : "Complete task"}
+                              >
+                                {isCompleted && <Check className="w-2.5 h-2.5" />}
+                              </button>
+                            ) : (
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  isConflict ? "bg-amber-400" : kindMeta.dot
+                                }`}
+                              />
+                            )}
+                            <h3
+                              className={`text-xs font-semibold truncate ${
+                                isCompleted
+                                  ? "line-through text-stone-400"
+                                  : isTransit
+                                  ? "text-stone-300 font-medium"
+                                  : "text-[#F7F5F0]"
                               }`}
-                            />
-                            <h3 className="text-xs font-semibold text-[#F7F5F0] truncate">
+                            >
                               {block.title}
                             </h3>
                           </div>

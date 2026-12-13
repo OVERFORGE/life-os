@@ -1,0 +1,7 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Day"
+- tapOn: "Goals"
+- assertVisible: "Goals"

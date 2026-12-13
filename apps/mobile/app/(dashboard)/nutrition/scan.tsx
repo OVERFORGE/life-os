@@ -2,16 +2,23 @@
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Image, ActivityIndicator, TextInput, ScrollView, Alert, KeyboardAvoidingView, Platform, SafeAreaView } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { darkTheme, palette } from '@life-os/design-system';
 import { Camera, RefreshCcw, Check, ImageIcon, Dna, Activity, X, ArrowLeft } from 'lucide-react-native';
 import { BlurView } from 'expo-blur';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { getFoodId } from '../../../utils/nutritionMath';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 export default function NutritionScanScreen() {
@@ -33,7 +40,7 @@ export default function NutritionScanScreen() {
       queueMicrotask(() => {
         try {
           const item = JSON.parse(editFood);
-          setEditModeId(item._id);
+          setEditModeId(getFoodId(item));
           if (item.imageUrl) setImageUri(item.imageUrl);
           setResults({
             name: item.name,
@@ -114,14 +121,72 @@ export default function NutritionScanScreen() {
     }
   };
 
+  const uploadLocalImageToCdn = async (uri: string, fallbackBase64?: string | null): Promise<string> => {
+    // Prefer multipart URI FormData upload (avoids huge JSON strings when uri is present)
+    if (uri && !uri.startsWith('data:')) {
+      try {
+        const formData = new FormData();
+        formData.append('folder', 'lifeos_nutrition');
+        formData.append('file', {
+          uri,
+          name: 'meal-scan.jpg',
+          type: 'image/jpeg',
+        } as any);
+        const res = await fetchWithAuth('/upload', {
+          method: 'POST',
+          body: formData as any,
+        });
+        if (res.ok) {
+          const uploaded = await res.json();
+          if (typeof uploaded?.url === 'string' && uploaded.url.startsWith('https://')) {
+            return uploaded.url;
+          }
+        }
+      } catch {
+        // fallback below if base64 available
+      }
+    }
+
+    if (fallbackBase64) {
+      const res = await fetchWithAuth('/upload', {
+        method: 'POST',
+        body: JSON.stringify({
+          file: fallbackBase64.startsWith('data:')
+            ? fallbackBase64
+            : `data:image/jpeg;base64,${fallbackBase64}`,
+          folder: 'lifeos_nutrition',
+        }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to upload food photo');
+      }
+      const uploaded = await res.json();
+      if (typeof uploaded?.url === 'string' && uploaded.url.startsWith('https://')) {
+        return uploaded.url;
+      }
+    }
+
+    throw new Error('Could not upload photo to secure storage.');
+  };
+
   const saveToLibrary = async () => {
     if (!results) return;
     setIsSaving(true);
     try {
+      let persistedImageUrl: string | undefined;
+      if (typeof results.imageUrl === 'string' && results.imageUrl.startsWith('https://')) {
+        persistedImageUrl = results.imageUrl;
+      } else if (typeof imageUri === 'string' && imageUri.startsWith('https://')) {
+        persistedImageUrl = imageUri;
+      } else if (imageUri || base64Image) {
+        persistedImageUrl = await uploadLocalImageToCdn(imageUri || '', base64Image);
+      }
+
       const payload = {
         name: results.name,
         baseWeight: results.baseWeight,
-        imageUrl: imageUri || results.imageUrl,
+        ...(persistedImageUrl ? { imageUrl: persistedImageUrl } : {}),
         macros: results.macros,
         micros: results.micros,
         components: results.components || []
@@ -144,7 +209,7 @@ export default function NutritionScanScreen() {
         editModeId ? 'Food Updated!' : 'Added to Library!',
         editModeId ? 'Your changes have been saved.' : 'Food added to your personal library.',
       );
-      setTimeout(() => router.back(), 1800);
+      router.back();
     } catch (e: any) {
       toast.error('Save Failed', e.message);
     } finally {
@@ -201,7 +266,15 @@ export default function NutritionScanScreen() {
             <View>
               <View style={{ borderRadius: 24, overflow: 'hidden', height: 350, borderWidth: 1, borderColor: C.border }}>
                 <Image source={{ uri: imageUri }} style={{ width: '100%', height: '100%', backgroundColor: C.card }} />
-                <TouchableOpacity style={{ position: 'absolute', top: 16, right: 16, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }} onPress={() => setImageUri(null)}>
+                <TouchableOpacity
+                  style={{ position: 'absolute', top: 16, right: 16, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }}
+                  onPress={() => {
+                    setImageUri(null);
+                    setBase64Image(null);
+                    setResults(null);
+                    setDescription('');
+                  }}
+                >
                   <BlurView 
                     intensity={40} 
                     tint="dark" 

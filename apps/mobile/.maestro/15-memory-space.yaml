@@ -1,0 +1,10 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- tapOn: "Memory Space"
+- assertVisible: "Memory Space"
+- tapOn: "Timeline"
+- tapOn: "Review"
+- tapOn: "Overview"

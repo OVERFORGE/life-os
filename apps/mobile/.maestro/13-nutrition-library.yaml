@@ -1,0 +1,11 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- tapOn:
+    label: "Explore"
+- tapOn: "Nutrition"
+- tapOn: "Food Library"
+- assertVisible: "Food Library"
+- tapOn: "Day Templates"
+- tapOn: "History"
+- tapOn: "Custom Foods"

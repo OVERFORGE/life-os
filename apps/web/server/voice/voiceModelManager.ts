@@ -41,12 +41,18 @@ export interface VoiceModelStatusItem {
 }
 
 export interface VoiceModelsStatusSnapshot {
+  supported: boolean;
+  reason?: string;
   modelsDir: string;
   platform: string;
   stt: VoiceModelStatusItem;
   tts: VoiceModelStatusItem;
   allReady: boolean;
   anyDownloading: boolean;
+}
+
+function isServerlessReadOnlyEnv(): boolean {
+  return Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 }
 
 interface ActiveTaskState {
@@ -374,6 +380,34 @@ function launchModelDownload(id: VoiceModelId): void {
 }
 
 export async function getVoiceModelsStatus(): Promise<VoiceModelsStatusSnapshot> {
+  if (isServerlessReadOnlyEnv()) {
+    const buildUnsupported = (id: VoiceModelId): VoiceModelStatusItem => {
+      const spec = VOICE_MODEL_REGISTRY[id];
+      return {
+        id,
+        name: spec.name,
+        roleLabel: spec.roleLabel,
+        quantization: spec.quantization,
+        approxSizeBytes: spec.approxSizeBytes,
+        state: "not_installed",
+        downloadedBytes: 0,
+        totalBytes: spec.approxSizeBytes,
+        percent: 0,
+        diskBytes: 0,
+      };
+    };
+    return {
+      supported: false,
+      reason: "desktop_required",
+      modelsDir: "Desktop app only",
+      platform: process.platform,
+      stt: buildUnsupported("stt"),
+      tts: buildUnsupported("tts"),
+      allReady: false,
+      anyDownloading: false,
+    };
+  }
+
   const manager = getManagerState();
   const [sttDiskBytes, ttsDiskBytes] = await Promise.all([
     getDirectorySizeBytes(getModelDir("stt")),
@@ -423,6 +457,7 @@ export async function getVoiceModelsStatus(): Promise<VoiceModelsStatusSnapshot>
   const tts = buildItem("tts", ttsDiskBytes, isTtsReady());
 
   return {
+    supported: true,
     modelsDir: getVoiceModelsDir(),
     platform: process.platform,
     stt,
@@ -439,6 +474,9 @@ export async function getVoiceModelsStatus(): Promise<VoiceModelsStatusSnapshot>
 }
 
 export async function startVoiceModelDownload(target: "stt" | "tts" | "all"): Promise<VoiceModelsStatusSnapshot> {
+  if (isServerlessReadOnlyEnv()) {
+    throw new Error("Local voice models require the LifeOS Desktop app.");
+  }
   if (target === "stt" || target === "all") launchModelDownload("stt");
   if (target === "tts" || target === "all") launchModelDownload("tts");
   return getVoiceModelsStatus();

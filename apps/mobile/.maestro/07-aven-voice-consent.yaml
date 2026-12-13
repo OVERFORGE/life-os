@@ -1,0 +1,6 @@
+appId: com.overforge.lifeos
+---
+- launchApp
+- longPressOn:
+    label: "Aven"
+- assertVisible: "Listening"

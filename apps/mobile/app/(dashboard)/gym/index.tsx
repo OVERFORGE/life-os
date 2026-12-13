@@ -2,14 +2,26 @@
 import React, { useState, useCallback } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, Alert, SafeAreaView } from 'react-native';
 import { useRouter } from 'expo-router';
+import { darkTheme, palette } from '@life-os/design-system';
 import { Dumbbell, Play, ChevronRight, Trash2, ChevronDown, ChevronUp, Clock, Calendar, Flame, ArrowLeft } from 'lucide-react-native';
 import { fetchWithAuth } from '../../../utils/api';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
+import {
+  flushOfflineWorkoutQueue,
+  getOfflineWorkoutQueue,
+  loadCachedGymRoutines,
+  saveCachedGymRoutines,
+} from '../../../services/offlineWorkoutQueue';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 function getWeekRange(date: Date) {
@@ -60,10 +72,15 @@ export default function GymHub() {
   const [sessions, setSessions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedRoutine, setExpandedRoutine] = useState<string | null>(null);
+  const [pendingQueueCount, setPendingQueueCount] = useState(0);
 
   const loadGymData = useCallback(async () => {
     setLoading(true);
     try {
+      await flushOfflineWorkoutQueue().catch(() => {});
+      const q = await getOfflineWorkoutQueue();
+      setPendingQueueCount(q.length);
+
       const [invRes, routRes, sessRes] = await Promise.all([
         fetchWithAuth('/gym/inventory'),
         fetchWithAuth('/gym/routines'),
@@ -73,16 +90,21 @@ export default function GymHub() {
         const invData = await invRes.json();
         setGyms(invData.userGyms || []);
       }
-      if (routRes.ok) setRoutines(await routRes.json());
+      if (routRes.ok) {
+        const routData = await routRes.json();
+        setRoutines(routData);
+        if (Array.isArray(routData)) void saveCachedGymRoutines(routData);
+      }
       if (sessRes.ok) setSessions(await sessRes.json());
-    } catch (e) {
-      console.error("Failed to load gym data:", e);
+    } catch {
+      const cachedRoutines = await loadCachedGymRoutines();
+      if (cachedRoutines.length > 0) setRoutines(cachedRoutines);
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useSafeFocusEffect(useCallback(() => { loadGymData(); }, [loadGymData]));
+  useFocusCallback(useCallback(() => { loadGymData(); }, [loadGymData]));
 
   const deleteRoutine = (id: string) => {
     Alert.alert("Delete Routine", "Are you sure?", [
@@ -160,6 +182,18 @@ export default function GymHub() {
         </View>
 
         {/* Quick Start */}
+        {pendingQueueCount > 0 && (
+          <TouchableOpacity
+            onPress={() => void loadGymData()}
+            style={{ backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary, borderRadius: 14, padding: 14, marginBottom: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+          >
+            <Text style={{ color: C.primary, fontWeight: '700', fontSize: 13 }}>
+              {pendingQueueCount} workout session(s) queued offline
+            </Text>
+            <Text style={{ color: C.text, fontWeight: '800', fontSize: 12 }}>Sync</Text>
+          </TouchableOpacity>
+        )}
+
         <View style={{ marginBottom: 32 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
             <Play size={16} color={C.primary} fill={C.primary} />

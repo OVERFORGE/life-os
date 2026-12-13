@@ -14,7 +14,6 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <!-- Status Dot: Valid RemoteViews ImageView -->
         <ImageView
             android:id="@+id/widget_status_dot"
             android:layout_width="8dp"
@@ -51,7 +50,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp">
 
-        <!-- 1. CLEAR STATE (Calm Ambient Experience with Next Anchor) -->
+        <!-- 1. CLEAR STATE -->
         <LinearLayout
             android:id="@+id/container_state_clear"
             android:layout_width="match_parent"
@@ -78,7 +77,6 @@
                 android:textColor="#88888E"
                 android:textSize="12sp" />
 
-            <!-- Next Commitment Card Anchor -->
             <LinearLayout
                 android:id="@+id/widget_clear_next_card"
                 android:layout_width="match_parent"
@@ -128,13 +126,13 @@
                         android:layout_marginLeft="8dp"
                         android:fontFamily="sans-serif"
                         android:text=""
-                        android:textColor="#88888E"
+                        android:textColor="#F5E6C8"
                         android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 2. UPCOMING STATE (Focus Countdown) -->
+        <!-- 2. UPCOMING STATE -->
         <LinearLayout
             android:id="@+id/container_state_upcoming"
             android:layout_width="match_parent"
@@ -164,7 +162,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- 3. ACTIVE STATE (Live Chronometer & Focus) -->
+        <!-- 3. ACTIVE / PAUSED STATE -->
         <LinearLayout
             android:id="@+id/container_state_active"
             android:layout_width="match_parent"
@@ -194,7 +192,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:fontFamily="sans-serif-medium"
-                    android:textColor="#E8414A"
+                    android:textColor="#D98B2B"
                     android:textSize="13sp" />
 
                 <TextView
@@ -217,7 +215,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 4. PROPOSAL STATE (Ready to Start) -->
+        <!-- 4. PROPOSAL STATE -->
         <LinearLayout
             android:id="@+id/container_state_proposal"
             android:layout_width="match_parent"
@@ -242,25 +240,23 @@
                 android:layout_marginTop="3dp"
                 android:fontFamily="sans-serif"
                 android:text="Ready to start?"
-                android:textColor="#88888E"
+                android:textColor="#F5E6C8"
                 android:textSize="12sp" />
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Flexible Vertical Spacer -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- Bottom Action Row: Controls & Aven Summon -->
+    <!-- Bottom Action Row: Controls (>=48dp targets) & Aven Summon -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <!-- Dynamic Action Controls Container -->
         <LinearLayout
             android:id="@+id/container_action_controls"
             android:layout_width="wrap_content"
@@ -269,20 +265,18 @@
             android:orientation="horizontal"
             android:visibility="gone">
 
-            <!-- Start Action Button (Amber Accent with Vector Icon, Zero Emoji) -->
             <LinearLayout
                 android:id="@+id/btn_action_start"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minHeight="44dp"
-                android:gravity="center_vertical"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:gravity="center"
                 android:orientation="horizontal"
                 android:background="@drawable/widget_btn_obsidian_accent"
-                android:contentDescription="Start scheduled task"
+                android:contentDescription="Start or resume scheduled task"
                 android:paddingStart="12dp"
                 android:paddingEnd="14dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
                 android:visibility="gone">
 
                 <ImageView
@@ -299,24 +293,22 @@
                     android:layout_marginLeft="6dp"
                     android:fontFamily="sans-serif-medium"
                     android:text="Start"
-                    android:textColor="#FFFDFC"
+                    android:textColor="#F5E6C8"
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Done Action Button (Crimson Affirm with Vector Checkmark, Zero Emoji) -->
             <LinearLayout
                 android:id="@+id/btn_action_done"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minHeight="44dp"
-                android:gravity="center_vertical"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:gravity="center"
                 android:orientation="horizontal"
                 android:background="@drawable/widget_btn_crimson"
                 android:contentDescription="Complete active task"
                 android:paddingStart="12dp"
                 android:paddingEnd="14dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
                 android:visibility="gone">
 
                 <ImageView
@@ -333,26 +325,21 @@
                     android:layout_marginLeft="6dp"
                     android:fontFamily="sans-serif-medium"
                     android:text="Done"
-                    android:textColor="#FFFFFF"
+                    android:textColor="#111113"
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Pause Action Button (Neutral with Vector Pause, Zero Emoji) -->
             <LinearLayout
                 android:id="@+id/btn_action_pause"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minHeight="44dp"
-                android:minWidth="44dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:gravity="center"
                 android:layout_marginStart="6dp"
                 android:layout_marginLeft="6dp"
                 android:background="@drawable/widget_btn_neutral"
                 android:contentDescription="Pause active task"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
                 android:visibility="gone">
 
                 <ImageView
@@ -362,13 +349,12 @@
                     android:contentDescription="" />
             </LinearLayout>
 
-            <!-- Extend 15m Action Button (Neutral, Clean Typography) -->
             <TextView
                 android:id="@+id/btn_action_extend"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minHeight="44dp"
-                android:minWidth="44dp"
+                android:layout_height="48dp"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:gravity="center"
                 android:layout_marginStart="6dp"
                 android:layout_marginLeft="6dp"
@@ -377,65 +363,58 @@
                 android:fontFamily="sans-serif-medium"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
                 android:text="+15m"
                 android:textColor="#F6F3F1"
                 android:textSize="12sp"
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Horizontal Spacer pushing Aven summon button to right -->
         <FrameLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1" />
 
-        <!-- Ambient Dual Ingress Actions: Voice (Mic) & Text (Message) (Zero Emoji, No Text Label) -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!-- Voice Action Button (Monochrome Vector Mic) -->
             <LinearLayout
                 android:id="@+id/widget_aven_voice_button"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:minWidth="44dp"
-                android:minHeight="44dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
                 android:gravity="center"
                 android:background="@drawable/widget_button_bg"
                 android:contentDescription="Summon Voice Aven">
 
                 <ImageView
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
                     android:src="@drawable/ic_aven_mic"
                     android:contentDescription="" />
             </LinearLayout>
 
-            <!-- Text Action Button (Monochrome Vector Message) -->
             <LinearLayout
                 android:id="@+id/widget_aven_text_button"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:layout_marginStart="8dp"
                 android:layout_marginLeft="8dp"
-                android:minWidth="44dp"
-                android:minHeight="44dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
                 android:gravity="center"
                 android:background="@drawable/widget_button_bg"
                 android:contentDescription="Summon Text Aven">
 
                 <ImageView
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
                     android:src="@drawable/ic_action_message"
                     android:contentDescription="" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
-

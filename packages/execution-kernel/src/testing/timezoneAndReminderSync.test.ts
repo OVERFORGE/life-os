@@ -117,3 +117,109 @@ test("2-minute relative reminder task accurately projects 'IN 2M' on widget then
   assert.equal(widgetAtDue.activeContext?.idempotencySeed, "task_occ_123");
 });
 
+test("Morning IST event does not trigger evening PROPOSAL_PENDING, transit never prompts, and short tasks respect duration-capped overdue window", async () => {
+  const { InteractionSurfaceService } = await import("../experience/surface/InteractionSurfaceService");
+  const service = InteractionSurfaceService.getInstance();
+
+  const morningStartMs = new Date("2026-12-07T03:30:00.000Z").getTime(); // 09:00 AM IST
+  const morningEndMs = morningStartMs + 120 * 60 * 1000; // 11:00 AM IST
+  const eveningNowMs = new Date("2026-12-07T16:10:00.000Z").getTime(); // 09:40 PM IST
+
+  const morningOccurrence: any = {
+    occurrenceId: "occ_university_morning",
+    userId: "usr_test",
+    title: "University",
+    kind: "HARD_EVENT",
+    dateOnly: "2026-12-07",
+    plannedInterval: {
+      dateOnly: "2026-12-07",
+      startMinute: 9 * 60,
+      endMinute: 11 * 60,
+      durationMinutes: 120,
+      startIsoUtc: new Date(morningStartMs).toISOString(),
+      endIsoUtc: new Date(morningEndMs).toISOString(),
+      timezone: "Asia/Kolkata",
+      isMidnightCrossing: false,
+    },
+    locationContext: {
+      category: "ACADEMIC",
+      label: "University",
+      requiresPhysicalTransit: true,
+    },
+    rigidity: "UNMOVABLE",
+    status: "SCHEDULED",
+    linkedEntity: { entityType: "none" },
+    version: 1,
+    overrideType: "NONE",
+    createdAt: morningStartMs,
+    updatedAt: morningStartMs,
+  };
+
+  const projEvening = await service.computeSurfaceProjection("usr_test", {
+    referenceTimeMs: eveningNowMs,
+    occurrences: [morningOccurrence],
+    chronicles: [],
+  });
+  assert.equal(projEvening.activeExecution, null);
+
+  const transitOccurrence: any = {
+    ...morningOccurrence,
+    occurrenceId: "occ_commute",
+    title: "Commute",
+    kind: "TRANSITION_BUFFER",
+    plannedInterval: {
+      ...morningOccurrence.plannedInterval,
+      startIsoUtc: new Date(eveningNowMs).toISOString(),
+      endIsoUtc: new Date(eveningNowMs + 30 * 60_000).toISOString(),
+    },
+    locationContext: { category: "TRANSIT", label: "Transit", requiresPhysicalTransit: true },
+  };
+  const projTransit = await service.computeSurfaceProjection("usr_test", {
+    referenceTimeMs: eveningNowMs,
+    occurrences: [transitOccurrence],
+    chronicles: [],
+  });
+  assert.equal(projTransit.activeExecution, null);
+
+  const shortTaskStart = new Date("2026-12-07T15:00:00.000Z").getTime();
+  const shortTask: any = {
+    occurrenceId: "task_short_15",
+    userId: "usr_test",
+    title: "Quick review",
+    kind: "WORK_SESSION",
+    dateOnly: "2026-12-07",
+    plannedInterval: {
+      dateOnly: "2026-12-07",
+      startMinute: 20 * 60 + 30,
+      endMinute: 20 * 60 + 45,
+      durationMinutes: 15,
+      startIsoUtc: new Date(shortTaskStart).toISOString(),
+      endIsoUtc: new Date(shortTaskStart + 15 * 60_000).toISOString(),
+      timezone: "Asia/Kolkata",
+      isMidnightCrossing: false,
+    },
+    locationContext: { category: "HOME", label: "", requiresPhysicalTransit: false },
+    rigidity: "ELASTIC",
+    status: "SCHEDULED",
+    linkedEntity: { entityType: "task", entityId: "short_15" },
+    version: 1,
+    overrideType: "NONE",
+    createdAt: shortTaskStart,
+    updatedAt: shortTaskStart,
+  };
+
+  const projAt10mOverdue = await service.computeSurfaceProjection("usr_test", {
+    referenceTimeMs: shortTaskStart + 10 * 60_000,
+    occurrences: [shortTask],
+    chronicles: [],
+  });
+  assert.equal(projAt10mOverdue.activeExecution?.status, "PROPOSAL_PENDING");
+
+  const projAt40mOverdue = await service.computeSurfaceProjection("usr_test", {
+    referenceTimeMs: shortTaskStart + 40 * 60_000,
+    occurrences: [shortTask],
+    chronicles: [],
+  });
+  assert.equal(projAt40mOverdue.activeExecution, null);
+});
+

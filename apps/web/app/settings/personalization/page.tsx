@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
+import { WindDownTimePicker } from "@/features/settings/WindDownTimePicker";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DIET_MODES = [
@@ -43,6 +44,8 @@ export default function PersonalizationPage() {
 
   // Daily Preferences State
   const [rolloverHour, setRolloverHour] = useState(4);
+  const [windDownTime, setWindDownTime] = useState<string | null>(null);
+  const [checkinIntervalHours, setCheckinIntervalHours] = useState<number | null>(null);
   const [reminderEnabled, setReminderEnabled] = useState(true);
   const [reminderDay, setReminderDay] = useState(0);
   const [reminderHour, setReminderHour] = useState(9);
@@ -52,7 +55,7 @@ export default function PersonalizationPage() {
   const [maintenanceCals, setMaintenanceCals] = useState(2200);
 
   useEffect(() => {
-    fetch("/api/user")
+    fetch("/api/user", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) {
@@ -61,6 +64,8 @@ export default function PersonalizationPage() {
           setPhoneticName(prefs.phoneticName || "");
           setPronunciationPreference(prefs.pronunciationPreference || "auto");
           setRolloverHour(prefs.dayRolloverHour ?? 4);
+          setWindDownTime(prefs.windDownTime ?? null);
+          setCheckinIntervalHours(prefs.checkinIntervalHours ?? null);
           setReminderEnabled(prefs.weightReminderEnabled !== false);
           setReminderDay(prefs.weightReminderDay ?? 0);
           setReminderHour(prefs.weightReminderHour ?? 9);
@@ -75,9 +80,13 @@ export default function PersonalizationPage() {
   const handleSave = async () => {
     setSaving(true);
     try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const res = await fetch("/api/user", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-timezone": tz,
+        },
         body: JSON.stringify({
           dietMode,
           maintenanceCalories: maintenanceCals,
@@ -85,6 +94,8 @@ export default function PersonalizationPage() {
             phoneticName: phoneticName.trim(),
             pronunciationPreference,
             dayRolloverHour: rolloverHour,
+            windDownTime,
+            checkinIntervalHours,
             weightReminderEnabled: reminderEnabled,
             weightReminderDay: reminderDay,
             weightReminderHour: reminderHour,
@@ -367,6 +378,52 @@ export default function PersonalizationPage() {
                 >
                   <ChevronUp className="w-4 h-4" />
                 </button>
+              </div>
+            </div>
+
+            {/* Evening Wind-Down */}
+            <div className="flex items-center justify-between gap-4 bg-[#25262A] border border-[#303136] rounded-xl p-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                  Evening Wind-Down
+                </span>
+                <p className="text-xs text-gray-400 mt-1">
+                  {windDownTime
+                    ? "Aven evening check-in appears at this time."
+                    : "Off — select a time to enable the evening check-in."}
+                </p>
+              </div>
+              <WindDownTimePicker value={windDownTime} onChange={setWindDownTime} />
+            </div>
+
+            {/* Energy Check-In Cadence */}
+            <div className="flex items-center justify-between gap-4 bg-[#25262A] border border-[#303136] rounded-xl p-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                  Energy Check-In Cadence
+                </span>
+                <p className="text-xs text-gray-400 mt-1">
+                  How often Aven asks for your energy &amp; stress pulse.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 bg-[#111113] p-1 rounded-xl border border-[#23242A] shrink-0">
+                {([1, 2, 3, 4] as const).map((hrs) => {
+                  const active = (checkinIntervalHours ?? 4) === hrs;
+                  return (
+                    <button
+                      key={hrs}
+                      type="button"
+                      onClick={() => setCheckinIntervalHours(hrs)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer ${
+                        active
+                          ? "bg-[#D98B2B] text-[#111113] font-bold shadow-sm"
+                          : "text-[#85827A] hover:text-[#F7F5F0]"
+                      }`}
+                    >
+                      {hrs}h
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

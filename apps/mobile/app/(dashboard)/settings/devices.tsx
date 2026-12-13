@@ -16,6 +16,10 @@ interface SessionEntry {
   platform: string;
   browser: string;
   os: string;
+  deviceName?: string;
+  title?: string;
+  subtitle?: string;
+  networkLabel?: string;
   ipAddress: string;
   lastActive: string;
   createdAt: string;
@@ -35,15 +39,18 @@ function formatRelativeTime(date: string): string {
   return new Date(date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-function getPlatformLabel(platform: string, browser: string, os: string): string {
-  if (platform === "Desktop App") return `LifeOS Desktop · ${os}`;
-  if (platform === "Mobile App") return `LifeOS Mobile · ${os}`;
-  return `${browser} · ${os}`;
+function getCleanDeviceTitle(s: SessionEntry): string {
+  if (s.title && s.title.trim()) return s.title;
+  if (s.deviceName && s.deviceName.trim()) return s.deviceName;
+  if (s.platform === "Desktop App") return `LifeOS Desktop`;
+  if (s.platform === "Mobile App") return s.os === "iOS" ? "iPhone" : "Android Phone";
+  return `${s.browser} on ${s.os}`;
 }
 
 export default function DevicesScreen() {
   const router = useRouter();
   const [sessions, setSessions] = useState<SessionEntry[]>([]);
+  const [maxDevices, setMaxDevices] = useState<number>(5);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [revokingAll, setRevokingAll] = useState(false);
@@ -55,6 +62,7 @@ export default function DevicesScreen() {
       if (res.ok) {
         const data = await res.json();
         if (data.sessions) setSessions(data.sessions);
+        if (typeof data.maxDevices === "number") setMaxDevices(data.maxDevices);
       }
     } catch (e) {
       console.error(e);
@@ -145,7 +153,9 @@ export default function DevicesScreen() {
           </TouchableOpacity>
           <View>
             <Text style={{ fontSize: 20, fontWeight: '900', color: C.text }}>Devices</Text>
-            <Text style={{ fontSize: 10, fontWeight: '900', color: C.muted, textTransform: 'uppercase', letterSpacing: 1, marginTop: 2 }}>Active Sessions</Text>
+            <Text style={{ fontSize: 10, fontWeight: '900', color: C.muted, textTransform: 'uppercase', letterSpacing: 1, marginTop: 2 }}>
+              {sessions.length} of {maxDevices} Active
+            </Text>
           </View>
         </View>
         <TouchableOpacity 
@@ -176,7 +186,7 @@ export default function DevicesScreen() {
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4, flexWrap: 'wrap' }}>
                         <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginRight: 8 }}>
-                          {getPlatformLabel(currentSession.platform, currentSession.browser, currentSession.os)}
+                          {getCleanDeviceTitle(currentSession)}
                         </Text>
                         <View style={{ backgroundColor: C.primaryBg, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 }}>
                           <Text style={{ color: C.primary, fontSize: 9, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>Current</Text>
@@ -184,7 +194,10 @@ export default function DevicesScreen() {
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.primary, marginRight: 6 }} />
-                        <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '600' }}>Active now · {currentSession.platform}</Text>
+                        <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '600' }}>
+                          Active now · {currentSession.subtitle || currentSession.os}
+                          {currentSession.networkLabel || currentSession.ipAddress ? ` · ${currentSession.networkLabel || currentSession.ipAddress}` : ''}
+                        </Text>
                       </View>
                     </View>
                   </View>
@@ -215,11 +228,11 @@ export default function DevicesScreen() {
                       
                       <View style={{ flex: 1, marginRight: 12 }}>
                         <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 4 }} numberOfLines={1}>
-                          {getPlatformLabel(s.platform, s.browser, s.os)}
+                          {getCleanDeviceTitle(s)}
                         </Text>
                         <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
-                          Last active {formatRelativeTime(s.lastActive)}
-                          {s.ipAddress ? ` · ${s.ipAddress}` : ''}
+                          {s.subtitle || s.os} · {formatRelativeTime(s.lastActive)}
+                          {s.networkLabel || s.ipAddress ? ` · ${s.networkLabel || s.ipAddress}` : ''}
                         </Text>
                       </View>
 

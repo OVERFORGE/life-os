@@ -282,7 +282,7 @@ async function getOrLoadTtsInstance(): Promise<any> {
     const hfEnv = env as unknown as Record<string, unknown>;
     hfEnv.cacheDir = getTtsCacheDir();
     hfEnv.allowLocalModels = true;
-    hfEnv.allowRemoteModels = false;
+    hfEnv.allowRemoteModels = true;
     hfEnv.useBrowserCache = false;
     hfEnv.useFSCache = true;
 

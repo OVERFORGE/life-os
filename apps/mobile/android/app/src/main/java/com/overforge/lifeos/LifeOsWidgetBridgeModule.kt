@@ -12,64 +12,43 @@ import com.facebook.react.bridge.ReactMethod
 import org.json.JSONObject
 
 /**
- * LifeOsWidgetBridgeModule
- * 
  * Production-hardened native bridge for LifeOS Android Ambient Widget.
- * Responsibilities:
- * 1. Validates and ingests typed IWidgetPresentationDTO payloads from React Native.
- * 2. Persists validated DTO into native SharedPreferences (lifeos_surface_prefs).
- * 3. Enforces safe fallback on malformed or incompatible payloads (schemaVersion != 1).
- * 4. Manages hardware-backed Keystore credential vault (LifeOsSecureVault).
- * 5. Broadcasts ACTION_WIDGET_UPDATE to GlanceWidgetProvider.
  */
 class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
     companion object {
         private const val TAG = "LifeOsWidgetBridge"
         const val PREFS_NAME = GlanceWidgetProvider.PREFS_NAME
-        
-        // Canonical Preference Keys
+
         const val KEY_DTO_JSON = "widget_presentation_dto"
         const val KEY_DISPLAY_STATE = "display_state"
         const val KEY_VISUAL_INTENT = "visual_intent"
         const val KEY_PRIMARY_TITLE = "primary_title"
         const val KEY_SECONDARY_TEXT = "secondary_text"
         const val KEY_BADGE_TEXT = "badge_text"
-        
-        // Temporal Telemetry Keys
+
         const val KEY_NEXT_START_MS = "next_commitment_start_ms"
         const val KEY_NEXT_TITLE = "next_commitment_title"
-        
-        // Active Telemetry Keys
+
         const val KEY_ACTIVE_ENTITY_ID = "active_entity_id"
         const val KEY_ACTIVE_STARTED_AT_MS = "active_started_at_ms"
         const val KEY_ACTIVE_PLANNED_MINS = "active_planned_duration_mins"
         const val KEY_ACTIVE_IDEMPOTENCY_SEED = "active_idempotency_seed"
-        
-        // Upcoming Telemetry Keys
+
         const val KEY_UPCOMING_ENTITY_ID = "upcoming_entity_id"
         const val KEY_UPCOMING_STARTS_AT_MS = "upcoming_starts_at_ms"
         const val KEY_UPCOMING_IDEMPOTENCY_SEED = "upcoming_idempotency_seed"
-        
-        // Allowed Actions
+
         const val KEY_CAN_START = "can_start"
         const val KEY_CAN_COMPLETE = "can_complete"
         const val KEY_CAN_PAUSE = "can_pause"
         const val KEY_CAN_EXTEND = "can_extend"
-        
-        const val KEY_CANONICAL_QUEUE = "canonical_pending_actions"
-        const val KEY_CANONICAL_QUEUE_SHADOW = "canonical_pending_actions_shadow"
+
         const val KEY_UPDATED_AT_MS = "updated_at_ms"
     }
 
-    override fun getName(): String {
-        return "LifeOsWidgetBridge"
-    }
+    override fun getName(): String = "LifeOsWidgetBridge"
 
-    /**
-     * Ingests and validates typed IWidgetPresentationDTO JSON payload.
-     * Guaranteed safe: Never crashes the launcher or app.
-     */
     @ReactMethod
     fun updateWidgetPresentation(dtoJson: String, promise: Promise) {
         try {
@@ -83,7 +62,7 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
             var primaryTitle = "You're clear."
             var secondaryText = ""
             var badgeText = "CLEAR"
-            
+
             var nextStartMs: Long = 0
             var nextTitle = ""
 
@@ -143,15 +122,12 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
 
                     editor.putString(KEY_DTO_JSON, dtoJson)
                     isValid = true
-                } else {
-                    Log.w(TAG, "Incompatible DTO schemaVersion: $schemaVersion. Applying safe CLEAR fallback.")
                 }
             } catch (jsonErr: Throwable) {
-                Log.e(TAG, "Malformed DTO payload received. Applying safe fallback.", jsonErr)
+                Log.e(TAG, "Malformed DTO payload received; applying CLEAR fallback.", jsonErr)
             }
 
             if (!isValid) {
-                // Safe Fallback Ingestion Rule
                 displayState = "CLEAR"
                 visualIntent = "CALM"
                 primaryTitle = "You're clear."
@@ -179,16 +155,14 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                 .putBoolean(KEY_CAN_COMPLETE, canComplete)
                 .putBoolean(KEY_CAN_PAUSE, canPause)
                 .putBoolean(KEY_CAN_EXTEND, canExtend)
-                .putString("api_base_url", "https://life-os-gamma-ten.vercel.app/api")
+                .putString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
                 .putLong(KEY_UPDATED_AT_MS, System.currentTimeMillis())
                 .commit()
 
-            // Schedule native exact alarm to trigger widget transition at exact commitment start second
             if (nextStartMs > System.currentTimeMillis()) {
                 GlanceWidgetProvider.scheduleNextWakeup(context, nextStartMs)
             }
 
-            // Trigger broadcast to refresh all active widget instances
             val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
                 action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE
             }
@@ -201,9 +175,6 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Stores session credentials into hardware-backed Android Keystore vault.
-     */
     @ReactMethod
     fun storeSecureSession(token: String, userId: String, expiresAtMs: Double, promise: Promise) {
         try {
@@ -216,14 +187,17 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                 expiresAtMs.toLong(),
                 deviceBindingId
             )
+            if (!success) {
+                promise.reject("KEYSTORE_ERROR", "Failed to store session in Android Keystore vault")
+                return
+            }
 
-            // Also persist SharedPreferences fallback so widget action receiver is guaranteed to function
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
-                .putString("auth_token", token)
-                .putString("auth_user_id", userId)
-                .putLong("auth_expires_at_ms", expiresAtMs.toLong())
-                .putString("api_base_url", "https://life-os-gamma-ten.vercel.app/api")
+                .remove("auth_token")
+                .remove("auth_user_id")
+                .remove("auth_expires_at_ms")
+                .putString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
                 .commit()
 
             promise.resolve(true)
@@ -233,14 +207,12 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Wipes session credentials from Android Keystore vault upon logout.
-     */
     @ReactMethod
     fun clearSecureSession(promise: Promise) {
         try {
             val context = reactApplicationContext
             val success = LifeOsSecureVault.clearSession(context)
+            CanonicalQueueStore.clearAll(context)
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
@@ -255,9 +227,6 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Checks if a valid session exists in Android Keystore vault without exposing token.
-     */
     @ReactMethod
     fun getSecureSessionStatus(promise: Promise) {
         try {
@@ -274,9 +243,6 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Enqueues an action envelope into the single canonical offline store.
-     */
     @ReactMethod
     fun enqueueCanonicalOfflineAction(envelopeJson: String, promise: Promise) {
         try {
@@ -284,41 +250,16 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
             val envelope = JSONObject(envelopeJson)
             val idempotencyKey = envelope.getString("idempotencyKey")
 
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val queueRaw = prefs.getString(KEY_CANONICAL_QUEUE, "[]") ?: "[]"
-            val queue = org.json.JSONArray(queueRaw)
-
-            // Deduplication
-            for (i in 0 until queue.length()) {
-                val item = queue.getJSONObject(i)
-                if (item.optString("idempotencyKey") == idempotencyKey) {
-                    promise.resolve(false)
-                    return
-                }
+            val added = CanonicalQueueStore.enqueueIfAbsent(context, idempotencyKey, envelope)
+            if (added) {
+                LifeOsQueueReplayWorker.scheduleReplay(context)
             }
-
-            val queueItem = JSONObject().apply {
-                put("idempotencyKey", idempotencyKey)
-                put("createdAtMs", System.currentTimeMillis())
-                put("status", "PENDING")
-                put("leaseExpiresAtMs", 0L)
-                put("envelope", envelope)
-            }
-
-            prefs.edit().putString(KEY_CANONICAL_QUEUE_SHADOW, queueRaw).commit()
-            queue.put(queueItem)
-            prefs.edit().putString(KEY_CANONICAL_QUEUE, queue.toString()).commit()
-
-            LifeOsQueueReplayWorker.scheduleReplay(context)
-            promise.resolve(true)
+            promise.resolve(added)
         } catch (e: Exception) {
             promise.reject("OFFLINE_QUEUE_ERROR", e.localizedMessage, e)
         }
     }
 
-    /**
-     * Schedules WorkManager replay for canonical offline queue.
-     */
     @ReactMethod
     fun scheduleQueueReplay(promise: Promise) {
         try {
@@ -329,26 +270,17 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Returns count of pending offline actions.
-     */
     @ReactMethod
     fun getCanonicalOfflineQueueCount(promise: Promise) {
         try {
-            val prefs = reactApplicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val queueRaw = prefs.getString(KEY_CANONICAL_QUEUE, "[]") ?: "[]"
-            val queue = org.json.JSONArray(queueRaw)
-            promise.resolve(queue.length())
+            promise.resolve(CanonicalQueueStore.count(reactApplicationContext))
         } catch (e: Exception) {
             promise.reject("QUEUE_COUNT_ERROR", e.localizedMessage, e)
         }
     }
 
-    /**
-     * Legacy compatibility method forwarding to fallback state.
-     */
     @ReactMethod
-    fun updateWidgetState(title: String, subtitle: String, mode: String, count: Int, promise: Promise) {
+    fun updateWidgetState(title: String, subtitle: String, mode: String, @Suppress("UNUSED_PARAMETER") count: Int, promise: Promise) {
         try {
             val fallbackJson = JSONObject().apply {
                 put("schemaVersion", 1)
@@ -372,9 +304,6 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Dismisses the dedicated AvenActivity transparent surface smoothly.
-     */
     @ReactMethod
     fun dismissAvenSurface(promise: Promise) {
         try {
@@ -389,9 +318,6 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         }
     }
 
-    /**
-     * Retrieves the summon mode ("voice" or "text") passed to AvenActivity.
-     */
     @ReactMethod
     fun getAvenSessionMode(promise: Promise) {
         try {

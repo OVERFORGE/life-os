@@ -10,7 +10,10 @@ import {
   invalidateCacheByPrefix,
   setCacheEntry,
 } from "@/lib/clientCache";
-import type { EnergyHistoryPoint } from "@/app/api/telemetry/energy-history/route";
+import type {
+  DiurnalWindowMeta,
+  EnergyHistoryPoint,
+} from "@/lib/telemetry/energyRhythmCurve";
 
 type RangeOption = "1d" | "2d" | "7d" | "14d";
 
@@ -47,6 +50,8 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
   const [range, setRange] = useState<RangeOption>("1d");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
+  const cacheKey = `telemetry:energy-history:v2:${range}`;
+
   const { data, refetch } = useQuery({
     queryKey: ["telemetry", "energy-history", range],
     queryFn: async () => {
@@ -57,15 +62,20 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
       );
       if (!res.ok) throw new Error("Failed to load energy history");
       const json = await res.json();
-      setCacheEntry(`telemetry:energy-history:${range}`, json, {
+      setCacheEntry(cacheKey, json, {
         ...CACHE_TTLS.telemetry,
         tags: ["telemetry", "dashboard", "world", "daily-log"],
       });
       return json;
     },
-    initialData: () => getCacheEntry<any>(`telemetry:energy-history:${range}`)?.data,
-    initialDataUpdatedAt: () =>
-      getCacheEntry<any>(`telemetry:energy-history:${range}`)?.cachedAt,
+    initialData: () => {
+      const entry = getCacheEntry<any>(cacheKey);
+      return entry?.data?.window !== undefined ? entry.data : undefined;
+    },
+    initialDataUpdatedAt: () => {
+      const entry = getCacheEntry<any>(cacheKey);
+      return entry?.data?.window !== undefined ? entry.cachedAt : undefined;
+    },
     staleTime: CACHE_TTLS.telemetry.ttlMs,
   });
 
@@ -82,18 +92,31 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
     [data]
   );
 
+  const windowMeta: DiurnalWindowMeta | null = data?.window ?? null;
+  const hasWindowSpan = Boolean(
+    windowMeta && windowMeta.endMinuteOfDay > windowMeta.startMinuteOfDay + 5
+  );
+
   const coords = useMemo(() => {
     if (points.length === 0) return [];
     if (points.length === 1) {
       const y = 92 - (points[0].energyPct / 100) * 80;
-      return [{ x: 200, y, point: points[0] }];
+      const x =
+        hasWindowSpan && typeof points[0].xRatio === "number"
+          ? 14 + Math.max(0, Math.min(1, points[0].xRatio)) * 372
+          : 200;
+      return [{ x, y, point: points[0] }];
     }
     return points.map((pt, idx) => {
-      const x = 14 + (idx / (points.length - 1)) * 372;
+      const ratio =
+        typeof pt.xRatio === "number"
+          ? Math.max(0, Math.min(1, pt.xRatio))
+          : idx / (points.length - 1);
+      const x = 14 + ratio * 372;
       const y = 92 - (pt.energyPct / 100) * 80;
       return { x, y, point: pt };
     });
-  }, [points]);
+  }, [points, hasWindowSpan]);
 
   const linePath = useMemo(() => buildSmoothPath(coords), [coords]);
   const areaPath = useMemo(() => {
@@ -117,6 +140,7 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
   const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
   const currentEnergyPct: number | null = data?.summary?.currentEnergyPct ?? null;
   const clarityPct: number | null = data?.summary?.clarityPct ?? null;
+  const isMultiDay = range !== "1d";
 
   return (
     <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 shadow-xl flex flex-col justify-between h-full">
@@ -158,7 +182,7 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
           </div>
         </div>
 
-        {/* Dynamic Energy Curve Chart */}
+        {/* Dynamic Diurnal Energy Curve Chart */}
         <div className="relative w-full h-[136px] my-2 flex items-center">
           <div className="flex flex-col justify-between h-full pr-2.5 text-[9px] font-mono text-[#85827A]/65 select-none py-1">
             <span>100%</span>
@@ -221,7 +245,7 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
                     const isPeak = idx === peakIdx;
                     const isHovered = idx === hoveredIdx;
                     return (
-                      <g key={`${c.point.timestampMs}_${idx}`}>
+                      <g key={`${c.point.minuteOfDay}_${idx}`}>
                         <circle
                           cx={c.x}
                           cy={c.y}
@@ -246,12 +270,20 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
                 {/* Dynamic Peak or Hover Tooltip */}
                 {activeCoord ? (
                   <div
-                    style={{ left: `${Math.min(84, Math.max(16, (activeCoord.x / 400) * 100))}%` }}
+                    style={{ left: `${Math.min(82, Math.max(18, (activeCoord.x / 400) * 100))}%` }}
                     className="absolute top-0 -translate-x-1/2 bg-[#1E1F24] border border-[#32343D] px-2.5 py-1 rounded-lg text-[10px] font-mono text-[#F7F5F0] shadow-lg pointer-events-none whitespace-nowrap z-10"
                   >
-                    <span className="text-[#ffb86c] font-semibold">{activeCoord.point.energyPct}%</span>
+                    <span className="text-[#ffb86c] font-semibold">
+                      {activeCoord.point.energyPct}%{isMultiDay ? " avg" : ""}
+                    </span>
                     <span className="text-[#85827A] mx-1.5">·</span>
                     <span>{activeCoord.point.label}</span>
+                    {isMultiDay && activeCoord.point.sampleCount > 1 && (
+                      <>
+                        <span className="text-[#85827A] mx-1.5">·</span>
+                        <span className="text-[#85827A]">{activeCoord.point.sampleCount} logs</span>
+                      </>
+                    )}
                     {typeof activeCoord.point.strainPct === "number" && (
                       <>
                         <span className="text-[#85827A] mx-1.5">·</span>
@@ -263,7 +295,7 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
                   peakIdx >= 0 &&
                   coords[peakIdx] && (
                     <div
-                      style={{ left: `${Math.min(82, Math.max(18, (coords[peakIdx].x / 400) * 100))}%` }}
+                      style={{ left: `${Math.min(80, Math.max(20, (coords[peakIdx].x / 400) * 100))}%` }}
                       className="absolute top-0 -translate-x-1/2 bg-[#1E1F24] border border-[#23242A] px-2 py-0.5 rounded text-[10px] font-mono text-[#D98B2B] shadow-sm pointer-events-none whitespace-nowrap"
                     >
                       Peak {coords[peakIdx].point.energyPct}% · {coords[peakIdx].point.label}
@@ -275,14 +307,22 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
           </div>
         </div>
 
-        {/* X-Axis Labels */}
+        {/* Time-of-Day X-Axis Labels */}
         {coords.length > 0 && (
-          <div className="flex items-center justify-between pl-9 pr-1 text-[10px] font-mono text-[#85827A]/75">
-            <span>{coords[0].point.label}</span>
-            {coords.length > 2 && (
-              <span>{coords[Math.floor(coords.length / 2)].point.label}</span>
+          <div
+            className={`flex items-center pl-9 pr-1 text-[10px] font-mono text-[#85827A]/75 ${
+              hasWindowSpan ? "justify-between" : "justify-center"
+            }`}
+          >
+            {hasWindowSpan && windowMeta ? (
+              <>
+                <span>{windowMeta.startLabel}</span>
+                <span>{windowMeta.midLabel}</span>
+                <span>{windowMeta.endLabel}</span>
+              </>
+            ) : (
+              <span>{coords[0].point.label}</span>
             )}
-            {coords.length > 1 && <span>{coords[coords.length - 1].point.label}</span>}
           </div>
         )}
       </div>
@@ -291,14 +331,16 @@ export function EnergyRhythmCard({ restNote }: EnergyRhythmCardProps) {
       <div className="mt-4 pt-3 border-t border-[#23242A]/70 flex items-start gap-3">
         <Moon size={16} className="text-[#D98B2B] shrink-0 mt-0.5" />
         <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-[#F7F5F0]">
               Daily Rest &amp; Recovery
             </span>
-            <span className="text-[10px] font-mono text-[#85827A]">
-              {data?.summary?.daysWithData
-                ? `${data.summary.daysWithData}d tracked`
-                : "Daily Check-in"}
+            <span className="text-[10px] font-mono text-[#85827A] truncate">
+              {hasWindowSpan && windowMeta && data?.summary?.daysWithData
+                ? `${windowMeta.startLabel} – ${windowMeta.endLabel} · ${data.summary.daysWithData}d`
+                : data?.summary?.daysWithData
+                  ? `${data.summary.daysWithData}d tracked`
+                  : "Daily Check-in"}
             </span>
           </div>
           <p className="text-[11px] text-[#85827A] mt-1 leading-relaxed line-clamp-2">

@@ -7,8 +7,12 @@ import { Session } from "@/server/db/models/Session";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
-import { headers } from "next/headers";
-import { parseUserAgent } from "@/server/utils/deviceDetect";
+import { cookies, headers } from "next/headers";
+import { cleanClientIp, parseUserAgent } from "@/server/utils/deviceDetect";
+import {
+  admitOrEnforceDeviceSession,
+  normalizeDeviceId,
+} from "@/server/services/sessionManager";
 
 export const authOptions: NextAuthOptions = {
   providers: [
@@ -46,11 +50,23 @@ export const authOptions: NextAuthOptions = {
       async authorize(credentials) {
         // Deep Link OAuth Handshake
         if (credentials?.token) {
-          const secret = process.env.NEXTAUTH_SECRET || "fallback-secret-key-12345";
-          let decoded: any;
-          try {
-            decoded = jwt.verify(credentials.token, secret);
-          } catch {
+          const secrets = [
+            process.env.NEXTAUTH_SECRET?.trim(),
+            process.env.NEXTAUTH_SECRET_PREVIOUS?.trim(),
+          ].filter((s): s is string => Boolean(s));
+          if (secrets.length === 0) {
+            throw new Error("Server authentication secret not configured");
+          }
+          let decoded: any = null;
+          for (const secret of secrets) {
+            try {
+              decoded = jwt.verify(credentials.token, secret);
+              break;
+            } catch {
+              // Try next key in rolling window
+            }
+          }
+          if (!decoded) {
             throw new Error("Invalid token");
           }
           if (decoded && decoded.email) {
@@ -73,13 +89,19 @@ export const authOptions: NextAuthOptions = {
           throw new Error("Missing credentials");
         }
         await connectDB();
-        const user = await User.findOne({ email: credentials.email }).select("+password");
+        const normalizedEmail = credentials.email.toLowerCase().trim();
+        let user = await User.findOne({ email: normalizedEmail }).select("+password");
+        if (!user && normalizedEmail !== credentials.email.trim()) {
+          user = await User.findOne({ email: credentials.email.trim() }).select("+password");
+        }
 
         if (!user) {
           throw new Error("No account found with this email");
         }
         if (!user.password) {
-          throw new Error("This account was created via Google. Please sign in with Google.");
+          throw new Error(
+            "No password set for this account yet. Sign in with Google, then create one in Settings."
+          );
         }
 
         const isMatch = await bcrypt.compare(credentials.password, user.password);
@@ -150,8 +172,9 @@ export const authOptions: NextAuthOptions = {
 
               const updatedPrefs: Record<string, string> = {
                 ...existingPrefs,
-                token: account.access_token as string,
               };
+              delete updatedPrefs.token;
+              delete updatedPrefs.accessToken;
               if (account.refresh_token) {
                 updatedPrefs.refreshToken = CredentialVault.encrypt(account.refresh_token as string);
               }
@@ -221,45 +244,66 @@ export const authOptions: NextAuthOptions = {
         (session as any).sessionId = token.sessionId;
       }
 
-      // Check revocation: if this session has been remotely logged out, clear it
       if (token?.sessionId) {
-        const sessionRecord = await Session.findOne({
-          sessionToken: token.sessionId as string,
-          isRevoked: true,
-        });
-        if (sessionRecord) {
-          // Return a minimal session that will force re-login
-          return { ...session, user: undefined, expires: new Date(0).toISOString() };
-        }
+        let ua = "";
+        let rawIp = "";
+        let headerDeviceId: string | null = null;
+        let cookieDeviceId: string | null = null;
+        let isDesktopHandoff = false;
 
-        // Record/update session metadata on each token refresh
         try {
           const headersList = await headers();
-          const ua = headersList.get("user-agent") || "";
-          const ip =
+          ua = headersList.get("user-agent") || "";
+          rawIp =
             headersList.get("x-forwarded-for")?.split(",")[0].trim() ||
             headersList.get("x-real-ip") ||
             "";
-          const deviceInfo = parseUserAgent(ua);
-
-          await Session.findOneAndUpdate(
-            { sessionToken: token.sessionId as string },
-            {
-              $set: {
-                userId: dbUser?._id,
-                lastActive: new Date(),
-                ...deviceInfo,
-                ipAddress: ip,
-              },
-              $setOnInsert: {
-                sessionToken: token.sessionId as string,
-                isRevoked: false,
-              },
-            },
-            { upsert: true }
-          );
+          headerDeviceId = headersList.get("x-lifeos-device-id");
         } catch {
-          // Non-fatal: don't block auth if session recording fails
+          // Ignore when invoked outside Next.js request scope
+        }
+
+        try {
+          const cookieStore = await cookies();
+          cookieDeviceId = cookieStore.get("lifeos_device_id")?.value ?? null;
+          isDesktopHandoff = cookieStore.get("lifeos_desktop_handoff")?.value === "1";
+        } catch {
+          // Ignore when invoked outside Next.js request scope
+        }
+
+        if (isDesktopHandoff) {
+          (session as any).isDesktopHandoff = true;
+          return session;
+        }
+
+        if (dbUser?._id) {
+          const deviceId = normalizeDeviceId(headerDeviceId || cookieDeviceId);
+          const deviceInfo = parseUserAgent(ua);
+          const admit = await admitOrEnforceDeviceSession({
+            userId: String(dbUser._id),
+            sessionToken: token.sessionId as string,
+            deviceId,
+            deviceInfo,
+            ipAddress: cleanClientIp(rawIp),
+          });
+          if (admit.status === "REVOKED") {
+            return { ...session, user: undefined, expires: new Date(0).toISOString() };
+          }
+          if (admit.status === "LIMIT_REACHED") {
+            (session as any).deviceLimitReached = true;
+            (session as any).deviceLimitInfo = {
+              maxDevices: admit.maxDevices,
+              activeCount: admit.activeCount,
+            };
+          }
+        } else {
+          const sessionRecord = await Session.findOne({
+            sessionToken: token.sessionId as string,
+            isRevoked: true,
+          });
+          if (sessionRecord) {
+            return { ...session, user: undefined, expires: new Date(0).toISOString() };
+          }
         }
       }
 

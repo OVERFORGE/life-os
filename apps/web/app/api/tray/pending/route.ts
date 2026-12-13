@@ -5,41 +5,54 @@ import { User } from "@/server/db/models/User";
 import { DailySession } from "@/features/dailySession/models/DailySession";
 import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
 import { fetchAuthoritativeSurfaceProjection } from "@/server/services/surfaceProjection.service";
-import { dailyCheckinScheduler, getActiveDate } from "@life-os/execution-kernel";
+import {
+  dailyCheckinScheduler,
+  getActiveDate,
+  type SchedulerCheckinScheduleDTO,
+} from "@life-os/execution-kernel";
 
 export const dynamic = "force-dynamic";
 
+function isValidHHMM(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 5 || value[2] !== ":") {
+    return false;
+  }
+  const h = Number(value.slice(0, 2));
+  const m = Number(value.slice(3, 5));
+  return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59;
+}
+
 export type TrayPromptItem =
   | {
-      kind: "TASK_START_PROMPT";
-      id: string;
-      taskId?: string;
-      occurrenceId?: string;
-      title: string;
-      plannedDurationMinutes: number;
-      category: string;
-    }
+    kind: "TASK_START_PROMPT";
+    id: string;
+    taskId?: string;
+    occurrenceId?: string;
+    title: string;
+    plannedDurationMinutes: number;
+    category: string;
+  }
   | {
-      kind: "MORNING_WAKE_CHECKIN";
-      id: string;
-      date: string;
-      hasSession: boolean;
-      slotIndex: number;
-      defaultSleepHours: number;
-    }
+    kind: "MORNING_WAKE_CHECKIN";
+    id: string;
+    date: string;
+    hasSession: boolean;
+    slotIndex: number;
+    defaultSleepHours: number;
+  }
   | {
-      kind: "ENERGY_STRESS_PULSE";
-      id: string;
-      date: string;
-      slotIndex: number;
-      scheduledAtUtc: number;
-      snoozeCount: number;
-    }
+    kind: "ENERGY_STRESS_PULSE";
+    id: string;
+    date: string;
+    slotIndex: number;
+    scheduledAtUtc: number;
+    snoozeCount: number;
+  }
   | {
-      kind: "EOD_REFLECTION";
-      id: string;
-      date: string;
-    };
+    kind: "EOD_REFLECTION";
+    id: string;
+    date: string;
+  };
 
 export async function GET(req: Request) {
   const session = await getAuthSession();
@@ -56,19 +69,59 @@ export async function GET(req: Request) {
     .lean();
 
   const headerTz = req.headers.get("x-timezone");
-  const timezone = user?.settings?.timezone || headerTz || "UTC";
+  const validHeaderTz = headerTz && headerTz !== "UTC" ? headerTz : null;
+  const savedTz =
+    user?.settings?.timezone && user.settings.timezone !== "UTC"
+      ? user.settings.timezone
+      : null;
+  const timezone = savedTz || validHeaderTz || user?.settings?.timezone || headerTz || "UTC";
   const dayRolloverHour = user?.preferences?.dayRolloverHour ?? 4;
   const checkinMode = user?.preferences?.checkinMode || "auto_waking_window";
+  const windDownTime: string | null = isValidHHMM(user?.preferences?.windDownTime)
+    ? user.preferences.windDownTime
+    : null;
+  const rawIntervalHours = user?.preferences?.checkinIntervalHours;
+  const checkinIntervalHours: number | null =
+    typeof rawIntervalHours === "number" && [1, 2, 3, 4].includes(rawIntervalHours)
+      ? rawIntervalHours
+      : null;
   const todayDate = getActiveDate(timezone, dayRolloverHour, new Date(nowMs));
+  const calendarDate = getActiveDate(timezone, 0, new Date(nowMs));
 
-  const [sessionDoc, scheduleDoc, surfaceProjection] = await Promise.all([
+  let [sessionDoc, scheduleDoc, surfaceProjection] = await Promise.all([
     DailySession.findOne({ userId, date: todayDate }).lean() as Promise<any>,
     DailyCheckinScheduleModel.findOne({ userId, date: todayDate }),
     fetchAuthoritativeSurfaceProjection(userId, timezone),
   ]);
 
+  // Bridge pre-rollover midnight sessions recorded under calendarDate (00:00..dayRolloverHour)
+  if ((!sessionDoc || !scheduleDoc) && calendarDate !== todayDate) {
+    const [calSession, calSchedule] = await Promise.all([
+      !sessionDoc
+        ? (DailySession.findOne({ userId, date: calendarDate }).lean() as Promise<any>)
+        : Promise.resolve(null),
+      !scheduleDoc
+        ? DailyCheckinScheduleModel.findOne({ userId, date: calendarDate })
+        : Promise.resolve(null),
+    ]);
+    if (
+      !sessionDoc &&
+      calSession?.wakeTimestampUtc &&
+      nowMs - calSession.wakeTimestampUtc < 12 * 60 * 60 * 1000
+    ) {
+      sessionDoc = calSession;
+    }
+    if (
+      !scheduleDoc &&
+      calSchedule?.wakeTimestampUtc &&
+      nowMs - calSchedule.wakeTimestampUtc < 12 * 60 * 60 * 1000
+    ) {
+      scheduleDoc = calSchedule;
+    }
+  }
+
   if (scheduleDoc && Array.isArray(scheduleDoc.slots)) {
-    const dto = {
+    let dto: SchedulerCheckinScheduleDTO = {
       userId: String(scheduleDoc.userId),
       date: scheduleDoc.date,
       wakeTimestampUtc: scheduleDoc.wakeTimestampUtc,
@@ -90,8 +143,30 @@ export async function GET(req: Request) {
         sleepQualityValue: s.sleepQualityValue,
       })),
     };
+
+    let reconciled = false;
+    if (checkinIntervalHours !== null && scheduleDoc.intervalMinutes !== checkinIntervalHours * 60) {
+      const resched = dailyCheckinScheduler.rescheduleMidDay(
+        dto,
+        nowMs,
+        user?.preferences?.usualSleepTime || "23:30",
+        user?.preferences?.energyCheckinCount ?? 4,
+        timezone,
+        windDownTime,
+        checkinIntervalHours
+      );
+      scheduleDoc.targetSleepTimestampUtc = resched.targetSleepTimestampUtc;
+      scheduleDoc.wakingWindowMinutes = resched.wakingWindowMinutes;
+      scheduleDoc.intervalMinutes = resched.intervalMinutes;
+      scheduleDoc.configuredCount = resched.configuredCount;
+      scheduleDoc.eodPromptAtUtc = resched.eodPromptAtUtc;
+      scheduleDoc.slots = resched.slots;
+      dto = resched;
+      reconciled = true;
+    }
+
     const swept = dailyCheckinScheduler.sweepExpiredSlots(dto, nowMs);
-    let changed = false;
+    let changed = reconciled;
     for (const updatedSlot of swept.slots) {
       const target = scheduleDoc.slots.find(
         (s: any) => s.slotIndex === updatedSlot.slotIndex
@@ -107,6 +182,7 @@ export async function GET(req: Request) {
   }
 
   const queue: TrayPromptItem[] = [];
+  let effectiveEodPromptAtUtc: number | null = null;
 
   // 1. Due / starting task prompt
   const activeExec = surfaceProjection.activeExecution;
@@ -127,11 +203,17 @@ export async function GET(req: Request) {
   if (checkinMode !== "manual") {
     const slots: any[] = Array.isArray(scheduleDoc?.slots) ? scheduleDoc.slots : [];
     const slot0 = slots.find((s) => s.slotIndex === 0);
+    const hasCompletedWake = Boolean(
+      sessionDoc?.wakeTimestampUtc &&
+        (!slot0 || (slot0.status !== "PENDING" && slot0.status !== "SNOOZED"))
+    );
     const needsWakeCheckin =
-      !sessionDoc ||
-      (slot0 &&
-        (slot0.status === "PENDING" || slot0.status === "SNOOZED") &&
-        nowMs < slot0.expireAtUtc);
+      !hasCompletedWake &&
+      (!sessionDoc ||
+        !sessionDoc.wakeTimestampUtc ||
+        (slot0 &&
+          (slot0.status === "PENDING" || slot0.status === "SNOOZED") &&
+          nowMs < slot0.expireAtUtc));
 
     if (needsWakeCheckin) {
       queue.push({
@@ -166,18 +248,26 @@ export async function GET(req: Request) {
       });
     }
 
-    // 4. Evening Reflection
-    if (
-      sessionDoc &&
-      !sessionDoc.isComplete &&
-      scheduleDoc?.eodPromptAtUtc &&
-      nowMs >= scheduleDoc.eodPromptAtUtc
-    ) {
-      queue.push({
-        kind: "EOD_REFLECTION",
-        id: `eod_${todayDate}`,
-        date: todayDate,
-      });
+    // 4. Evening Reflection (only when user explicitly configures a wind-down time)
+    if (windDownTime !== null && sessionDoc && !sessionDoc.isComplete) {
+      const wakeAnchorMs =
+        scheduleDoc?.wakeTimestampUtc || sessionDoc.wakeTimestampUtc || nowMs;
+      effectiveEodPromptAtUtc = dailyCheckinScheduler.resolveWindDownUtc(
+        wakeAnchorMs,
+        windDownTime,
+        timezone
+      );
+      if (scheduleDoc && scheduleDoc.eodPromptAtUtc !== effectiveEodPromptAtUtc) {
+        scheduleDoc.eodPromptAtUtc = effectiveEodPromptAtUtc;
+        await scheduleDoc.save();
+      }
+      if (nowMs >= effectiveEodPromptAtUtc) {
+        queue.push({
+          kind: "EOD_REFLECTION",
+          id: `eod_${todayDate}_${windDownTime}`,
+          date: todayDate,
+        });
+      }
     }
   }
 
@@ -190,8 +280,8 @@ export async function GET(req: Request) {
       }
     }
   }
-  if (scheduleDoc?.eodPromptAtUtc && scheduleDoc.eodPromptAtUtc > nowMs) {
-    futureTimestamps.push(scheduleDoc.eodPromptAtUtc);
+  if (effectiveEodPromptAtUtc && effectiveEodPromptAtUtc > nowMs) {
+    futureTimestamps.push(effectiveEodPromptAtUtc);
   }
   if (surfaceProjection.upcomingCommitment?.startsAtMs) {
     const upMs = surfaceProjection.upcomingCommitment.startsAtMs;

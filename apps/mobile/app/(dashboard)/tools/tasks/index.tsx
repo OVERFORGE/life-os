@@ -1,17 +1,18 @@
 // CACHE BUST 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
+  View, Text, ScrollView, FlatList, TouchableOpacity, ActivityIndicator,
   Modal, Alert, Animated, PanResponder, Dimensions, TextInput
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useSafeFocusEffect } from '../../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../../utils/useFocusQuery';
 import {
   ArrowLeft, Plus, CheckCircle2, Circle, Clock,
   Trash2, Edit3, X, ChevronRight, AlertCircle, Calendar,
   AlarmClock, History
 } from 'lucide-react-native';
 import { fetchWithAuth } from '../../../../utils/api';
+import { formatLocalDateOnly, getRelativeLocalDateOnly, parseLocalDateOnly } from '../../../../utils/timezone';
 import { scheduleAllTaskReminders } from '../../../../utils/notifications';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -41,7 +42,7 @@ export default function TasksScreen() {
     finally { setLoading(false); }
   };
 
-  useSafeFocusEffect(useCallback(() => { void loadTasks(); }, []));
+  useFocusCallback(useCallback(() => { void loadTasks(); }, []));
 
   const openModal = (task: any) => {
     setSelectedTask(task);
@@ -85,9 +86,7 @@ export default function TasksScreen() {
   const handleReschedule = async () => {
     if (!rescheduleTask) return;
     const days = parseInt(rescheduleDays) || 1;
-    const newDate = new Date();
-    newDate.setDate(newDate.getDate() + days);
-    const dateStr = newDate.toISOString().split('T')[0];
+    const dateStr = getRelativeLocalDateOnly(days);
     const upd = (list: any[]) => list?.filter(t => t._id !== rescheduleTask._id);
     setTasksData((prev: any) => ({ today: upd(prev.today), upcoming: upd(prev.upcoming), overdue: upd(prev.overdue) }));
     const targetTask = rescheduleTask;
@@ -119,6 +118,8 @@ export default function TasksScreen() {
       <TouchableOpacity
         key={task._id}
         onPress={() => openModal(task)}
+        accessibilityRole="button"
+        accessibilityLabel={`Open task ${task.title}`}
         activeOpacity={0.75}
         style={{
           backgroundColor: '#1F2023',
@@ -131,6 +132,8 @@ export default function TasksScreen() {
         <View style={{ flexDirection: 'row', alignItems: 'center', padding: 14 }}>
           <TouchableOpacity
             onPress={() => toggleComplete(task)}
+            accessibilityRole="button"
+            accessibilityLabel={isDone ? `Mark ${task.title} incomplete` : `Mark ${task.title} complete`}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             style={{ marginRight: 12 }}
           >
@@ -203,6 +206,9 @@ export default function TasksScreen() {
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <TouchableOpacity
             onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', alignItems: 'center', justifyContent: 'center' }}
           >
             <ArrowLeft color="rgba(236,231,227,0.7)" size={17} />
@@ -218,12 +224,18 @@ export default function TasksScreen() {
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TouchableOpacity
               onPress={() => router.push('/(dashboard)/tools/tasks/history' as any)}
+              accessibilityRole="button"
+              accessibilityLabel="Task history"
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', alignItems: 'center', justifyContent: 'center' }}
             >
               <History color="rgba(236,231,227,0.7)" size={17} />
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => router.push('/(dashboard)/tools/tasks/new')}
+              accessibilityRole="button"
+              accessibilityLabel="New task"
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#E8414A', alignItems: 'center', justifyContent: 'center' }}
             >
               <Plus color="#FFFDFC" size={20} />
@@ -238,66 +250,82 @@ export default function TasksScreen() {
         )}
       </View>
 
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
-        {/* Overdue */}
-        {tasksData?.overdue?.length > 0 && (
-          <View style={{ marginBottom: 24 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 }}>
-              <AlertCircle size={12} color="#E8414A" />
-              <Text style={{ color: '#E8414A', fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase' }}>Overdue</Text>
-            </View>
-            {tasksData.overdue.map((t: any) => renderTask(t, true))}
-          </View>
-        )}
-
-        {/* Today */}
-        <View style={{ marginBottom: 24 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 }}>
-            <Calendar size={12} color="rgba(236,231,227,0.6)" />
-            <Text style={{ color: 'rgba(236,231,227,0.6)', fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase' }}>Today</Text>
-          </View>
-          {tasksData?.today?.length > 0
-            ? tasksData.today.map((t: any) => renderTask(t))
-            : (
-              <View style={{ backgroundColor: '#1F2023', borderRadius: 14, borderWidth: 1, borderColor: '#2A2B2F', padding: 28, alignItems: 'center' }}>
+      <FlatList
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 60 }}
+        removeClippedSubviews
+        data={(() => {
+          const rows: Array<
+            | { key: string; kind: 'header'; title: string; tone: 'overdue' | 'today' | 'upcoming' }
+            | { key: string; kind: 'today-empty' }
+            | { key: string; kind: 'task'; task: any; isOverdue: boolean }
+          > = [];
+          if (tasksData?.overdue?.length > 0) {
+            rows.push({ key: 'h-overdue', kind: 'header', title: 'Overdue', tone: 'overdue' });
+            for (const t of tasksData.overdue) {
+              rows.push({ key: `overdue-${t._id}`, kind: 'task', task: t, isOverdue: true });
+            }
+          }
+          rows.push({ key: 'h-today', kind: 'header', title: 'Today', tone: 'today' });
+          if (tasksData?.today?.length > 0) {
+            for (const t of tasksData.today) {
+              rows.push({ key: `today-${t._id}`, kind: 'task', task: t, isOverdue: false });
+            }
+          } else {
+            rows.push({ key: 'today-empty', kind: 'today-empty' });
+          }
+          if (tasksData?.upcoming?.length > 0) {
+            const grouped = tasksData.upcoming.reduce((acc: any, task: any) => {
+              const date = task.dueDate || 'No Date';
+              if (!acc[date]) acc[date] = [];
+              acc[date].push(task);
+              return acc;
+            }, {});
+            for (const [dateStr, tasks] of Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b)) as Array<[string, any[]]>) {
+              let label = dateStr;
+              if (dateStr !== 'No Date') {
+                const d = parseLocalDateOnly(dateStr);
+                const tomorrowStr = getRelativeLocalDateOnly(1);
+                label =
+                  dateStr === tomorrowStr
+                    ? `Tomorrow · ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+                    : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+              }
+              rows.push({ key: `h-up-${dateStr}`, kind: 'header', title: label, tone: 'upcoming' });
+              for (const t of tasks) {
+                rows.push({ key: `up-${t._id}`, kind: 'task', task: t, isOverdue: false });
+              }
+            }
+          }
+          return rows;
+        })()}
+        keyExtractor={(row) => row.key}
+        renderItem={({ item }) => {
+          if (item.kind === 'header') {
+            const color =
+              item.tone === 'overdue'
+                ? '#E8414A'
+                : item.tone === 'today'
+                  ? 'rgba(236,231,227,0.6)'
+                  : 'rgba(236,231,227,0.35)';
+            return (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: item.tone === 'overdue' ? 0 : 16, marginBottom: 10 }}>
+                {item.tone === 'overdue' ? <AlertCircle size={12} color={color} /> : <Calendar size={12} color={color} />}
+                <Text style={{ color, fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase' }}>{item.title}</Text>
+              </View>
+            );
+          }
+          if (item.kind === 'today-empty') {
+            return (
+              <View style={{ backgroundColor: '#1F2023', borderRadius: 14, borderWidth: 1, borderColor: '#2A2B2F', padding: 28, alignItems: 'center', marginBottom: 8 }}>
                 <CheckCircle2 size={28} color="#2A2B2F" />
                 <Text style={{ color: 'rgba(236,231,227,0.4)', marginTop: 10, fontSize: 13 }}>All clear for today</Text>
               </View>
-            )
-          }
-        </View>
-
-        {/* Upcoming */}
-        {tasksData?.upcoming?.length > 0 && (() => {
-          const grouped = tasksData.upcoming.reduce((acc: any, task: any) => {
-            const date = task.dueDate || 'No Date';
-            if (!acc[date]) acc[date] = [];
-            acc[date].push(task);
-            return acc;
-          }, {});
-          return Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b)).map(([dateStr, tasks]: any) => {
-            let label = dateStr;
-            if (dateStr !== 'No Date') {
-              const d = new Date(dateStr);
-              const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
-              if (d.toISOString().split('T')[0] === tomorrow.toISOString().split('T')[0]) {
-                label = `Tomorrow · ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
-              } else {
-                label = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-              }
-            }
-            return (
-              <View key={dateStr} style={{ marginBottom: 20 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 }}>
-                  <Calendar size={12} color="rgba(236,231,227,0.35)" />
-                  <Text style={{ color: 'rgba(236,231,227,0.35)', fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase' }}>{label}</Text>
-                </View>
-                {tasks.map((t: any) => renderTask(t))}
-              </View>
             );
-          });
-        })()}
-      </ScrollView>
+          }
+          return renderTask(item.task, item.isOverdue);
+        }}
+      />
 
       {/* Task Detail Modal */}
       <Modal visible={!!selectedTask} transparent animationType="none" onRequestClose={closeModal}>

@@ -21,6 +21,7 @@ import { useReactiveInvalidation } from "@/features/runtime/hooks/useReactiveInv
 import {
   CACHE_TTLS,
   getCacheEntry,
+  invalidateCacheByPrefix,
   invalidateCacheByTags,
   removeCacheEntry,
   setCacheEntry,
@@ -124,6 +125,20 @@ function ruleToPreset(rule?: RecurringRule | null): {
     daysOfWeek: days,
     timesPerDay: tpd,
   };
+}
+
+function formatTaskTimePill(dueTime?: string, durationMins?: number): string | null {
+  if (!dueTime || !dueTime.includes(":")) return null;
+  const [hRaw, mRaw] = dueTime.split(":").map(Number);
+  const h = Number.isFinite(hRaw) ? hRaw : 0;
+  const m = Number.isFinite(mRaw) ? mRaw : 0;
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  const timeLabel = `${h12}:${String(m).padStart(2, "0")} ${ampm}`;
+  if (durationMins && durationMins > 0) {
+    return `${timeLabel} · ${durationMins}m`;
+  }
+  return timeLabel;
 }
 
 export default function ExecutePage() {
@@ -484,6 +499,7 @@ export default function ExecutePage() {
             actualDurationMinutes: task.estimatedDuration,
           });
         }
+        invalidateCacheByPrefix("calendar:");
         invalidateCacheByTags(["tasks", "dashboard", "calendar", "surface"]);
         removeCacheEntry("tasks:today-focus");
         void fetchTasks(true);
@@ -551,6 +567,7 @@ export default function ExecutePage() {
             subtasks: subtasksList,
           }),
         });
+        invalidateCacheByPrefix("calendar:");
         invalidateCacheByTags(["tasks", "dashboard", "calendar", "surface"]);
         removeCacheEntry("tasks:today-focus");
         void fetchTasks(true);
@@ -604,6 +621,7 @@ export default function ExecutePage() {
         }),
       });
       if (res.ok) {
+        invalidateCacheByPrefix("calendar:");
         invalidateCacheByTags(["tasks", "dashboard", "calendar", "surface"]);
         removeCacheEntry("tasks:today-focus");
         void fetchTasks(true);
@@ -1093,9 +1111,11 @@ export default function ExecutePage() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2.5 text-xs text-[#C5C2BA]/60 mt-0.5 font-mono">
+                        <div className="flex items-center gap-2.5 text-xs text-[#C5C2BA]/60 mt-0.5 font-mono flex-wrap">
                           {task.dueTime ? (
-                            <span>{task.dueTime}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#D98B2B]/12 text-[#ffb86c]">
+                              {formatTaskTimePill(task.dueTime, task.estimatedDuration)}
+                            </span>
                           ) : task.dueDate ? (
                             <span>Due {task.dueDate}</span>
                           ) : (
@@ -1173,14 +1193,17 @@ export default function ExecutePage() {
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-2.5 text-xs text-[#C5C2BA]/60 mt-0.5 font-mono">
+                        <div className="flex items-center gap-2.5 text-xs text-[#C5C2BA]/60 mt-0.5 font-mono flex-wrap">
+                          {task.dueTime && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#D98B2B]/12 text-[#ffb86c]">
+                              {formatTaskTimePill(task.dueTime, task.estimatedDuration)}
+                            </span>
+                          )}
                           {task.dueDate ? (
                             <span>{task.dueDate}</span>
-                          ) : task.dueTime ? (
-                            <span>Scheduled {task.dueTime}</span>
-                          ) : (
-                            <span>Unscheduled</span>
-                          )}
+                          ) : !task.dueTime ? (
+                            <span>Anytime</span>
+                          ) : null}
                           {totalSubtasks > 0 && (
                             <>
                               <span>·</span>

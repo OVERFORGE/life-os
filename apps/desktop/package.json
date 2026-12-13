@@ -1,7 +1,9 @@
 {
   "name": "desktop",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
+  "description": "LifeOS Desktop Application",
+  "author": "LifeOS",
   "main": "dist/main/index.js",
   "scripts": {
     "dev": "tsc -p tsconfig.main.json && electron .",
@@ -10,7 +12,10 @@
     "lint": "tsc -p tsconfig.main.json --noEmit",
     "package": "tsc -p tsconfig.main.json && electron-builder"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "kokoro-js": "^1.2.1"
+  },
   "devDependencies": {
     "@types/node": "^20.14.0",
     "electron": "^45.4.1",

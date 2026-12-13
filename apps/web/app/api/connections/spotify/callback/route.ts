@@ -3,6 +3,7 @@ import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 import { UserProviderConnection } from "@/server/db/models/UserProviderConnection";
 import { CredentialVault } from "@life-os/execution-kernel";
+import { decodeOAuthState, renderConnectionCallbackHtml } from "@/server/auth/oauthState";
 
 export async function GET(req: NextRequest) {
   const rawHost = req.headers.get("host") || "127.0.0.1:3000";
@@ -24,11 +25,16 @@ export async function GET(req: NextRequest) {
     await connectDB();
 
     const session = await getAuthSession();
-    const userId = (session?.user as any)?.id || state;
-
-    if (!userId) {
-      return NextResponse.redirect(`${baseUrl}/settings/connections?error=unauthorized`);
+    const decodedState = decodeOAuthState(state);
+    if (!decodedState.valid || !decodedState.userId) {
+      return NextResponse.json({ error: "Invalid or expired OAuth state" }, { status: 403 });
     }
+    const sessionUserId = (session?.user as any)?.id;
+    if (sessionUserId && sessionUserId !== decodedState.userId) {
+      return NextResponse.json({ error: "OAuth session user mismatch" }, { status: 403 });
+    }
+    const userId = decodedState.userId;
+    const source = decodedState.source;
 
     let clientId = process.env.SPOTIFY_CLIENT_ID;
     let clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
@@ -136,107 +142,14 @@ export async function GET(req: NextRequest) {
       { upsert: true, returnDocument: "after" }
     );
 
-    const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>Spotify Connected — LifeOS</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      background: #0E0F11;
-      color: #ECE7E3;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      margin: 0;
-      padding: 20px;
-    }
-    .card {
-      background: #1F2023;
-      border: 1px solid #2A2B2F;
-      border-radius: 16px;
-      padding: 36px 32px;
-      text-align: center;
-      max-width: 440px;
-      width: 100%;
-      box-shadow: 0 20px 40px rgba(0,0,0,0.5);
-    }
-    .badge {
-      width: 56px;
-      height: 56px;
-      background: rgba(232, 65, 74, 0.1);
-      border: 1px solid rgba(232, 65, 74, 0.3);
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 auto 20px;
-      color: #E8414A;
-      font-size: 24px;
-    }
-    h1 {
-      font-size: 20px;
-      font-weight: 600;
-      margin: 0 0 8px;
-      color: #FFFDFC;
-    }
-    p {
-      color: #9BA1A6;
-      font-size: 13.5px;
-      line-height: 1.5;
-      margin: 0 0 16px;
-    }
-    .account {
-      background: #161618;
-      border: 1px solid #2A2B2F;
-      padding: 6px 14px;
-      border-radius: 20px;
-      font-family: monospace;
-      font-size: 12.5px;
-      color: #ECE7E3;
-      margin-bottom: 24px;
-      display: inline-block;
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .btn {
-      background: #E8414A;
-      color: #FFFDFC;
-      font-weight: 600;
-      border: none;
-      padding: 12px 28px;
-      border-radius: 10px;
-      font-size: 14px;
-      cursor: pointer;
-      text-decoration: none;
-      display: inline-block;
-      transition: background 0.2s;
-    }
-    .btn:hover {
-      background: #D62C35;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="badge">✓</div>
-    <h1>Spotify Connected</h1>
-    <div class="account">${userEmail}</div>
-    <p>LifeOS is now linked with your Spotify account. Your desktop app will automatically update. You can close this tab and return to LifeOS.</p>
-    <button class="btn" onclick="window.close()">Close This Tab</button>
-  </div>
-  <script>
-    setTimeout(function() {
-      try { window.close(); } catch(e) {}
-    }, 4000);
-  </script>
-</body>
-</html>`;
+    const html = renderConnectionCallbackHtml({
+      title: "Spotify Connected",
+      subtitle: "Your Spotify account is now linked with LifeOS.",
+      account: userEmail,
+      provider: "spotify",
+      source,
+      webRedirectUrl: "/settings?tab=connections&spotify_success=true",
+    });
 
     return new Response(html, {
       status: 200,

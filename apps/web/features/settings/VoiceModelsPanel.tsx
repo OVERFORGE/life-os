@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Check, Cpu, Download, Loader2, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, Cpu, Download, Loader2, Trash2, Volume2, X } from "lucide-react";
 import {
   CACHE_TTLS,
   getCacheEntry,
@@ -9,37 +9,18 @@ import {
   setCacheEntry,
 } from "@/lib/clientCache";
 import { broadcastStateChange } from "@/lib/desktopBridge";
+import {
+  base64ToWavBlob,
+  cancelVoiceModelDownloadClient,
+  fetchVoiceModelsStatus,
+  removeVoiceModelClient,
+  startVoiceModelDownloadClient,
+  type VoiceModelsStatusSnapshot,
+  type VoiceModelStatusItem,
+} from "@/lib/voiceModelsClient";
 
-export type VoiceModelState =
-  | "not_installed"
-  | "downloading"
-  | "extracting"
-  | "warming"
-  | "ready"
-  | "error";
-
-export interface VoiceModelStatusItem {
-  id: "stt" | "tts";
-  name: string;
-  roleLabel: string;
-  quantization: string;
-  approxSizeBytes: number;
-  state: VoiceModelState;
-  downloadedBytes: number;
-  totalBytes: number;
-  percent: number;
-  diskBytes: number;
-  error?: string;
-}
-
-export interface VoiceModelsStatusSnapshot {
-  modelsDir: string;
-  platform: string;
-  stt: VoiceModelStatusItem;
-  tts: VoiceModelStatusItem;
-  allReady: boolean;
-  anyDownloading: boolean;
-}
+export type { VoiceModelsStatusSnapshot, VoiceModelStatusItem };
+export type { VoiceModelState } from "@/lib/voiceModelsClient";
 
 const KOKORO_VOICES = [
   { id: "bm_george", label: "George" },
@@ -82,6 +63,8 @@ export function VoiceModelsPanel() {
   const [preferLocal, setPreferLocal] = useState<boolean>(true);
   const [selectedVoice, setSelectedVoice] = useState<string>("bm_george");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [previewingVoice, setPreviewingVoice] = useState<boolean>(false);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     try {
@@ -92,6 +75,12 @@ export function VoiceModelsPanel() {
     } catch {
       // Ignore storage access errors
     }
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+    };
   }, []);
 
   const fetchStatus = useCallback(async (force = false) => {
@@ -104,9 +93,8 @@ export function VoiceModelsPanel() {
       }
     }
     try {
-      const res = await fetch("/api/voice/models/status", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as VoiceModelsStatusSnapshot;
+      const data = await fetchVoiceModelsStatus();
+      if (!data) return;
       setStatus(data);
       setCacheEntry("settings:voice-models", data, {
         ...CACHE_TTLS.settings,
@@ -129,16 +117,14 @@ export function VoiceModelsPanel() {
     return () => clearInterval(timer);
   }, [status?.anyDownloading, fetchStatus]);
 
+  const isSupported = status?.supported !== false;
+
   const handleDownload = async (target: "stt" | "tts" | "all") => {
+    if (!isSupported) return;
     setBusyId(target);
     try {
-      const res = await fetch("/api/voice/models/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target }),
-      });
-      if (res.ok) {
-        const next = (await res.json()) as VoiceModelsStatusSnapshot;
+      const next = await startVoiceModelDownloadClient(target);
+      if (next) {
         setStatus(next);
         invalidateCacheByTags(["settings", "voice-models"]);
         void broadcastStateChange({ tags: ["settings", "voice-models"], deliverySeq: Date.now() });
@@ -151,13 +137,8 @@ export function VoiceModelsPanel() {
   const handleCancel = async (target: "stt" | "tts") => {
     setBusyId(target);
     try {
-      const res = await fetch("/api/voice/models/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target }),
-      });
-      if (res.ok) {
-        const next = (await res.json()) as VoiceModelsStatusSnapshot;
+      const next = await cancelVoiceModelDownloadClient(target);
+      if (next) {
         setStatus(next);
         invalidateCacheByTags(["settings", "voice-models"]);
       }
@@ -169,9 +150,8 @@ export function VoiceModelsPanel() {
   const handleRemove = async (id: "stt" | "tts") => {
     setBusyId(id);
     try {
-      const res = await fetch(`/api/voice/models/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        const next = (await res.json()) as VoiceModelsStatusSnapshot;
+      const next = await removeVoiceModelClient(id);
+      if (next) {
         setStatus(next);
         setCacheEntry("settings:voice-models", next, {
           ...CACHE_TTLS.settings,
@@ -189,17 +169,67 @@ export function VoiceModelsPanel() {
     setPreferLocal(nextValue);
     try {
       localStorage.setItem("lifeos_voice_prefer_local", String(nextValue));
-    } catch {
-      // Ignore storage errors
-    }
+    } catch {}
+    void broadcastStateChange({
+      tags: ["settings", "voice-models"],
+      deliverySeq: Date.now(),
+      event: "lifeos:voice-changed",
+      data: { voiceId: selectedVoice, preferLocal: nextValue },
+    });
   };
 
   const handleSelectVoice = (voiceId: string) => {
     setSelectedVoice(voiceId);
     try {
       localStorage.setItem("lifeos_voice_kokoro_id", voiceId);
-    } catch {
-      // Ignore storage errors
+    } catch {}
+    void broadcastStateChange({
+      tags: ["settings", "voice-models"],
+      deliverySeq: Date.now(),
+      event: "lifeos:voice-changed",
+      data: { voiceId, preferLocal },
+    });
+  };
+
+  const handlePreviewVoice = async () => {
+    if (previewingVoice) return;
+    setPreviewingVoice(true);
+    try {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+
+      let audioBlob: Blob | null = null;
+      const desktopVoice = typeof window !== "undefined" ? window.lifeosDesktop?.voiceModels : null;
+      if (preferLocal && desktopVoice && status?.tts?.state === "ready") {
+        try {
+          const res = await desktopVoice.synthesize("Hi, this is Aven.", selectedVoice);
+          audioBlob = base64ToWavBlob(res.wavBase64);
+        } catch {}
+      }
+
+      if (!audioBlob) {
+        const params = new URLSearchParams({
+          text: "Hi, this is Aven.",
+          localVoice: selectedVoice,
+          engine: "cloud",
+        });
+        const res = await fetch(`/api/voice/tts?${params.toString()}`);
+        if (res.ok) {
+          audioBlob = await res.blob();
+        }
+      }
+
+      if (audioBlob) {
+        const url = URL.createObjectURL(audioBlob);
+        const audio = new Audio(url);
+        previewAudioRef.current = audio;
+        audio.onended = () => URL.revokeObjectURL(url);
+        await audio.play();
+      }
+    } finally {
+      setPreviewingVoice(false);
     }
   };
 
@@ -225,9 +255,9 @@ export function VoiceModelsPanel() {
         ) : (
           <button
             type="button"
-            disabled={loading || Boolean(status?.anyDownloading) || busyId === "all"}
+            disabled={!isSupported || loading || Boolean(status?.anyDownloading) || busyId === "all"}
             onClick={() => handleDownload("all")}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D98B2B] hover:bg-[#eaa13f] disabled:opacity-50 text-[#111113] text-xs font-semibold transition cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D98B2B] hover:bg-[#eaa13f] disabled:opacity-45 text-[#111113] text-xs font-semibold transition cursor-pointer"
           >
             {status?.anyDownloading || busyId === "all" ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -238,6 +268,12 @@ export function VoiceModelsPanel() {
           </button>
         )}
       </div>
+
+      {!isSupported && (
+        <div className="rounded-xl bg-[#17171A] border border-[#23242A] px-4 py-3 text-xs text-[#C5C2BA]">
+          Local models require the LifeOS Desktop app. Cloud voices still apply below.
+        </div>
+      )}
 
       {/* Model Cards */}
       {loading && !status ? (
@@ -313,9 +349,9 @@ export function VoiceModelsPanel() {
                     ) : (
                       <button
                         type="button"
-                        disabled={busyId === item.id}
+                        disabled={!isSupported || busyId === item.id}
                         onClick={() => handleDownload(item.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E1F24] hover:bg-[#25262C] border border-[#2E3038] text-xs font-medium text-[#F7F5F0] transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E1F24] hover:bg-[#25262C] disabled:opacity-45 border border-[#2E3038] text-xs font-medium text-[#F7F5F0] transition cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5 text-[#ffb86c]" />
                         <span>Download</span>
@@ -385,7 +421,7 @@ export function VoiceModelsPanel() {
         <div className="pt-3 border-t border-[#23242A] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-[#C5C2BA]">
             <Cpu className="w-3.5 h-3.5 text-[#85827A]" />
-            <span>Local voice</span>
+            <span>Aven voice</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {KOKORO_VOICES.map((voice) => {
@@ -405,12 +441,26 @@ export function VoiceModelsPanel() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              disabled={previewingVoice}
+              onClick={() => void handlePreviewVoice()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-mono border border-[#2E3038] bg-[#1E1F24] hover:bg-[#25262C] text-[#F7F5F0] transition cursor-pointer disabled:opacity-50"
+              title="Preview selected voice"
+            >
+              {previewingVoice ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Volume2 className="w-3 h-3 text-[#ffb86c]" />
+              )}
+              <span>Preview</span>
+            </button>
           </div>
         </div>
       </div>
 
       {/* Storage Path Footer */}
-      {status && (
+      {status && isSupported && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#85827A] px-1">
           <span className="truncate max-w-full">{status.modelsDir}</span>
           <span>{formatMB(totalDiskBytes)} on disk</span>

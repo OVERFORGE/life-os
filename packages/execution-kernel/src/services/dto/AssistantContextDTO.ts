@@ -1,10 +1,12 @@
-import { LifeStateResult } from "../../worldv2/LifeStateEngine";
-import { GoalPressureResult } from "../../worldv2/GoalPressureEngineV2";
-import { LearningEngineOutput } from "../../learning/LearningEngine";
-import { WorldTrend } from "../../worldv2/WorldTrendEngine";
-import { WorldPrediction } from "../../worldv2/WorldPredictionEngineV2";
-import { TelemetryQuality } from "../../telemetry/TelemetryQuality";
-import { ExecutionGraphSummary } from "../../worldv2/WorldSnapshotV2";
+import type {
+  LifeStateResult,
+  GoalPressureResult,
+  LearningEngineOutput,
+  WorldTrend,
+  WorldPrediction,
+  ExecutionGraphSummary,
+} from "../../worldv2/contracts/WorldMetricsContracts";
+import type { TelemetryQuality } from "../../telemetry/TelemetryQuality";
 
 /**
  * AssistantContextDTO (Phase C6 Baseline)

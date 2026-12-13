@@ -35,7 +35,7 @@ type ActiveTrayPrompt = (TrayPromptItem | LocalFeedbackPrompt) & {
   isPreview?: boolean;
 };
 
-type DevPreviewKind = "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN";
+type DevPreviewKind = "ENERGY_STRESS_PULSE" | "MORNING_WAKE_CHECKIN" | "EOD_REFLECTION";
 
 interface ScaleOption {
   value: number;
@@ -118,7 +118,15 @@ function broadcastPreviewCleared(kind?: string) {
   } catch {}
 }
 
-export function RightEdgeAvenTray() {
+export interface RightEdgeAvenTrayProps {
+  inlinePreviewKind?: DevPreviewKind | null;
+  onDismissInlinePreview?: () => void;
+}
+
+export function RightEdgeAvenTray({
+  inlinePreviewKind,
+  onDismissInlinePreview,
+}: RightEdgeAvenTrayProps = {}) {
   const [prompt, setPrompt] = useState<ActiveTrayPrompt | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -138,6 +146,7 @@ export function RightEdgeAvenTray() {
   const [postTaskEnergy, setPostTaskEnergy] = useState<number | null>(null);
 
   // EOD reflection state
+  const [eodEnergy, setEodEnergy] = useState<number | null>(null);
   const [eodMood, setEodMood] = useState<number | null>(null);
   const [eodStrain, setEodStrain] = useState<number | null>(null);
 
@@ -156,6 +165,7 @@ export function RightEdgeAvenTray() {
     setPulseStress(null);
     setTaskDifficulty(null);
     setPostTaskEnergy(null);
+    setEodEnergy(null);
     setEodMood(null);
     setEodStrain(null);
     setErrorMsg(null);
@@ -174,8 +184,9 @@ export function RightEdgeAvenTray() {
       devPreviewRef.current = null;
       hideTrayCleanly();
       broadcastPreviewCleared(kind);
+      onDismissInlinePreview?.();
     },
-    [hideTrayCleanly]
+    [hideTrayCleanly, onDismissInlinePreview]
   );
 
   const fetchPending = useCallback(async () => {
@@ -207,8 +218,15 @@ export function RightEdgeAvenTray() {
       const now = Date.now();
 
       if (candidate) {
+        let alreadyCompletedWake = false;
+        if (candidate.kind === "MORNING_WAKE_CHECKIN") {
+          try {
+            alreadyCompletedWake =
+              localStorage.getItem("lifeos_last_wake_checkin_date") === candidate.date;
+          } catch {}
+        }
         const until = dismissedRef.current[candidate.id] || 0;
-        if (until > now) {
+        if (until > now || alreadyCompletedWake) {
           hideTrayCleanly();
         } else {
           if (hideTimerRef.current) {
@@ -284,6 +302,14 @@ export function RightEdgeAvenTray() {
           hasSession: false,
           slotIndex: 0,
           defaultSleepHours: 7,
+          isPreview: true,
+        });
+      } else if (kind === "EOD_REFLECTION") {
+        void setTrayNudgeVisible(true, 410);
+        setPrompt({
+          kind: "EOD_REFLECTION",
+          id: "dev_preview_eod",
+          date: today,
           isPreview: true,
         });
       }
@@ -387,6 +413,12 @@ export function RightEdgeAvenTray() {
     };
   }, [applyDevPreview, fetchPending, resetFormInputs]);
 
+  useEffect(() => {
+    if (inlinePreviewKind !== undefined) {
+      applyDevPreview(inlinePreviewKind);
+    }
+  }, [inlinePreviewKind, applyDevPreview]);
+
   const markDismissedAndGlide = useCallback(
     (id: string, durationMs: number) => {
       const until = Date.now() + durationMs;
@@ -428,6 +460,7 @@ export function RightEdgeAvenTray() {
 
     const snapshot = {
       id: prompt.id,
+      date: prompt.date,
       sleepHours,
       sleepQuality,
       morningEnergy,
@@ -440,8 +473,12 @@ export function RightEdgeAvenTray() {
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
         const res = await fetch("/api/daily-session/wake", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-timezone": tz,
+          },
           body: JSON.stringify({
+            date: snapshot.date,
             wakeTimestampUtc: Date.now(),
             timezone: tz,
             sleepHours: snapshot.sleepHours,
@@ -457,6 +494,12 @@ export function RightEdgeAvenTray() {
           console.warn("[RightEdgeAvenTray] Morning check-in failed:", res.status);
           return;
         }
+        const longUntil = Date.now() + 18 * 60 * 60_000;
+        dismissedRef.current = { ...dismissedRef.current, [snapshot.id]: longUntil };
+        setDismissedUntil((prev) => ({ ...prev, [snapshot.id]: longUntil }));
+        try {
+          localStorage.setItem("lifeos_last_wake_checkin_date", snapshot.date);
+        } catch {}
         notifyCrossWindowSync([
           "dashboard",
           "world",
@@ -657,8 +700,8 @@ export function RightEdgeAvenTray() {
 
   const handleEodSubmit = () => {
     if (!prompt || prompt.kind !== "EOD_REFLECTION") return;
-    if (eodMood === null && eodStrain === null) {
-      setErrorMsg("Pick your mood or stress level first.");
+    if (eodEnergy === null && eodMood === null && eodStrain === null) {
+      setErrorMsg("Pick your energy, mood, or stress level first.");
       return;
     }
 
@@ -670,6 +713,7 @@ export function RightEdgeAvenTray() {
     const snapshot = {
       id: prompt.id,
       date: prompt.date,
+      eodEnergy,
       eodMood,
       eodStrain,
     };
@@ -683,6 +727,9 @@ export function RightEdgeAvenTray() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             date: snapshot.date,
+            ...(snapshot.eodEnergy !== null
+              ? { eodEnergy: snapshot.eodEnergy }
+              : {}),
             ...(snapshot.eodMood !== null ? { eodMood: snapshot.eodMood } : {}),
             ...(snapshot.eodStrain !== null
               ? { eodStrain: snapshot.eodStrain }
@@ -1021,6 +1068,13 @@ export function RightEdgeAvenTray() {
               {/* EOD Reflection */}
               {prompt.kind === "EOD_REFLECTION" && (
                 <div className="space-y-3">
+                  {renderWordScale(
+                    "Energy right now",
+                    ENERGY_OPTIONS,
+                    eodEnergy,
+                    setEodEnergy,
+                    "warm"
+                  )}
                   {renderWordScale(
                     "Overall mood",
                     EOD_MOOD_OPTIONS,

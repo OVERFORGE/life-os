@@ -15,15 +15,9 @@ import {
 } from "../pipeline/CanonicalPipelineContracts";
 import { CognitiveStateEstimate } from "./contracts/CognitiveStateContracts";
 import { TrajectoryForecast } from "./TrajectoryForecaster";
+import type { ExecutionGraphSummary } from "./contracts/WorldMetricsContracts";
 
-export interface ExecutionGraphSummary {
-  nodeCount: number;
-  edgeCount: number;
-  readyCount: number;
-  blockedCount: number;
-  criticalPathLength: number;
-  stabilityScore: number;
-}
+export type { ExecutionGraphSummary };
 
 export interface WorldSnapshotV2 {
   version: number;

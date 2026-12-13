@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { ArrowLeft, TrendingUp, TrendingDown, Minus, Zap } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { useSafeFocusEffect } from '../../../utils/useSafeFocusEffect';
+import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../utils/api';
 
 const THEME_COLORS: Record<string, string> = {
@@ -51,7 +51,7 @@ export default function EraDetailScreen() {
     finally { setLoading(false); }
   }, [id]);
 
-  useSafeFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusCallback(useCallback(() => { load(); }, [load]));
 
   const themeColor = era ? (THEME_COLORS[era.narrative?.theme] || '#E8414A') : '#E8414A';
   const totalDays = era?.phases?.reduce((a: number, p: any) => a + (p.durationDays || 0), 0) || 0;
@@ -145,7 +145,7 @@ export default function EraDetailScreen() {
             <View style={{ backgroundColor: '#1F2023', borderRadius: 16, borderWidth: 1, borderColor: 'rgba(232,65,74,0.2)', padding: 18, marginBottom: 14 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 }}>
                 <Zap size={13} color="#E8414A" />
-                {sectionLabel('Jarvis Intelligence')}
+                {sectionLabel('Aven Intelligence')}
               </View>
               {era.explanation.summary && (
                 <Text style={{ color: 'rgba(236,231,227,0.7)', fontSize: 13, lineHeight: 20, marginBottom: 10 }}>{era.explanation.summary}</Text>

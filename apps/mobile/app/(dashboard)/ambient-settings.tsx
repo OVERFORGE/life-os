@@ -13,19 +13,22 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { ActiveExecutionNotificationManager } from '../../services/ActiveExecutionNotificationManager';
 import { MobileWakeWordService } from '../../services/MobileWakeWordService';
+import { apiClient } from '../../utils/apiClient';
 
 /**
- * LifeOS Mobile Ambient Settings Screen (Phase 11)
+ * LifeOS Mobile Ambient Settings Screen (Phase 7)
  * 
  * Provides clean, calm user configuration for:
  * - Active Execution Notifications
+ * - Spontaneous Ambient Voice (strictly opt-in, default OFF)
  * - Android Home Screen Widget instructions
  * - Quick Settings Tile instructions
- * - Wake Word toggles and Privacy Notice
+ * - Experimental Local Wake Word toggle and Privacy Notice
  */
 export default function AmbientSettingsScreen() {
   const router = useRouter();
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [spontaneousVoiceEnabled, setSpontaneousVoiceEnabled] = useState(false);
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const [heyAvenEnabled, setHeyAvenEnabled] = useState(true);
   const [avenEnabled, setAvenEnabled] = useState(false);
@@ -36,8 +39,17 @@ export default function AmbientSettingsScreen() {
       const notifs = await AsyncStorage.getItem('@ambient_notifs_enabled');
       if (notifs !== null) setNotificationsEnabled(notifs === 'true');
 
+      const spontaneous = await AsyncStorage.getItem('@ambient_spontaneous_voice_enabled');
+      if (spontaneous !== null) setSpontaneousVoiceEnabled(spontaneous === 'true');
+
       const wake = await AsyncStorage.getItem('@ambient_wake_enabled');
       if (wake !== null) setWakeWordEnabled(wake === 'true');
+
+      const heyAven = await AsyncStorage.getItem('@ambient_wake_phrase_hey_aven');
+      if (heyAven !== null) setHeyAvenEnabled(heyAven === 'true');
+
+      const aven = await AsyncStorage.getItem('@ambient_wake_phrase_aven');
+      if (aven !== null) setAvenEnabled(aven === 'true');
 
       // Check Notification Permission
       const manager = ActiveExecutionNotificationManager.getInstance();
@@ -62,14 +74,15 @@ export default function AmbientSettingsScreen() {
     }
   };
 
-  const toggleWakeWord = async (val: boolean) => {
-    setWakeWordEnabled(val);
-    await AsyncStorage.setItem('@ambient_wake_enabled', String(val));
-    const service = MobileWakeWordService.getInstance();
-    if (val) {
-      await service.startListening();
+  const toggleWakePhrase = async (phrase: 'hey_aven' | 'aven') => {
+    if (phrase === 'hey_aven') {
+      const next = !heyAvenEnabled;
+      setHeyAvenEnabled(next);
+      await AsyncStorage.setItem('@ambient_wake_phrase_hey_aven', String(next));
     } else {
-      await service.stopListening();
+      const next = !avenEnabled;
+      setAvenEnabled(next);
+      await AsyncStorage.setItem('@ambient_wake_phrase_aven', String(next));
     }
   };
 
@@ -91,7 +104,7 @@ export default function AmbientSettingsScreen() {
         <View style={styles.cardRow}>
           <View style={styles.cardInfo}>
             <View style={styles.iconBadge}>
-              <Ionicons name="notifications-outline" size={18} color="#E8414A" />
+              <Ionicons name="notifications-outline" size={18} color="#D98B2B" />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.cardTitle}>Execution Notifications</Text>
@@ -103,7 +116,31 @@ export default function AmbientSettingsScreen() {
           <Switch
             value={notificationsEnabled}
             onValueChange={toggleNotifications}
-            trackColor={{ false: '#2A2B2F', true: '#E8414A' }}
+            trackColor={{ false: '#2A2B2F', true: '#D98B2B' }}
+            thumbColor="#FFFDFC"
+          />
+        </View>
+        <View style={styles.divider} />
+        <View style={styles.cardRow}>
+          <View style={styles.cardInfo}>
+            <View style={styles.iconBadge}>
+              <Ionicons name="volume-high-outline" size={18} color="#D98B2B" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardTitle}>Spontaneous Voice</Text>
+              <Text style={styles.cardDesc}>
+                Allow Aven to speak brief reminders aloud without tapping first (off by default).
+              </Text>
+            </View>
+          </View>
+          <Switch
+            value={spontaneousVoiceEnabled}
+            onValueChange={async (val) => {
+              setSpontaneousVoiceEnabled(val);
+              await MobileWakeWordService.getInstance().setSpontaneousVoiceEnabled(val);
+              apiClient.patch('/user', { preferences: { ambientSpontaneousVoice: val } }).catch(() => {});
+            }}
+            trackColor={{ false: '#2A2B2F', true: '#D98B2B' }}
             thumbColor="#FFFDFC"
           />
         </View>
@@ -119,7 +156,7 @@ export default function AmbientSettingsScreen() {
       {/* Card 2: Quick Settings & Widget Guidance */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <Ionicons name="grid-outline" size={18} color="#E8414A" />
+          <Ionicons name="grid-outline" size={18} color="#D98B2B" />
           <Text style={styles.cardTitle}>Home Screen & Quick Access</Text>
         </View>
 
@@ -140,24 +177,33 @@ export default function AmbientSettingsScreen() {
         </View>
       </View>
 
-      {/* Card 3: Local Wake Word */}
+      {/* Card 3: Experimental Local Wake Word */}
       <View style={styles.card}>
         <View style={styles.cardRow}>
           <View style={styles.cardInfo}>
             <View style={styles.iconBadge}>
-              <Ionicons name="mic-outline" size={18} color="#E8414A" />
+              <Ionicons name="mic-outline" size={18} color="#D98B2B" />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>Local Wake Word</Text>
+              <Text style={styles.cardTitle}>Wake Word (Experimental)</Text>
               <Text style={styles.cardDesc}>
-                Detects wake phrases completely on-device without cloud recording.
+                Experimental on-device acoustic listener for Android (disabled by default).
               </Text>
             </View>
           </View>
           <Switch
             value={wakeWordEnabled}
-            onValueChange={toggleWakeWord}
-            trackColor={{ false: '#2A2B2F', true: '#E8414A' }}
+            onValueChange={async (val) => {
+              setWakeWordEnabled(val);
+              await AsyncStorage.setItem('@ambient_wake_enabled', String(val));
+              const service = MobileWakeWordService.getInstance();
+              if (val) {
+                await service.startListening();
+              } else {
+                await service.stopListening();
+              }
+            }}
+            trackColor={{ false: '#2A2B2F', true: '#D98B2B' }}
             thumbColor="#FFFDFC"
           />
         </View>
@@ -165,30 +211,30 @@ export default function AmbientSettingsScreen() {
         {wakeWordEnabled && (
           <View style={styles.phraseContainer}>
             <TouchableOpacity
-              onPress={() => setHeyAvenEnabled(!heyAvenEnabled)}
+              onPress={() => void toggleWakePhrase('hey_aven')}
               style={[styles.phraseChip, heyAvenEnabled && styles.phraseChipActive]}
             >
               <Text style={[styles.phraseText, heyAvenEnabled && styles.phraseTextActive]}>
                 &quot;Hey Aven&quot; (Recommended)
               </Text>
-              {heyAvenEnabled && <Ionicons name="checkmark" size={16} color="#E8414A" />}
+              {heyAvenEnabled && <Ionicons name="checkmark" size={16} color="#D98B2B" />}
             </TouchableOpacity>
 
             <TouchableOpacity
-              onPress={() => setAvenEnabled(!avenEnabled)}
+              onPress={() => void toggleWakePhrase('aven')}
               style={[styles.phraseChip, avenEnabled && styles.phraseChipActive]}
             >
               <Text style={[styles.phraseText, avenEnabled && styles.phraseTextActive]}>
                 &quot;Aven&quot;
               </Text>
-              {avenEnabled && <Ionicons name="checkmark" size={16} color="#E8414A" />}
+              {avenEnabled && <Ionicons name="checkmark" size={16} color="#D98B2B" />}
             </TouchableOpacity>
           </View>
         )}
 
         {/* Privacy Note */}
         <View style={styles.privacyNote}>
-          <Ionicons name="shield-checkmark-outline" size={16} color="#E8414A" />
+          <Ionicons name="shield-checkmark-outline" size={16} color="#D98B2B" />
           <Text style={styles.privacyText}>
             Audio is processed in local transient RAM only. Zero speech is sent to any server until wake word is confirmed.
           </Text>
@@ -201,7 +247,7 @@ export default function AmbientSettingsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0A0A0B',
+    backgroundColor: '#111113',
   },
   content: {
     padding: 20,
@@ -314,8 +360,8 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 10,
-    backgroundColor: '#E8414A',
-    color: '#FFF',
+    backgroundColor: '#D98B2B',
+    color: '#111113',
     fontSize: 11,
     fontWeight: 'bold',
     textAlign: 'center',
@@ -343,7 +389,7 @@ const styles = StyleSheet.create({
     borderColor: '#2A2B2F',
   },
   phraseChipActive: {
-    borderColor: 'rgba(232, 65, 74, 0.6)',
+    borderColor: 'rgba(217, 139, 43, 0.6)',
   },
   phraseText: {
     fontSize: 12,

@@ -31,7 +31,11 @@ export async function POST(req: Request) {
     const userId = (session.user as any).id;
     const body: any = await req.json();
 
-    const result = await gymEngine.logSession(userId, body);
+    const clientMutationId =
+      typeof body.clientSessionId === "string" && body.clientSessionId.trim()
+        ? body.clientSessionId.trim()
+        : undefined;
+    const result = await gymEngine.logSession(userId, body, { clientMutationId });
 
     if (!result.success || !result.session) {
       return NextResponse.json({ error: "Failed to log workout session" }, { status: 500 });

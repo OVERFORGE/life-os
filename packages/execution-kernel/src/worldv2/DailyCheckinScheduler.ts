@@ -58,13 +58,31 @@ function getLocalDateStr(epochMs: number, timezone: string): string {
   return `${y}-${m}-${d}`;
 }
 
+function isValidHHMM(value?: string | null): value is string {
+  if (typeof value !== "string" || value.length !== 5 || value[2] !== ":") {
+    return false;
+  }
+  const h = Number(value.slice(0, 2));
+  const m = Number(value.slice(3, 5));
+  return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59;
+}
+
+function normalizeIntervalHours(value?: number | null): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 4) {
+    return value;
+  }
+  return null;
+}
+
 export interface ComputeCheckinScheduleInput {
   userId: string;
   date?: string;
   wakeTimestampUtc: number;
   usualSleepTime?: string | null;
+  windDownTime?: string | null;
   timezone?: string | null;
   energyCheckinCount?: number | null;
+  checkinIntervalHours?: number | null;
 }
 
 export class DailyCheckinScheduler {
@@ -91,6 +109,20 @@ export class DailyCheckinScheduler {
     return candidate;
   }
 
+  public resolveWindDownUtc(
+    wakeTimestampUtc: number,
+    windDownTime: string,
+    timezone: string
+  ): number {
+    const wakeLocalDate = getLocalDateStr(wakeTimestampUtc, timezone);
+    let candidate = parseLocalToUTC(wakeLocalDate, windDownTime, timezone).getTime();
+    if (!Number.isFinite(candidate) || candidate <= wakeTimestampUtc + 60 * MIN_MS) {
+      const nextDate = addCalendarDay(wakeLocalDate, 1);
+      candidate = parseLocalToUTC(nextDate, windDownTime, timezone).getTime();
+    }
+    return candidate;
+  }
+
   public computeSchedule(input: ComputeCheckinScheduleInput): SchedulerCheckinScheduleDTO & { eodPromptAtUtc: number } {
     const timezone = input.timezone || "UTC";
     const usualSleepTime = input.usualSleepTime || CHECKIN_SCHEDULER_CONSTANTS.DEFAULT_USUAL_SLEEP_TIME;
@@ -99,6 +131,7 @@ export class DailyCheckinScheduler {
       CHECKIN_SCHEDULER_CONSTANTS.MIN_CHECKIN_COUNT,
       Math.min(CHECKIN_SCHEDULER_CONSTANTS.MAX_CHECKIN_COUNT, Math.round(rawN))
     );
+    const validIntervalHours = normalizeIntervalHours(input.checkinIntervalHours);
 
     const date = input.date || getLocalDateStr(input.wakeTimestampUtc, timezone);
     const targetSleepTimestampUtc = this.resolveTargetSleepUtc(
@@ -106,42 +139,92 @@ export class DailyCheckinScheduler {
       usualSleepTime,
       timezone
     );
+    const windDownUtc = isValidHHMM(input.windDownTime)
+      ? this.resolveWindDownUtc(input.wakeTimestampUtc, input.windDownTime, timezone)
+      : null;
 
     const rawWMs = targetSleepTimestampUtc - input.wakeTimestampUtc;
     const minWMs = CHECKIN_SCHEDULER_CONSTANTS.MIN_WAKING_WINDOW_MINUTES * MIN_MS;
     const maxWMs = CHECKIN_SCHEDULER_CONSTANTS.MAX_WAKING_WINDOW_MINUTES * MIN_MS;
     const wMs = Math.min(maxWMs, Math.max(minWMs, rawWMs));
 
-    const intervalMinutes = Math.round(wMs / N / MIN_MS);
-    const intervalMs = intervalMinutes * MIN_MS;
-    const graceMs = Math.min(
-      CHECKIN_SCHEDULER_CONSTANTS.MAX_GRACE_MINUTES * MIN_MS,
-      Math.round(CHECKIN_SCHEDULER_CONSTANTS.GRACE_INTERVAL_RATIO * intervalMs)
-    );
-    const bedtimeCeilingMs = targetSleepTimestampUtc - 30 * MIN_MS;
-
+    let intervalMinutes: number;
+    let configuredCount: number;
     const slots: CheckinSlotDTO[] = [];
-    for (let i = 0; i < N; i++) {
-      const scheduledAtUtc =
-        i === 0
-          ? input.wakeTimestampUtc + CHECKIN_SCHEDULER_CONSTANTS.MORNING_OFFSET_MINUTES * MIN_MS
-          : input.wakeTimestampUtc + i * intervalMs;
-      const expireAtUtc = Math.min(scheduledAtUtc + graceMs, bedtimeCeilingMs);
+
+    if (validIntervalHours !== null) {
+      intervalMinutes = validIntervalHours * 60;
+      const intervalMs = intervalMinutes * MIN_MS;
+      const graceMs = Math.min(
+        CHECKIN_SCHEDULER_CONSTANTS.MAX_GRACE_MINUTES * MIN_MS,
+        Math.round(CHECKIN_SCHEDULER_CONSTANTS.GRACE_INTERVAL_RATIO * intervalMs)
+      );
+      const bedtimeCeilingMs =
+        windDownUtc !== null ? windDownUtc : targetSleepTimestampUtc - 30 * MIN_MS;
+
+      const slot0AtUtc =
+        input.wakeTimestampUtc + CHECKIN_SCHEDULER_CONSTANTS.MORNING_OFFSET_MINUTES * MIN_MS;
+      const slot0ExpireUtc = Math.min(slot0AtUtc + graceMs, bedtimeCeilingMs);
       slots.push({
-        slotIndex: i,
-        kind: i === 0 ? "MORNING_SLEEP_AND_ENERGY" : "ENERGY_PULSE",
-        scheduledAtUtc,
-        expireAtUtc: Math.max(scheduledAtUtc + 5 * MIN_MS, expireAtUtc),
+        slotIndex: 0,
+        kind: "MORNING_SLEEP_AND_ENERGY",
+        scheduledAtUtc: slot0AtUtc,
+        expireAtUtc: Math.max(slot0AtUtc + 5 * MIN_MS, slot0ExpireUtc),
         status: "PENDING",
         snoozeCount: 0,
       });
+
+      for (let i = 1; i <= 23; i++) {
+        const scheduledAtUtc = input.wakeTimestampUtc + i * intervalMs;
+        if (
+          scheduledAtUtc >= bedtimeCeilingMs ||
+          scheduledAtUtc - input.wakeTimestampUtc >= maxWMs
+        ) {
+          break;
+        }
+        const expireAtUtc = Math.min(scheduledAtUtc + graceMs, bedtimeCeilingMs);
+        slots.push({
+          slotIndex: i,
+          kind: "ENERGY_PULSE",
+          scheduledAtUtc,
+          expireAtUtc: Math.max(scheduledAtUtc + 5 * MIN_MS, expireAtUtc),
+          status: "PENDING",
+          snoozeCount: 0,
+        });
+      }
+      configuredCount = slots.length;
+    } else {
+      intervalMinutes = Math.round(wMs / N / MIN_MS);
+      const intervalMs = intervalMinutes * MIN_MS;
+      const graceMs = Math.min(
+        CHECKIN_SCHEDULER_CONSTANTS.MAX_GRACE_MINUTES * MIN_MS,
+        Math.round(CHECKIN_SCHEDULER_CONSTANTS.GRACE_INTERVAL_RATIO * intervalMs)
+      );
+      const bedtimeCeilingMs = targetSleepTimestampUtc - 30 * MIN_MS;
+
+      for (let i = 0; i < N; i++) {
+        const scheduledAtUtc =
+          i === 0
+            ? input.wakeTimestampUtc + CHECKIN_SCHEDULER_CONSTANTS.MORNING_OFFSET_MINUTES * MIN_MS
+            : input.wakeTimestampUtc + i * intervalMs;
+        const expireAtUtc = Math.min(scheduledAtUtc + graceMs, bedtimeCeilingMs);
+        slots.push({
+          slotIndex: i,
+          kind: i === 0 ? "MORNING_SLEEP_AND_ENERGY" : "ENERGY_PULSE",
+          scheduledAtUtc,
+          expireAtUtc: Math.max(scheduledAtUtc + 5 * MIN_MS, expireAtUtc),
+          status: "PENDING",
+          snoozeCount: 0,
+        });
+      }
+      configuredCount = N;
     }
 
     const lastSlotUtc = slots[slots.length - 1]?.scheduledAtUtc ?? input.wakeTimestampUtc;
-    const eodPromptAtUtc = Math.max(
-      lastSlotUtc + 45 * MIN_MS,
-      targetSleepTimestampUtc - 30 * MIN_MS
-    );
+    const eodPromptAtUtc =
+      windDownUtc !== null
+        ? windDownUtc
+        : Math.max(lastSlotUtc + 45 * MIN_MS, targetSleepTimestampUtc - 30 * MIN_MS);
 
     return {
       userId: input.userId,
@@ -150,7 +233,7 @@ export class DailyCheckinScheduler {
       targetSleepTimestampUtc,
       wakingWindowMinutes: Math.round(wMs / MIN_MS),
       intervalMinutes,
-      configuredCount: N,
+      configuredCount,
       slots,
       eodPromptAtUtc,
     };
@@ -161,28 +244,39 @@ export class DailyCheckinScheduler {
     changeTimestampUtc: number,
     newUsualSleepTime: string,
     newCount: number,
-    timezone: string
+    timezone: string,
+    newWindDownTime?: string | null,
+    newIntervalHours?: number | null
   ): SchedulerCheckinScheduleDTO & { eodPromptAtUtc: number } {
     const N_new = Math.max(
       CHECKIN_SCHEDULER_CONSTANTS.MIN_CHECKIN_COUNT,
       Math.min(CHECKIN_SCHEDULER_CONSTANTS.MAX_CHECKIN_COUNT, Math.round(newCount))
     );
+    const validIntervalHours = normalizeIntervalHours(newIntervalHours);
 
     const targetSleepTimestampUtc = this.resolveTargetSleepUtc(
       existing.wakeTimestampUtc,
       newUsualSleepTime,
       timezone
     );
+    const windDownUtc = isValidHHMM(newWindDownTime)
+      ? this.resolveWindDownUtc(existing.wakeTimestampUtc, newWindDownTime, timezone)
+      : null;
     const rawWMs = targetSleepTimestampUtc - existing.wakeTimestampUtc;
     const minWMs = CHECKIN_SCHEDULER_CONSTANTS.MIN_WAKING_WINDOW_MINUTES * MIN_MS;
     const maxWMs = CHECKIN_SCHEDULER_CONSTANTS.MAX_WAKING_WINDOW_MINUTES * MIN_MS;
     const wMs = Math.min(maxWMs, Math.max(minWMs, rawWMs));
-    const intervalMinutes = Math.round(wMs / N_new / MIN_MS);
+    const intervalMinutes =
+      validIntervalHours !== null ? validIntervalHours * 60 : Math.round(wMs / N_new / MIN_MS);
     const intervalMs = intervalMinutes * MIN_MS;
     const graceMs = Math.min(
       CHECKIN_SCHEDULER_CONSTANTS.MAX_GRACE_MINUTES * MIN_MS,
       Math.round(CHECKIN_SCHEDULER_CONSTANTS.GRACE_INTERVAL_RATIO * intervalMs)
     );
+    const bedtimeCeilingMs =
+      validIntervalHours !== null && windDownUtc !== null
+        ? windDownUtc
+        : targetSleepTimestampUtc - 30 * MIN_MS;
 
     const immutableStatuses = new Set([
       "COMPLETED",
@@ -210,41 +304,92 @@ export class DailyCheckinScheduler {
         Math.round(CHECKIN_SCHEDULER_CONSTANTS.RESCHEDULE_INTERVAL_RATIO * intervalMs)
     );
     const maxCandidateUtc =
-      targetSleepTimestampUtc - CHECKIN_SCHEDULER_CONSTANTS.BEDTIME_BUFFER_MINUTES * MIN_MS;
+      validIntervalHours !== null && windDownUtc !== null
+        ? windDownUtc
+        : targetSleepTimestampUtc - CHECKIN_SCHEDULER_CONSTANTS.BEDTIME_BUFFER_MINUTES * MIN_MS;
 
     const candidateTimes: number[] = [];
-    for (let i = 1; i < N_new; i++) {
-      const t = existing.wakeTimestampUtc + i * intervalMs;
-      if (t > minCandidateUtc && t < maxCandidateUtc) {
-        candidateTimes.push(t);
+    if (validIntervalHours !== null) {
+      for (let i = 1; i <= 23; i++) {
+        const t = existing.wakeTimestampUtc + i * intervalMs;
+        if (t >= maxCandidateUtc || t - existing.wakeTimestampUtc >= maxWMs) {
+          break;
+        }
+        if (t > minCandidateUtc) {
+          candidateTimes.push(t);
+        }
+      }
+    } else {
+      for (let i = 1; i < N_new; i++) {
+        const t = existing.wakeTimestampUtc + i * intervalMs;
+        if (t > minCandidateUtc && t < maxCandidateUtc) {
+          candidateTimes.push(t);
+        }
       }
     }
-
-    const countedOrSuppressed = preserved.filter(
-      (s) => s.status === "COMPLETED" || s.status === "SUPPRESSED"
-    ).length;
-    const remainingQuota = Math.max(0, N_new - countedOrSuppressed);
 
     const updatedSlots: CheckinSlotDTO[] = [...preserved];
-    for (let idx = 0; idx < mutablePending.length; idx++) {
-      const oldSlot = mutablePending[idx];
-      if (idx < remainingQuota && idx < candidateTimes.length) {
+    let configuredCount: number;
+
+    if (validIntervalHours !== null) {
+      for (let idx = 0; idx < mutablePending.length; idx++) {
+        const oldSlot = mutablePending[idx];
+        if (idx < candidateTimes.length) {
+          const newTime = candidateTimes[idx];
+          updatedSlots.push({
+            ...oldSlot,
+            scheduledAtUtc: newTime,
+            expireAtUtc: Math.max(newTime + 5 * MIN_MS, Math.min(newTime + graceMs, bedtimeCeilingMs)),
+            status: "PENDING",
+          });
+        } else {
+          updatedSlots.push({
+            ...oldSlot,
+            status: "CANCELLED_BY_RESCHEDULE",
+          });
+        }
+      }
+      let nextSlotIdx = existing.slots.reduce((m, s) => Math.max(m, s.slotIndex), -1) + 1;
+      for (let idx = mutablePending.length; idx < candidateTimes.length; idx++) {
         const newTime = candidateTimes[idx];
         updatedSlots.push({
-          ...oldSlot,
+          slotIndex: nextSlotIdx++,
+          kind: "ENERGY_PULSE",
           scheduledAtUtc: newTime,
-          expireAtUtc: Math.min(newTime + graceMs, targetSleepTimestampUtc - 30 * MIN_MS),
+          expireAtUtc: Math.max(newTime + 5 * MIN_MS, Math.min(newTime + graceMs, bedtimeCeilingMs)),
           status: "PENDING",
-        });
-      } else {
-        updatedSlots.push({
-          ...oldSlot,
-          status: "CANCELLED_BY_RESCHEDULE",
+          snoozeCount: 0,
         });
       }
+      updatedSlots.sort((a, b) => a.slotIndex - b.slotIndex);
+      configuredCount = updatedSlots.filter((s) => s.status !== "CANCELLED_BY_RESCHEDULE").length;
+    } else {
+      const countedOrSuppressed = preserved.filter(
+        (s) => s.status === "COMPLETED" || s.status === "SUPPRESSED"
+      ).length;
+      const remainingQuota = Math.max(0, N_new - countedOrSuppressed);
+
+      for (let idx = 0; idx < mutablePending.length; idx++) {
+        const oldSlot = mutablePending[idx];
+        if (idx < remainingQuota && idx < candidateTimes.length) {
+          const newTime = candidateTimes[idx];
+          updatedSlots.push({
+            ...oldSlot,
+            scheduledAtUtc: newTime,
+            expireAtUtc: Math.min(newTime + graceMs, targetSleepTimestampUtc - 30 * MIN_MS),
+            status: "PENDING",
+          });
+        } else {
+          updatedSlots.push({
+            ...oldSlot,
+            status: "CANCELLED_BY_RESCHEDULE",
+          });
+        }
+      }
+      updatedSlots.sort((a, b) => a.slotIndex - b.slotIndex);
+      configuredCount = N_new;
     }
 
-    updatedSlots.sort((a, b) => a.slotIndex - b.slotIndex);
     const lastActive = updatedSlots
       .filter((s) => s.status !== "CANCELLED_BY_RESCHEDULE")
       .reduce((m, s) => Math.max(m, s.scheduledAtUtc), existing.wakeTimestampUtc);
@@ -254,9 +399,12 @@ export class DailyCheckinScheduler {
       targetSleepTimestampUtc,
       wakingWindowMinutes: Math.round(wMs / MIN_MS),
       intervalMinutes,
-      configuredCount: N_new,
+      configuredCount,
       slots: updatedSlots,
-      eodPromptAtUtc: Math.max(lastActive + 45 * MIN_MS, targetSleepTimestampUtc - 30 * MIN_MS),
+      eodPromptAtUtc:
+        windDownUtc !== null
+          ? windDownUtc
+          : Math.max(lastActive + 45 * MIN_MS, targetSleepTimestampUtc - 30 * MIN_MS),
     };
   }
 

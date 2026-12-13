@@ -8,6 +8,56 @@ import {
 } from "@life-os/execution-kernel";
 import { connectDB } from "@/server/db/connect";
 
+function reconcilePlannedIntervalForTimezone(
+  dateOnly: string,
+  plannedInterval: any,
+  userTimezone: string
+) {
+  if (!plannedInterval || typeof plannedInterval.startMinute !== "number") {
+    return plannedInterval;
+  }
+
+  const startMin = Math.max(0, Math.min(1439, Math.round(plannedInterval.startMinute)));
+  const durationMinutes = Math.max(
+    1,
+    Number(plannedInterval.durationMinutes) ||
+      Math.max(15, (Number(plannedInterval.endMinute) || startMin + 30) - startMin)
+  );
+  const sh = String(Math.floor(startMin / 60)).padStart(2, "0");
+  const sm = String(startMin % 60).padStart(2, "0");
+  const occDate = plannedInterval.dateOnly || dateOnly;
+
+  const existingStartIso = typeof plannedInterval.startIsoUtc === "string" ? plannedInterval.startIsoUtc : "";
+  const existingTz = plannedInterval.timezone;
+  const looksNaiveUtc =
+    existingStartIso === `${occDate}T${sh}:${sm}:00Z` ||
+    existingStartIso === `${occDate}T${sh}:${sm}:00.000Z`;
+  const needsReconcile =
+    !existingStartIso ||
+    (userTimezone !== "UTC" && (!existingTz || existingTz === "UTC" || existingTz !== userTimezone || looksNaiveUtc));
+
+  if (!needsReconcile) {
+    return plannedInterval;
+  }
+
+  try {
+    const startUtc = parseLocalToUTC(occDate, `${sh}:${sm}`, userTimezone);
+    if (!isNaN(startUtc.getTime())) {
+      const endUtc = new Date(startUtc.getTime() + durationMinutes * 60 * 1000);
+      return {
+        ...plannedInterval,
+        dateOnly: occDate,
+        startIsoUtc: startUtc.toISOString(),
+        endIsoUtc: endUtc.toISOString(),
+        timezone: userTimezone,
+      };
+    }
+  } catch {
+    // Keep original interval if timezone parsing fails
+  }
+  return plannedInterval;
+}
+
 export async function fetchAuthoritativeSurfaceProjection(
   userId: string,
   timezoneHint?: string
@@ -18,11 +68,17 @@ export async function fetchAuthoritativeSurfaceProjection(
   const { User } = await import("@/server/db/models/User");
   const mongoose = (await import("mongoose")).default;
   const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
-  const userDoc = await User.findById(userId).select("settings").lean();
+  const userDoc = await User.findById(userId).select("settings preferences").lean();
+  const savedTz =
+    (userDoc as any)?.settings?.timezone && (userDoc as any).settings.timezone !== "UTC"
+      ? (userDoc as any).settings.timezone
+      : null;
+  const validHintTz = timezoneHint && timezoneHint !== "UTC" ? timezoneHint : null;
   const userTimezone =
-    timezoneHint || (userDoc as any)?.settings?.timezone || "UTC";
+    savedTz || validHintTz || (userDoc as any)?.settings?.timezone || timezoneHint || "UTC";
+  const dayRolloverHour = (userDoc as any)?.preferences?.dayRolloverHour ?? 4;
 
-  const todayDateOnly = getActiveDate(userTimezone, 4, new Date(now));
+  const todayDateOnly = getActiveDate(userTimezone, dayRolloverHour, new Date(now));
 
   const { TemporalOccurrence: TemporalOccModel } = await import(
     "@/server/db/models/TemporalOccurrence"
@@ -64,7 +120,11 @@ export async function fetchAuthoritativeSurfaceProjection(
       title: doc.title,
       kind: doc.kind,
       dateOnly: doc.dateOnly,
-      plannedInterval: doc.plannedInterval,
+      plannedInterval: reconcilePlannedIntervalForTimezone(
+        doc.dateOnly,
+        doc.plannedInterval,
+        userTimezone
+      ),
       locationContext: doc.locationContext,
       rigidity: doc.rigidity,
       status: doc.status,

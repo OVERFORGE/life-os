@@ -2,10 +2,26 @@ import * as Speech from 'expo-speech';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import type { AudioPlayer } from 'expo-audio';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { API_URL } from './api';
+import type { File as ExpoFsFile } from 'expo-file-system';
+import { fetchWithAuth } from './api';
+import { getSecureSession } from './secureSession';
+import { stripThinkTags } from './thinkFilter';
 
 let activePlayer: AudioPlayer | null = null;
 let activeSubscription: { remove: () => void } | null = null;
+let activeTempFile: ExpoFsFile | null = null;
+let playbackGeneration = 0;
+
+function cleanupActiveTempFile() {
+  if (activeTempFile) {
+    try {
+      if (activeTempFile.exists) {
+        activeTempFile.delete();
+      }
+    } catch (_) {}
+    activeTempFile = null;
+  }
+}
 
 /**
  * Audio chime indicator.
@@ -18,6 +34,7 @@ export async function playChime() {
       activePlayer.remove();
       activePlayer = null;
     }
+    cleanupActiveTempFile();
   } catch (e) {
     console.warn("Failed to play chime", e);
   }
@@ -28,8 +45,7 @@ export async function playChime() {
  * for clean, natural conversational cadence.
  */
 function sanitizeSpeechText(text: string): string {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+  return stripThinkTags(text)
     .replace(/<[^>]+>/g, '')
     .replace(/```[\s\S]*?```/g, '')
     .replace(/`([^`]+)`/g, '$1')
@@ -68,20 +84,74 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
 
     // 2. Stop and release any existing sound
     await stopSpeaking();
+    const myGeneration = ++playbackGeneration;
 
-    // 3. Construct streaming neural TTS URL with universal phonetic parameter
-    let userParam = '';
+    // 3. Read personalization metadata for POST body (never URL query parameters)
+    let userName: string | undefined;
+    let phoneticName: string | undefined;
     try {
-      const storedName = await AsyncStorage.getItem('user_name');
+      const session = await getSecureSession();
+      const storedName = session?.userName || (await AsyncStorage.getItem('user_name'));
       const storedPhonetic = await AsyncStorage.getItem('user_phonetic_name');
-      if (storedName) userParam += `&userName=${encodeURIComponent(storedName)}`;
-      if (storedPhonetic) userParam += `&phoneticName=${encodeURIComponent(storedPhonetic)}`;
+      if (storedName) userName = storedName;
+      if (storedPhonetic) phoneticName = storedPhonetic;
     } catch (_) {}
 
-    const streamUrl = `${API_URL}/voice/tts?text=${encodeURIComponent(cleanText)}&voice=${encodeURIComponent(voice)}${userParam}`;
-
     try {
-      const player = createAudioPlayer(streamUrl);
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const ttsTimer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+      let response: Response;
+      try {
+        response = await fetchWithAuth('/voice/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller?.signal,
+          body: JSON.stringify({
+            text: cleanText,
+            voice,
+            ...(userName ? { userName } : {}),
+            ...(phoneticName ? { phoneticName } : {}),
+          }),
+        });
+      } finally {
+        if (ttsTimer) clearTimeout(ttsTimer);
+      }
+
+      if (myGeneration !== playbackGeneration) {
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(`TTS HTTP ${response.status}`);
+      }
+
+      const audioBuffer = await response.arrayBuffer();
+      if (myGeneration !== playbackGeneration) {
+        return;
+      }
+
+      const bytes = new Uint8Array(audioBuffer);
+      if (bytes.byteLength === 0) {
+        throw new Error('TTS returned empty audio payload');
+      }
+
+      const { File, Paths } = await import('expo-file-system');
+      const tempFile = new File(
+        Paths.cache,
+        `tts_priv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp3`
+      );
+      tempFile.create({ intermediates: true, overwrite: true });
+      tempFile.write(bytes);
+
+      if (myGeneration !== playbackGeneration) {
+        try {
+          if (tempFile.exists) tempFile.delete();
+        } catch (_) {}
+        return;
+      }
+
+      activeTempFile = tempFile;
+      const player = createAudioPlayer(tempFile.uri);
       activePlayer = player;
 
       let finished = false;
@@ -98,6 +168,7 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
           } catch (_) {}
           activePlayer = null;
         }
+        cleanupActiveTempFile();
         setTimeout(onFinish, 350);
       };
 
@@ -109,7 +180,11 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
 
       player.play();
     } catch (streamError) {
-      console.warn('[MOBILE_TTS] Backend neural streaming failed, falling back to local TTS:', streamError);
+      cleanupActiveTempFile();
+      if (myGeneration !== playbackGeneration) {
+        return;
+      }
+      console.warn('[MOBILE_TTS] Authenticated TTS synthesis failed, falling back to local TTS');
       
       // Graceful offline fallback using expo-speech with British male voice preference
       let fallbackVoice: string | undefined;
@@ -150,6 +225,7 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
  * Instantly terminates active speech playback for seamless barge-in interruption.
  */
 export async function stopSpeaking() {
+  playbackGeneration++;
   Speech.stop();
   if (activeSubscription) {
     activeSubscription.remove();
@@ -162,4 +238,5 @@ export async function stopSpeaking() {
     } catch (_) {}
     activePlayer = null;
   }
+  cleanupActiveTempFile();
 }

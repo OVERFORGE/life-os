@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
+import { encodeOAuthState, normalizeOAuthSource } from "@/server/auth/oauthState";
 
 export async function GET(req: NextRequest) {
   const session = await getAuthSession();
@@ -39,6 +40,7 @@ export async function GET(req: NextRequest) {
   }
 
   const redirectUri = `${baseUrl}/api/connections/spotify/callback`;
+  const source = normalizeOAuthSource(req.nextUrl.searchParams.get("source"));
 
   const scopes = [
     "user-read-playback-state",
@@ -54,9 +56,13 @@ export async function GET(req: NextRequest) {
     response_type: "code",
     redirect_uri: redirectUri,
     scope: scopes,
-    state: userId || "lifeos_session",
+    state: encodeOAuthState(userId, source),
     show_dialog: "true",
   });
 
-  return NextResponse.redirect(`https://accounts.spotify.com/authorize?${params.toString()}`);
+  const authUrl = `https://accounts.spotify.com/authorize?${params.toString()}`;
+  if (req.nextUrl.searchParams.get("mode") === "json") {
+    return NextResponse.json({ authorizeUrl: authUrl });
+  }
+  return NextResponse.redirect(authUrl);
 }

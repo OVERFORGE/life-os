@@ -9,7 +9,7 @@ import {
   upsertDailySessionWithOutbox,
 } from "@/features/dailySession/services/dailySessionEngine";
 import { upsertDailyLogWithOutbox } from "@/features/daily-log/services/dailyLogEngine";
-import { dailyCheckinScheduler } from "@life-os/execution-kernel";
+import { dailyCheckinScheduler, getActiveDate } from "@life-os/execution-kernel";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -30,10 +30,22 @@ export async function POST(req: Request) {
     .select("settings preferences")
     .lean();
 
+  const headerTz = req.headers.get("x-timezone");
+  const bodyTz = typeof body?.timezone === "string" && body.timezone ? body.timezone : null;
+  const savedTz =
+    user?.settings?.timezone && user.settings.timezone !== "UTC"
+      ? user.settings.timezone
+      : null;
+  const validClientTz =
+    (bodyTz && bodyTz !== "UTC" ? bodyTz : null) ||
+    (headerTz && headerTz !== "UTC" ? headerTz : null);
   const timezone =
-    (typeof body?.timezone === "string" && body.timezone) ||
-    user?.settings?.timezone ||
-    "UTC";
+    savedTz || validClientTz || user?.settings?.timezone || bodyTz || headerTz || "UTC";
+  const dayRolloverHour = user?.preferences?.dayRolloverHour ?? 4;
+  const activeDate =
+    typeof body?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+      ? body.date
+      : getActiveDate(timezone, dayRolloverHour, new Date(wakeTimestampUtc));
   const usualSleepTime =
     (typeof body?.usualSleepTime === "string" && body.usualSleepTime) ||
     user?.preferences?.usualSleepTime ||
@@ -42,13 +54,25 @@ export async function POST(req: Request) {
     typeof body?.energyCheckinCount === "number"
       ? body.energyCheckinCount
       : user?.preferences?.energyCheckinCount ?? 4;
+  const windDownTime =
+    (typeof body?.windDownTime === "string" && body.windDownTime) ||
+    user?.preferences?.windDownTime ||
+    null;
+  const rawInterval = body?.checkinIntervalHours ?? user?.preferences?.checkinIntervalHours;
+  const checkinIntervalHours =
+    typeof rawInterval === "number" && Number.isInteger(rawInterval) && rawInterval >= 1 && rawInterval <= 4
+      ? rawInterval
+      : null;
 
   const computed = dailyCheckinScheduler.computeSchedule({
     userId,
+    date: activeDate,
     wakeTimestampUtc,
     usualSleepTime,
+    windDownTime,
     timezone,
     energyCheckinCount,
+    checkinIntervalHours,
   });
 
   // Auto-close any prior incomplete DailySession via Outbox
@@ -126,7 +150,7 @@ export async function POST(req: Request) {
   if (sleepHours !== undefined || sleepQuality !== undefined || morningEnergy !== undefined) {
     if (scheduleDoc && Array.isArray(scheduleDoc.slots)) {
       const slot0 = scheduleDoc.slots.find((s: any) => s.slotIndex === 0);
-      if (slot0 && (morningEnergy !== undefined || sleepQuality !== undefined)) {
+      if (slot0) {
         slot0.status = "COMPLETED";
         slot0.completedAtUtc = wakeTimestampUtc;
         if (morningEnergy !== undefined) slot0.energyValue = morningEnergy;

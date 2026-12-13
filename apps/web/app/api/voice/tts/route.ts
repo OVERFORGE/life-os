@@ -94,9 +94,22 @@ function applyPhoneticNames(text: string, customPhoneticName?: string, originalN
   return result;
 }
 
-// Supported high-quality British neural voices (Aven Voice - LifeOS Neural Voice)
+// Supported high-quality neural voices (Aven Voice - Cloud Edge TTS mapping for all Kokoro presets)
 const DEFAULT_VOICE = "en-GB-RyanNeural";
-const ALLOWED_VOICES = new Set(["en-GB-RyanNeural"]);
+const ALLOWED_VOICES = new Set([
+  "en-GB-RyanNeural",
+  "en-GB-ThomasNeural",
+  "en-US-AndrewNeural",
+  "en-US-AvaNeural",
+  "en-GB-SoniaNeural",
+]);
+const KOKORO_TO_EDGE_VOICE: Record<string, string> = {
+  bm_george: "en-GB-RyanNeural",
+  bm_daniel: "en-GB-ThomasNeural",
+  bm_lewis: "en-US-AndrewNeural",
+  af_heart: "en-US-AvaNeural",
+  af_bella: "en-GB-SoniaNeural",
+};
 
 async function handleSynthesize(
   text: string,
@@ -145,7 +158,7 @@ async function handleSynthesize(
           }
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   cleanText = applyPhoneticNames(cleanText, customPhoneticName, originalName);
@@ -160,7 +173,7 @@ async function handleSynthesize(
           "Content-Type": "audio/wav",
           "Content-Length": String(buffer.length),
           "Accept-Ranges": "bytes",
-          "Cache-Control": "no-store",
+          "Cache-Control": "private, no-store",
           "x-lifeos-voice": resolvedLocalVoice,
           "x-lifeos-voice-engine": "local",
         },
@@ -170,7 +183,10 @@ async function handleSynthesize(
     }
   }
 
-  const selectedVoice = voice && ALLOWED_VOICES.has(voice) ? voice : DEFAULT_VOICE;
+  const mappedCloudVoice = (localVoice && KOKORO_TO_EDGE_VOICE[localVoice]) || (voice && KOKORO_TO_EDGE_VOICE[voice]);
+  const selectedVoice =
+    mappedCloudVoice ||
+    (voice && ALLOWED_VOICES.has(voice) ? voice : DEFAULT_VOICE);
 
   try {
     // Isolated MsEdgeTTS instance per synthesis to prevent concurrent WebSocket collision
@@ -190,13 +206,13 @@ async function handleSynthesize(
       audioStream.on("end", () => {
         try {
           tts.close();
-        } catch (_) {}
+        } catch (_) { }
         resolve();
       });
       audioStream.on("error", (err: any) => {
         try {
           tts.close();
-        } catch (_) {}
+        } catch (_) { }
         reject(err);
       });
     });
@@ -209,7 +225,7 @@ async function handleSynthesize(
         "Content-Type": "audio/mpeg",
         "Content-Length": String(audioBuffer.length),
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=3600, s-maxage=3600",
+        "Cache-Control": "private, no-store",
         "x-lifeos-voice": selectedVoice,
         "x-lifeos-voice-engine": "cloud",
       },
@@ -228,8 +244,16 @@ async function handleSynthesize(
  * Streaming endpoint ideal for HTML Audio and pre-fetching sentence queues
  */
 export async function GET(req: NextRequest) {
+  const session = await getAuthSession();
+  if (!(session?.user as any)?.id) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+    });
+  }
+
   const { searchParams } = new URL(req.url);
-  const text = searchParams.get("text") || "";
+  const text = (searchParams.get("text") || "").slice(0, 4000);
   const voice = searchParams.get("voice") || undefined;
   const rate = searchParams.get("rate") || undefined;
   const pitch = searchParams.get("pitch") || undefined;
@@ -246,10 +270,19 @@ export async function GET(req: NextRequest) {
  * Body: { text: string, voice?: string, rate?: string, pitch?: string, phoneticName?: string, userName?: string, engine?: string, localVoice?: string }
  */
 export async function POST(req: NextRequest) {
+  const session = await getAuthSession();
+  if (!(session?.user as any)?.id) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+    });
+  }
+
   try {
     const body = await req.json();
     const { text, voice, rate, pitch, phoneticName, userName, engine, localVoice } = body;
-    return handleSynthesize(text, voice, rate, pitch, phoneticName, userName, engine, localVoice);
+    const boundedText = typeof text === "string" ? text.slice(0, 4000) : "";
+    return handleSynthesize(boundedText, voice, rate, pitch, phoneticName, userName, engine, localVoice);
   } catch (err: any) {
     return new Response(JSON.stringify({ error: "Invalid JSON payload" }), {
       status: 400,

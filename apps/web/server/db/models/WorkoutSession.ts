@@ -36,6 +36,7 @@ const WorkoutSessionSchema = new mongoose.Schema(
     exercises: [LoggedExerciseSchema],
 
     // Optimistic Concurrency & Outbox Fencing
+    clientSessionId: { type: String, required: false, index: true },
     version: { type: Number, default: 0 },
     mutationEpoch: { type: Number, default: 0 },
     recentMutationReceipts: { type: [Object], default: [] },

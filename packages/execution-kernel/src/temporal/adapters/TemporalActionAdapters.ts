@@ -20,6 +20,24 @@ function isDbConnected(): boolean {
   return Boolean(mongoose.connection && mongoose.connection.readyState === 1);
 }
 
+async function resolveEffectiveTimezone(
+  userId: string,
+  explicitTz?: string,
+  skipDbLookup = false
+): Promise<string> {
+  if (explicitTz && explicitTz !== "UTC") return explicitTz;
+  if (!skipDbLookup && isDbConnected()) {
+    try {
+      const { User } = await import("@/server/db/models/User");
+      const userDoc: any = await User.findById(userId).select("settings").lean();
+      if (userDoc?.settings?.timezone) return userDoc.settings.timezone;
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+  return explicitTz || "UTC";
+}
+
 export interface TemporalAdapterDependencies {
   occurrenceModel?: any;
   seriesModel?: any;
@@ -73,12 +91,17 @@ export class ScheduleOccurrenceAdapter implements IKernelActionAdapter {
 
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
     const payload = proposal.payload;
+    const effectiveTz = await resolveEffectiveTimezone(
+      userId,
+      payload.timezone,
+      Boolean(this.deps?.occurrenceModel)
+    );
     const norm = normalizeTemporalInterval({
       dateOnly: payload.dateOnly,
       startTime: payload.startTime,
       endTime: payload.endTime,
       durationMinutes: payload.durationMinutes,
-      timezone: payload.timezone,
+      timezone: effectiveTz,
     });
 
     const interval = norm.interval!;
@@ -270,13 +293,18 @@ export class RescheduleOccurrenceAdapter implements IKernelActionAdapter {
     const newDate = payload.newDateOnly || "2026-09-24";
     const newStart = payload.newStartTime ?? payload.newStartMinute ?? 0;
     const newDuration = payload.newDurationMinutes ?? 60;
+    const effectiveTz = await resolveEffectiveTimezone(
+      userId,
+      payload.timezone,
+      Boolean(this.deps?.occurrenceModel)
+    );
 
     const norm = normalizeTemporalInterval({
       dateOnly: newDate,
       startTime: typeof newStart === "string" ? newStart : undefined,
       startMinute: typeof newStart === "number" ? newStart : undefined,
       durationMinutes: newDuration,
-      timezone: payload.timezone,
+      timezone: effectiveTz,
     });
 
     if (this.deps?.occurrenceModel || isDbConnected()) {
@@ -572,6 +600,13 @@ export class CancelOccurrenceAdapter implements IKernelActionAdapter {
             const [sh, sm] = (foundSeries.baseStartTime || "09:00").split(":").map(Number);
             const startMinute = (sh || 0) * 60 + (sm || 0);
             const dur = foundSeries.baseDurationMinutes || 60;
+            const cancelTz = await resolveEffectiveTimezone(userId, p.timezone);
+            const cancelNorm = normalizeTemporalInterval({
+              dateOnly: todayStr,
+              startMinute,
+              durationMinutes: dur,
+              timezone: cancelTz,
+            });
             const newDocId = new mongoose.Types.ObjectId();
             const clientMutationId = `mut_cancel_${newDocId}_${Date.now()}`;
             const diffHash = `diff_cancel_${newDocId}_1`;
@@ -590,14 +625,14 @@ export class CancelOccurrenceAdapter implements IKernelActionAdapter {
                 title: foundSeries.title,
                 kind: foundSeries.kind || "ROUTINE_BLOCK",
                 dateOnly: todayStr,
-                plannedInterval: {
+                plannedInterval: cancelNorm.interval || {
                   dateOnly: todayStr,
                   startMinute,
                   endMinute: startMinute + dur,
                   durationMinutes: dur,
                   startIsoUtc: `${todayStr}T${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}:00Z`,
                   endIsoUtc: `${todayStr}T${String(Math.floor((startMinute + dur) / 60)).padStart(2, "0")}:${String((startMinute + dur) % 60).padStart(2, "0")}:00Z`,
-                  timezone: "UTC",
+                  timezone: cancelTz,
                   isMidnightCrossing: false,
                 },
                 locationContext: foundSeries.locationContext || { category: "HOME", requiresPhysicalTransit: false },
@@ -855,6 +890,7 @@ export class CreateTemporalSeriesAdapter implements IKernelActionAdapter {
       const [sy, sm, sd] = normalizedRecurrence.effectiveStartDate.split("-").map(Number);
       const startRef = new Date(Date.UTC(sy, (sm || 1) - 1, sd || 1));
       const occurrencesToCreate: any[] = [];
+      const seriesTz = await resolveEffectiveTimezone(userId, p.timezone);
 
       for (let dayOffset = 0; dayOffset < 84; dayOffset++) {
         const curDate = new Date(startRef.getTime() + dayOffset * 86400000);
@@ -871,7 +907,7 @@ export class CreateTemporalSeriesAdapter implements IKernelActionAdapter {
             dateOnly: curDateIso,
             startTime: baseStartTime,
             durationMinutes: baseDurationMinutes,
-            timezone: p.timezone || "UTC",
+            timezone: seriesTz,
           });
 
           if (norm.valid && norm.interval) {

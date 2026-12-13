@@ -135,4 +135,38 @@ export default module;
   console.log(`[patch-expo-modules] Patched ${topicSubAndroid}`);
 }
 
+// 4. Patch @expo/metro's metro DependencyGraph.js to handle @expo/cli@57 createFileMap-fork returning { fileMap, hasteMap, dependencyPlugin }
+const metroDepGraphCandidates = [
+  path.resolve(__dirname, '../node_modules/@expo/metro/node_modules/metro/src/node-haste/DependencyGraph.js'),
+  path.resolve(__dirname, '../node_modules/metro/src/node-haste/DependencyGraph.js'),
+];
+for (const depGraphPath of metroDepGraphCandidates) {
+  patchFile(depGraphPath, [
+    {
+      target: `    const fileMap = (0, _createFileMap.default)(config, {\n      throwOnModuleCollision: false,\n      watch,\n    });`,
+      replacement: `    const _createdFileMap = (0, _createFileMap.default)(config, {\n      throwOnModuleCollision: false,\n      watch,\n    });\n    const fileMap = _createdFileMap && typeof _createdFileMap.setMaxListeners === "function" ? _createdFileMap : _createdFileMap.fileMap;\n    this._dependencyPlugin = _createdFileMap && _createdFileMap.dependencyPlugin ? _createdFileMap.dependencyPlugin : null;\n    const _hastePlugin = _createdFileMap && _createdFileMap.hasteMap ? _createdFileMap.hasteMap : null;`,
+    },
+    {
+      target: `        this._hasteMap = hasteMap ?? fileMap.hasteMap ?? this._haste?.hasteMap ?? {`,
+      replacement: `        this._hasteMap = hasteMap ?? _hastePlugin ?? fileMap.hasteMap ?? this._haste?.hasteMap ?? {`,
+    },
+    {
+      target: `  getDependencies(filePath) {\n    return (0, _nullthrows.default)(this._fileSystem.getDependencies(filePath));\n  }`,
+      replacement: `  getDependencies(filePath) {\n    return (0, _nullthrows.default)(this._dependencyPlugin ? this._dependencyPlugin.getDependencies(filePath) : this._fileSystem.getDependencies(filePath));\n  }`,
+    },
+  ]);
+}
+
+// 5. Patch @react-native/codegen commands.js to accept React.ComponentRef alongside React.ElementRef (React 19 / react-native-screens 4.26)
+const codegenCommandsPath = path.resolve(
+  __dirname,
+  '../node_modules/react-native/node_modules/@react-native/codegen/lib/parsers/typescript/components/commands.js'
+);
+patchFile(codegenCommandsPath, [
+  {
+    target: `: _firstParam$typeAnnot2.name) === 'ElementRef'`,
+    replacement: `: _firstParam$typeAnnot2.name) === 'ElementRef' || (_firstParam$typeAnnot2 == null ? void 0 : _firstParam$typeAnnot2.name) === 'ComponentRef'`,
+  },
+]);
+
 console.log('[patch-expo-modules] Done.');

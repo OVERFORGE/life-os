@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity, RefreshControl, SafeAreaView, Dimensions } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { darkTheme, palette } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../../../utils/api';
+import { alignChartLabels, withAlpha } from '../../../../../utils/chartColors';
 import { ArrowLeft, Target, TrendingUp, TrendingDown, Minus, BarChart2 } from 'lucide-react-native';
 import { LineChart } from 'react-native-chart-kit';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)',
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: palette.neutral[700],
+  text: darkTheme.colors.text.primary,
+  subtext: darkTheme.colors.text.secondary,
+  muted: darkTheme.colors.text.muted,
+  primary: darkTheme.colors.brand.primary,
+  primaryBg: 'rgba(217,139,43,0.12)',
 };
 
 const SCREEN_W = Dimensions.get('window').width;
@@ -20,8 +27,8 @@ function gradeStyle(grade: string): { color: string; bg: string; border: string 
     case 'A': return { color: C.subtext, bg: 'rgba(236,231,227,0.08)', border: 'rgba(236,231,227,0.2)' };
     case 'B': return { color: C.subtext, bg: 'rgba(236,231,227,0.06)', border: 'rgba(236,231,227,0.15)' };
     case 'C': return { color: C.muted,   bg: 'rgba(42,43,47,0.6)',     border: C.border };
-    case 'D': return { color: C.primary, bg: C.primaryBg,              border: 'rgba(232,65,74,0.2)' };
-    case 'F': return { color: C.primary, bg: C.primaryBg,              border: 'rgba(232,65,74,0.4)' };
+    case 'D': return { color: C.primary, bg: withAlpha(C.primary, 0.12), border: withAlpha(C.primary, 0.25) };
+    case 'F': return { color: C.primary, bg: withAlpha(C.primary, 0.15), border: withAlpha(C.primary, 0.4) };
     default:  return { color: C.muted,   bg: C.card,                   border: C.border };
   }
 }
@@ -71,7 +78,7 @@ export default function ExerciseProgressScreen() {
     );
     const weights = chrono.map((h: any) => h.weight || 0);
     if (!weights.some(w => w > 0)) return null;
-    return { labels: labels.length > 5 ? labels.filter((_, i) => i % 2 === 0) : labels, weights };
+    return { labels: alignChartLabels(labels, 5), weights };
   };
 
   const chart = buildChart();

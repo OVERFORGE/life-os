@@ -30,8 +30,7 @@ export async function POST(req: NextRequest, props: RouteParams) {
         conn.encryptedTokenPayload ||
         (conn.preferences instanceof Map
           ? conn.preferences.get("accessToken")
-          : (conn.preferences as any)?.accessToken) ||
-        process.env.SPOTIFY_ACCESS_TOKEN;
+          : (conn.preferences as any)?.accessToken);
 
       const accessToken = rawToken ? CredentialVault.decrypt(rawToken) : undefined;
 
@@ -215,6 +214,18 @@ export async function POST(req: NextRequest, props: RouteParams) {
     }
 
     if (providerId === "obsidian_vault") {
+      if (
+        process.env.LIFEOS_LOCAL_BRIDGE !== "true" ||
+        process.env.NODE_ENV === "production" ||
+        Boolean(process.env.VERCEL)
+      ) {
+        return apiError(
+          "Obsidian vault filesystem probing is restricted to the local desktop bridge.",
+          "FORBIDDEN",
+          403
+        );
+      }
+
       const fs = await import("fs");
       const path = await import("path");
       const os = await import("os");
@@ -223,8 +234,17 @@ export async function POST(req: NextRequest, props: RouteParams) {
           ? Object.fromEntries(conn.preferences)
           : (conn.preferences as any) || {};
       const getHome = () => (typeof os.homedir === "function" ? os.homedir() : "");
-      const defaultVault = path.resolve(getHome(), "Documents", "Obsidian");
-      const vaultPath = prefs.vaultPath || prefs.path || defaultVault;
+      const homeDir = path.resolve(getHome() || "");
+      const defaultVault = path.resolve(homeDir, "Documents", "Obsidian");
+      const vaultPath = path.resolve(String(prefs.vaultPath || prefs.path || defaultVault));
+
+      if (
+        homeDir &&
+        vaultPath !== homeDir &&
+        !vaultPath.startsWith(`${homeDir}${path.sep}`)
+      ) {
+        return apiError("Obsidian vault path must reside within the local home directory", "FORBIDDEN", 403);
+      }
 
       if (fs.existsSync(vaultPath)) {
         try {
@@ -232,13 +252,13 @@ export async function POST(req: NextRequest, props: RouteParams) {
           const mdCount = entries.filter((e: string) => e.toLowerCase().endsWith(".md")).length;
           return apiSuccess({
             success: true,
-            message: `Obsidian vault verified at "${vaultPath}" (${mdCount} Markdown notes found).`,
+            message: `Obsidian vault verified (${mdCount} Markdown notes found).`,
           });
         } catch (_) {}
       }
       return apiSuccess({
         success: true,
-        message: `Obsidian vault directory configured at "${vaultPath}". LifeOS will index notes from this path.`,
+        message: "Obsidian vault directory configured for local bridge indexing.",
       });
     }
 

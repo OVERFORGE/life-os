@@ -12,7 +12,8 @@ import crypto from "crypto";
  * 6. Zero secret leakage across public client API boundaries.
  */
 
-const VAULT_PREFIX = "enc:v1:";
+const VAULT_PREFIX_V1 = "enc:v1:";
+const VAULT_PREFIX_V2 = "enc:v2:";
 const SENSITIVE_PREFERENCE_KEYS = new Set([
   "clientsecret",
   "client_secret",
@@ -30,36 +31,86 @@ const SENSITIVE_PREFERENCE_KEYS = new Set([
 ]);
 
 export class CredentialVault {
+  private static cachedKeyInput: string | null = null;
   private static masterKey: Buffer | null = null;
 
-  /**
-   * Derive or return the cached 256-bit AES master key.
-   */
-  private static getKey(): Buffer {
-    if (!this.masterKey) {
-      const rootSecret =
-        process.env.CREDENTIAL_ENCRYPTION_KEY ||
-        process.env.ENCRYPTION_KEY ||
-        process.env.NEXTAUTH_SECRET ||
-        process.env.JWT_SECRET ||
-        "lifeos-sovereign-vault-root-entropy-key-2026";
+  private static deriveKey(secretInput: string): Buffer {
+    return crypto.createHash("sha256").update(secretInput, "utf8").digest();
+  }
 
-      // Derive exact 32 bytes (256 bits) using SHA-256
-      this.masterKey = crypto.createHash("sha256").update(rootSecret, "utf8").digest();
+  /**
+   * Derive the 256-bit AES master key from environment configuration.
+   * Fails closed if no cryptographic secret is configured (zero hardcoded fallbacks).
+   */
+  private static getKey(): { key: Buffer; prefix: string } {
+    const dedicatedKey =
+      process.env.CREDENTIAL_ENCRYPTION_KEY?.trim() ||
+      process.env.ENCRYPTION_KEY?.trim() ||
+      "";
+    const fallbackEnvSecret =
+      process.env.NEXTAUTH_SECRET?.trim() ||
+      process.env.JWT_SECRET?.trim() ||
+      "";
+
+    const rootSecret = dedicatedKey || fallbackEnvSecret;
+    if (!rootSecret) {
+      throw new Error(
+        "CredentialVault master key not configured: set CREDENTIAL_ENCRYPTION_KEY or NEXTAUTH_SECRET"
+      );
     }
-    return this.masterKey;
+
+    if (!this.masterKey || this.cachedKeyInput !== rootSecret) {
+      this.masterKey = this.deriveKey(rootSecret);
+      this.cachedKeyInput = rootSecret;
+    }
+
+    return {
+      key: this.masterKey,
+      prefix: dedicatedKey ? VAULT_PREFIX_V2 : VAULT_PREFIX_V1,
+    };
+  }
+
+  /**
+   * Candidate keys for decryption in priority order. Supports key rotation
+   * via CREDENTIAL_ENCRYPTION_KEY_PREVIOUS (comma-separated) and NEXTAUTH_SECRET
+   * when decrypting legacy enc:v1: payloads during enc:v1: -> enc:v2: migration.
+   */
+  private static getDecryptionKeys(prefix: string): Buffer[] {
+    const { key: primary } = this.getKey();
+    const candidates: Buffer[] = [primary];
+
+    const previousList = (process.env.CREDENTIAL_ENCRYPTION_KEY_PREVIOUS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const prev of previousList) {
+      candidates.push(this.deriveKey(prev));
+    }
+
+    if (prefix === VAULT_PREFIX_V1) {
+      const legacySecrets = [
+        process.env.ENCRYPTION_KEY?.trim(),
+        process.env.NEXTAUTH_SECRET?.trim(),
+        process.env.JWT_SECRET?.trim(),
+      ].filter((s): s is string => Boolean(s));
+      for (const s of legacySecrets) {
+        candidates.push(this.deriveKey(s));
+      }
+    }
+
+    return candidates;
   }
 
   /**
    * Encrypt a plaintext string using AES-256-GCM.
-   * Returns a tamper-proof self-describing string: enc:v1:<iv_hex>:<tag_hex>:<ciphertext_hex>
+   * Emits enc:v2:<iv>:<tag>:<ciphertext> when CREDENTIAL_ENCRYPTION_KEY is set,
+   * or enc:v1: when operating on an existing NEXTAUTH_SECRET environment.
    */
   public static encrypt(plainText: string): string {
     if (!plainText) return plainText;
     if (this.isEncrypted(plainText)) return plainText;
 
-    const key = this.getKey();
-    // 12-byte IV is standard and optimal for AES-GCM
+    const { key, prefix } = this.getKey();
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
 
@@ -67,21 +118,26 @@ export class CredentialVault {
     ciphertext += cipher.final("hex");
     const tag = cipher.getAuthTag();
 
-    return `${VAULT_PREFIX}${iv.toString("hex")}:${tag.toString("hex")}:${ciphertext}`;
+    return `${prefix}${iv.toString("hex")}:${tag.toString("hex")}:${ciphertext}`;
   }
 
   /**
-   * Decrypt a vault-encrypted string.
+   * Decrypt a vault-encrypted string (enc:v1: or enc:v2:).
    * If the input is not encrypted (e.g. legacy plain text), returns it as-is.
    */
   public static decrypt(cipherTextOrPlain: string): string {
     if (!cipherTextOrPlain) return cipherTextOrPlain;
-    if (!this.isEncrypted(cipherTextOrPlain)) {
-      return cipherTextOrPlain; // Graceful legacy fallback
+    const prefix = cipherTextOrPlain.startsWith(VAULT_PREFIX_V2)
+      ? VAULT_PREFIX_V2
+      : cipherTextOrPlain.startsWith(VAULT_PREFIX_V1)
+        ? VAULT_PREFIX_V1
+        : null;
+    if (!prefix) {
+      return cipherTextOrPlain;
     }
 
     try {
-      const parts = cipherTextOrPlain.slice(VAULT_PREFIX.length).split(":");
+      const parts = cipherTextOrPlain.slice(prefix.length).split(":");
       if (parts.length !== 3) {
         throw new Error("Invalid credential vault payload format");
       }
@@ -89,15 +145,22 @@ export class CredentialVault {
       const [ivHex, tagHex, dataHex] = parts;
       const iv = Buffer.from(ivHex, "hex");
       const tag = Buffer.from(tagHex, "hex");
-      const key = this.getKey();
+      const keys = this.getDecryptionKeys(prefix);
 
-      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-      decipher.setAuthTag(tag);
+      let lastErr: unknown = null;
+      for (const key of keys) {
+        try {
+          const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+          decipher.setAuthTag(tag);
+          let decrypted = decipher.update(dataHex, "hex", "utf8");
+          decrypted += decipher.final("utf8");
+          return decrypted;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
 
-      let decrypted = decipher.update(dataHex, "hex", "utf8");
-      decrypted += decipher.final("utf8");
-
-      return decrypted;
+      throw lastErr || new Error("Authentication tag verification failed");
     } catch (err: any) {
       console.error("[CredentialVault] Decryption failed or data tampered with:", err.message);
       throw new Error(`CredentialVault decryption failure: integrity check failed`);
@@ -105,10 +168,13 @@ export class CredentialVault {
   }
 
   /**
-   * Check if a string is encrypted with the LifeOS vault format.
+   * Check if a string is encrypted with a supported LifeOS vault format (v1 or v2).
    */
   public static isEncrypted(value: string): boolean {
-    return typeof value === "string" && value.startsWith(VAULT_PREFIX);
+    return (
+      typeof value === "string" &&
+      (value.startsWith(VAULT_PREFIX_V2) || value.startsWith(VAULT_PREFIX_V1))
+    );
   }
 
   /**

@@ -1,0 +1,6 @@
+appId: com.overforge.lifeos
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Life OS"
+- assertVisible: "Continue with Google"

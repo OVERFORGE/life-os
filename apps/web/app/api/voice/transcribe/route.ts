@@ -17,12 +17,13 @@ function cleanTranscript(rawText: string): string {
   return trimmed;
 }
 
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+const ALLOWED_AUDIO_EXT = /\.(wav|mp3|mpeg|mp4|m4a|webm|ogg|aac)$/i;
+
 export async function POST(req: Request) {
   try {
     const session = await getAuthSession();
-    const isDev = process.env.NODE_ENV !== "production";
-
-    if (!(session?.user as any)?.id && !isDev) {
+    if (!(session?.user as any)?.id) {
       return NextResponse.json(
         { error: "Unauthorized. Please log in to transcribe voice." },
         { status: 401 }
@@ -36,6 +37,13 @@ export async function POST(req: Request) {
     if (!file || file.size === 0) {
       return NextResponse.json({ error: "No audio file provided or audio file is empty" }, { status: 400 });
     }
+    if (file.size > MAX_AUDIO_BYTES) {
+      return NextResponse.json({ error: "Audio file exceeds 10 MB limit" }, { status: 413 });
+    }
+    const validType = (file.type && file.type.startsWith("audio/")) || ALLOWED_AUDIO_EXT.test(file.name || "");
+    if (!validType) {
+      return NextResponse.json({ error: "Unsupported audio format" }, { status: 400 });
+    }
 
     const t0 = Date.now();
     const isWavFile = file.type.includes("wav") || file.name.toLowerCase().endsWith(".wav");
@@ -47,7 +55,7 @@ export async function POST(req: Request) {
         const localRaw = await transcribeLocal(buffer);
         const text = cleanTranscript(localRaw);
         const durationMs = Date.now() - t0;
-        console.log(`[VOICE_TRANSCRIBE] Local Whisper completed in ${durationMs}ms: "${text}"`);
+        console.log(`[VOICE_TRANSCRIBE] Local Whisper completed in ${durationMs}ms (chars=${text.length})`);
         return NextResponse.json(
           { text, durationMs, engine: "local" },
           { headers: { "x-lifeos-voice-engine": "local" } }
@@ -67,7 +75,7 @@ export async function POST(req: Request) {
     }
 
     const groq = new Groq({ apiKey });
-    console.log(`[VOICE_TRANSCRIBE] Cloud Whisper ingesting: ${file.name}, size: ${file.size} bytes, type: ${file.type}`);
+    console.log(`[VOICE_TRANSCRIBE] Cloud Whisper ingesting audio (${file.size} bytes, type: ${file.type || "unknown"})`);
 
     const transcription = await groq.audio.transcriptions.create({
       file,
@@ -80,7 +88,7 @@ export async function POST(req: Request) {
 
     const durationMs = Date.now() - t0;
     const text = cleanTranscript(transcription.text || "");
-    console.log(`[VOICE_TRANSCRIBE] Cloud Whisper completed in ${durationMs}ms: "${text}"`);
+    console.log(`[VOICE_TRANSCRIBE] Cloud Whisper completed in ${durationMs}ms (chars=${text.length})`);
 
     return NextResponse.json(
       { text, durationMs, engine: "cloud" },
