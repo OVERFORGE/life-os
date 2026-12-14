@@ -94,11 +94,8 @@ export class ActiveExecutionNotificationManager {
       }
     }
 
-    // Initial state hydration
+    // Initial state hydration (SSE invalidation is driven by the single root transport in _layout.tsx)
     await this.refreshState();
-
-    // Connect to native-compatible SSE stream for cross-device updates
-    this.connectSseStream();
   }
 
   /**
@@ -187,6 +184,18 @@ export class ActiveExecutionNotificationManager {
 
     if (!notifee || Platform.OS !== 'android' || isExpoGo) return;
 
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+      const ambientEnabled = await AsyncStorage.getItem('@ambient_notifs_enabled');
+      if (ambientEnabled === 'false') {
+        await this.cancelNotification();
+        return;
+      }
+    } catch {
+      // Proceed if AsyncStorage unavailable
+    }
+
     const active = projection?.activeExecution;
 
     // Condition 1: SILENCE Invariant (Nothing active or pending)
@@ -195,21 +204,31 @@ export class ActiveExecutionNotificationManager {
       return;
     }
 
-    const entityId = active.occurrenceId || active.taskId || 'active_entity';
-    const seed = active.idempotencySeed || entityId;
-    const version = projection.projectionVersion || 1;
+    let activeUserId = '';
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { getSecureUserId } = require('../utils/secureSession');
+      activeUserId = (await getSecureUserId()) || '';
+    } catch {
+      // Non-fatal
+    }
+
+    const entityId = String(active.occurrenceId || active.taskId || 'active_entity');
+    const seed = String(active.idempotencySeed || entityId);
+    const version = String(projection.projectionVersion || 1);
 
     // Condition 2: PROPOSAL_PENDING ("Ready to start?")
     if (active.status === 'PROPOSAL_PENDING') {
       await notifee.displayNotification({
         id: ACTIVE_NOTIF_ID,
-        title: 'Ready to start?',
-        body: `${active.title} (${active.plannedDurationMinutes}m)`,
+        title: `Up Next · ${active.title}`,
+        body: `${active.plannedDurationMinutes}m scheduled · Ready to start?`,
         android: {
           channelId: CHANNEL_PROPOSAL,
+          smallIcon: 'notification_icon',
           color: EXECUTION_AMBER,
           visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : undefined,
-          pressAction: { id: 'default' },
+          pressAction: { id: 'default', launchActivity: 'default' },
           actions: [
             {
               title: 'Start',
@@ -226,7 +245,8 @@ export class ActiveExecutionNotificationManager {
           entityId,
           idempotencySeed: seed,
           observedProjectionVersion: version,
-          plannedDurationMinutes: active.plannedDurationMinutes,
+          plannedDurationMinutes: String(active.plannedDurationMinutes ?? 30),
+          userId: activeUserId,
         },
       });
       return;
@@ -240,10 +260,11 @@ export class ActiveExecutionNotificationManager {
         body: 'Tap Resume when ready to continue.',
         android: {
           channelId: CHANNEL_ACTIVE,
+          smallIcon: 'notification_icon',
           color: EXECUTION_AMBER,
           ongoing: true,
           visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : undefined,
-          pressAction: { id: 'default' },
+          pressAction: { id: 'default', launchActivity: 'default' },
           actions: [
             {
               title: 'Resume',
@@ -260,7 +281,8 @@ export class ActiveExecutionNotificationManager {
           entityId,
           idempotencySeed: seed,
           observedProjectionVersion: version,
-          plannedDurationMinutes: active.plannedDurationMinutes,
+          plannedDurationMinutes: String(active.plannedDurationMinutes ?? 30),
+          userId: activeUserId,
         },
       });
       return;
@@ -272,16 +294,17 @@ export class ActiveExecutionNotificationManager {
 
       await notifee.displayNotification({
         id: ACTIVE_NOTIF_ID,
-        title: active.title,
-        body: "Just tell me when you're done.",
+        title: `In Focus · ${active.title}`,
+        body: "Tap Done when finished, or Pause.",
         android: {
           channelId: CHANNEL_ACTIVE,
-          color: EXECUTION_RED,
+          smallIcon: 'notification_icon',
+          color: EXECUTION_AMBER,
           ongoing: true,
           showChronometer: true,
           timestamp: startedAt,
           visibility: AndroidVisibility ? AndroidVisibility.PRIVATE : undefined,
-          pressAction: { id: 'default' },
+          pressAction: { id: 'default', launchActivity: 'default' },
           actions: [
             {
               title: 'Done',
@@ -302,6 +325,7 @@ export class ActiveExecutionNotificationManager {
           entityId,
           idempotencySeed: seed,
           observedProjectionVersion: version,
+          userId: activeUserId,
         },
       });
       return;

@@ -1,6 +1,7 @@
 export interface CockpitShortcutItem {
   id: string;
   label: string;
+  shortLabel: string;
   subtitle: string;
   route: string;
   iconName:
@@ -25,34 +26,39 @@ export const COCKPIT_SHORTCUT_CATALOG: CockpitShortcutItem[] = [
   {
     id: 'gym',
     label: 'Gym Protocol',
-    subtitle: 'Workouts & progression',
+    shortLabel: 'Gym',
+    subtitle: 'Live workout & routines',
     route: '/(dashboard)/gym',
     iconName: 'dumbbell',
   },
   {
     id: 'nutrition',
     label: 'Nutrition Hub',
-    subtitle: 'Macros, food log & library',
+    shortLabel: 'Nutrition',
+    subtitle: 'Macros & AI meal scan',
     route: '/(dashboard)/nutrition',
     iconName: 'utensils',
   },
   {
     id: 'tasks',
     label: 'Focus Tasks',
-    subtitle: 'Execution queue & reminders',
+    shortLabel: 'Focus',
+    subtitle: "Today's execution queue",
     route: '/(dashboard)/tools/tasks',
     iconName: 'check-square',
   },
   {
     id: 'memory',
     label: 'Memory Space',
-    subtitle: 'Personal knowledge graph',
+    shortLabel: 'Memory',
+    subtitle: 'People, projects & recall',
     route: '/(stack)/memory',
     iconName: 'brain',
   },
   {
     id: 'goals',
     label: 'Goals & Habits',
+    shortLabel: 'Goals',
     subtitle: 'Active commitments & load',
     route: '/(dashboard)/tools/goals',
     iconName: 'target',
@@ -60,6 +66,7 @@ export const COCKPIT_SHORTCUT_CATALOG: CockpitShortcutItem[] = [
   {
     id: 'sleep',
     label: 'Vitals & Sleep',
+    shortLabel: 'Vitals',
     subtitle: 'Recovery & biometrics',
     route: '/(dashboard)/health',
     iconName: 'moon',
@@ -67,27 +74,31 @@ export const COCKPIT_SHORTCUT_CATALOG: CockpitShortcutItem[] = [
   {
     id: 'scan_meal',
     label: 'AI Meal Scan',
+    shortLabel: 'Meal Scan',
     subtitle: 'Capture & analyze food',
     route: '/(dashboard)/nutrition/scan',
     iconName: 'scan',
   },
   {
     id: 'daily_log',
-    label: 'Daily Check-in',
-    subtitle: 'Energy, mood & sleep signal',
-    route: '/(dashboard)/tools/daily-log',
+    label: 'Activity & Pulse',
+    shortLabel: 'Pulse',
+    subtitle: 'Energy, mood & inbox',
+    route: '/(stack)/activity',
     iconName: 'activity',
   },
   {
     id: 'aven_voice',
     label: 'Aven Voice',
+    shortLabel: 'Voice',
     subtitle: 'Instant hands-free session',
-    route: '/(modals)/voice',
+    route: '/(modals)/aven-voice',
     iconName: 'mic',
   },
   {
     id: 'day_flow',
     label: 'Day Flow',
+    shortLabel: 'Day',
     subtitle: 'Schedule & time blocks',
     route: '/(tabs)/day',
     iconName: 'calendar',
@@ -95,6 +106,7 @@ export const COCKPIT_SHORTCUT_CATALOG: CockpitShortcutItem[] = [
   {
     id: 'trajectory',
     label: 'Trajectory',
+    shortLabel: 'Trajectory',
     subtitle: 'Momentum & life eras',
     route: '/(dashboard)/trajectory',
     iconName: 'compass',

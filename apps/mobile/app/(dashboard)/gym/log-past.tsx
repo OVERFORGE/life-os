@@ -1,16 +1,18 @@
 // CACHE BUST 
-import { View, Text, TouchableOpacity, ScrollView, TextInput, Alert, ActivityIndicator, SafeAreaView } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, TextInput, Alert, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Check, Calendar, Dumbbell, Flame } from 'lucide-react-native';
 import { useState, useCallback } from 'react';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import React from 'react';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: '#111113', card: '#17171A', border: '#23242A',
+  text: '#F5E6C8', subtext: '#A1A1AA', muted: '#71717A',
+  primary: '#D98B2B', primaryBg: 'rgba(217,139,43,0.12)'
 };
 
 export default function LogPastWorkout() {
@@ -25,7 +27,7 @@ export default function LogPastWorkout() {
   const [selectedDateOffet, setSelectedDateOffset] = useState<number>(1); // 1 = yesterday
 
   // Advanced Logs
-  type SetLog = { repsDone: number; weightUsed: number; restSecondsTaken: number; assisted: boolean; assistedAtRep: number; };
+  type SetLog = { repsDone: number; weightUsed: number; weightInput?: string; restSecondsTaken: number; assisted: boolean; assistedAtRep: number; };
   type ExerciseLog = { equipmentName: string; sets: SetLog[] };
   const [exercises, setExercises] = useState<ExerciseLog[]>([]);
 
@@ -94,12 +96,13 @@ export default function LogPastWorkout() {
           date: targetDate.toISOString(),
           exercises: exercises.map(ex => ({
             equipmentName: ex.equipmentName || 'Unnamed Exercise',
-            sets: ex.sets
+            sets: ex.sets.map(({ weightInput: _w, ...s }) => s)
           }))
         })
       });
 
       if (res.ok) {
+        void invalidateHealthAndGym();
         router.back();
       } else {
         const d = await res.json();
@@ -301,10 +304,12 @@ export default function LogPastWorkout() {
                       <View style={{ backgroundColor: C.bg, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6, borderWidth: 1, borderColor: C.border, width: 64, flexDirection: 'row', alignItems: 'center' }}>
                         <TextInput 
                           keyboardType="decimal-pad"
-                          value={String(set.weightUsed || '')}
+                          value={set.weightInput ?? (set.weightUsed ? String(set.weightUsed) : '')}
                           onChangeText={(v) => {
+                            const cleaned = v.replace(/[^0-9.]/g, '');
                             const n = [...exercises];
-                            n[eIdx].sets[sIdx].weightUsed = Number(v) || 0;
+                            n[eIdx].sets[sIdx].weightInput = cleaned;
+                            n[eIdx].sets[sIdx].weightUsed = parseFloat(cleaned) || 0;
                             setExercises(n);
                           }}
                           style={{ color: C.text, fontWeight: '800', fontSize: 14, width: '100%', textAlign: 'center' }}
@@ -333,7 +338,7 @@ export default function LogPastWorkout() {
                   {set.assisted && (
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4, paddingHorizontal: 4 }}>
                       <Text style={{ color: C.primary, fontSize: 10, textTransform: 'uppercase', fontWeight: '800', marginRight: 8 }}>Assisted at rep:</Text>
-                      <View style={{ backgroundColor: C.bg, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', width: 64, alignItems: 'center', flexDirection: 'row', paddingHorizontal: 8, paddingVertical: 4 }}>
+                      <View style={{ backgroundColor: C.bg, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(217,139,43,0.3)', width: 64, alignItems: 'center', flexDirection: 'row', paddingHorizontal: 8, paddingVertical: 4 }}>
                         <TextInput 
                           keyboardType="decimal-pad"
                           value={String(set.assistedAtRep || '')}
@@ -344,7 +349,7 @@ export default function LogPastWorkout() {
                           }}
                           style={{ color: C.primary, fontWeight: '800', fontSize: 12, flex: 1, textAlign: 'center' }}
                           placeholder="0"
-                          placeholderTextColor="rgba(232,65,74,0.4)"
+                          placeholderTextColor="rgba(217,139,43,0.45)"
                         />
                       </View>
                     </View>

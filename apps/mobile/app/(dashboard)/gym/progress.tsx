@@ -1,42 +1,73 @@
-// CACHE BUST 
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity, RefreshControl, SafeAreaView } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { darkTheme, palette } from '@life-os/design-system';
+import { darkTheme } from '@life-os/design-system';
+import { ArrowLeft, ChevronRight, Flame, Target } from 'lucide-react-native';
 import { fetchWithAuth } from '../../../utils/api';
-import { withAlpha } from '../../../utils/chartColors';
-import { ArrowLeft, Target, TrendingUp, Flame, Shield, AlertTriangle, ChevronDown, ChevronUp, Dumbbell, Activity } from 'lucide-react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
 
 const C = {
   bg: darkTheme.colors.background.base,
   card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
-  primaryBg: 'rgba(217,139,43,0.12)',
+  border: '#23242A',
+  text: '#F7F5F0',
+  subtext: '#B5B1A8',
+  muted: '#85827A',
+  amber: darkTheme.colors.brand.primary,
+  amberBg: 'rgba(217,139,43,0.12)',
+  amberBorder: 'rgba(217,139,43,0.34)',
+  sage: '#6B8E7B',
+  sageBg: 'rgba(107,142,123,0.14)',
+  sand: '#F5E6C8',
 };
+
+function getScoreTone(score: number): string {
+  if (score >= 70) return C.sage;
+  if (score >= 40) return C.amber;
+  return C.subtext;
+}
+
+function getAssessmentCopy(status: string): string {
+  if (status === 'Elite' || status === 'Progressing') {
+    return 'Consistent attendance and steady progressive overload across your lifts.';
+  }
+  if (status === 'Stable') {
+    return 'Sessions are steady. Consider nudging load or reps slightly next week.';
+  }
+  return 'Session frequency or lift output dipped recently — prioritize recovery and nutrition.';
+}
 
 export default function GymProgressDashboard() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
-
-  // For Accordions
-  const [expandedDay, setExpandedDay] = useState<string | null>(null);
-  const [expandedExercise, setExpandedExercise] = useState<string | null>(null);
+  const [selectedDayIdx, setSelectedDayIdx] = useState(0);
 
   const loadData = async () => {
     setLoading(true);
     try {
       const res = await fetchWithAuth('/gym/progress');
       if (res.ok) {
-        setData(await res.json());
+        const json = await res.json();
+        setData(json);
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // ignore
     } finally {
       setLoading(false);
     }
@@ -48,187 +79,332 @@ export default function GymProgressDashboard() {
     });
   }, []);
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'Elite': return '#a855f7';
-      case 'Progressing': return '#10b981';
-      case 'Stable': return '#3b82f6';
-      case 'Plateau': return '#f59e0b';
-      case 'Regressing': return '#ef4444';
-      default: return C.muted;
-    }
-  };
-
-  const getScoreColor = (score: number) => {
-    if (score >= 90) return '#a855f7';
-    if (score >= 70) return '#10b981';
-    if (score >= 40) return '#3b82f6';
-    if (score >= 20) return '#f59e0b';
-    return '#ef4444';
-  };
+  const splitDays: any[] = data?.activeRoutine?.splitDays || [];
+  const activeDay = splitDays[selectedDayIdx] || splitDays[0] || null;
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
-      {/* Header */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: C.border }}>
-        <TouchableOpacity onPress={() => router.back()} style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
-          <ArrowLeft size={18} color={C.subtext} />
+    <SafeAreaView style={styles.root} edges={['top']}>
+      <View style={styles.header}>
+        <TouchableOpacity
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(dashboard)/gym' as any))}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={styles.backBtn}
+        >
+          <ArrowLeft size={20} color={C.text} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 20, fontWeight: '900', color: C.text, marginLeft: 16 }}>Fitness Intelligence</Text>
+        <Text style={styles.headerTitle}>Progression</Text>
       </View>
 
-      <ScrollView 
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 100 }}
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} tintColor={C.primary} />}
+        refreshControl={
+          <RefreshControl refreshing={loading} onRefresh={() => void loadData()} tintColor={C.amber} />
+        }
       >
-        {!data && !loading ? (
-          <View style={{ alignItems: 'center', justifyContent: 'center', marginTop: 80 }}>
-            <Text style={{ color: C.muted, fontWeight: '600' }}>Failed to load intelligence data.</Text>
+        {loading && !data ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator color={C.amber} />
           </View>
-        ) : data ? (
+        ) : !data ? (
+          <View style={styles.centerBox}>
+            <Text style={styles.mutedText}>Could not load progression data.</Text>
+          </View>
+        ) : (
           <>
-            {/* Section A - Fitness Card */}
-            <View style={{ marginBottom: 32 }}>
-              <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 12, marginLeft: 4 }}>Overall Profile</Text>
-              
-              <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 24 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
-                  <View>
-                    <Text style={{ color: C.subtext, fontSize: 14, fontWeight: '700', marginBottom: 6 }}>Current Phase</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                      <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: getStatusColor(data.status), marginRight: 8 }} />
-                      <Text style={{ color: C.text, fontWeight: '900', fontSize: 24 }}>{data.status}</Text>
-                    </View>
-                  </View>
-                  <View style={{ width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: getStatusColor(data.status), backgroundColor: withAlpha(getStatusColor(data.status), 0.12) }}>
-                    <Text style={{ color: '#FFFDFC', fontWeight: '900', fontSize: 24 }}>{data.score}</Text>
+            {/* Calm Overview Card */}
+            <View style={styles.card}>
+              <View style={styles.summaryTop}>
+                <View>
+                  <Text style={styles.eyebrow}>CURRENT PHASE</Text>
+                  <View style={styles.statusRow}>
+                    <View
+                      style={[
+                        styles.statusDot,
+                        {
+                          backgroundColor:
+                            data.status === 'Progressing' || data.status === 'Elite'
+                              ? C.sage
+                              : C.amber,
+                        },
+                      ]}
+                    />
+                    <Text style={styles.statusTitle}>{data.status || 'Steady'}</Text>
                   </View>
                 </View>
 
-                <View style={{ flexDirection: 'row', gap: 12 }}>
-                  <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: C.border }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-                      <Flame size={14} color="#f59e0b" style={{ marginRight: 6 }} />
-                      <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '700' }}>Consistency</Text>
-                    </View>
-                    <Text style={{ color: C.text, fontWeight: '900', fontSize: 20 }}>{data.consistencyScore}%</Text>
+                <View style={styles.scoreBadge}>
+                  <Text style={styles.scoreNum}>{data.score ?? 0}</Text>
+                </View>
+              </View>
+
+              <Text style={styles.assessmentText}>{getAssessmentCopy(data.status)}</Text>
+
+              <View style={styles.hairline} />
+
+              <View style={styles.statsStrip}>
+                <View style={styles.statCell}>
+                  <View style={styles.statLabelRow}>
+                    <Flame size={13} color={C.amber} />
+                    <Text style={styles.statLabel}>CONSISTENCY</Text>
                   </View>
-                  
-                  <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: C.border }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-                      <Target size={14} color="#a855f7" style={{ marginRight: 6 }} />
-                      <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '700' }}>Weekly Target</Text>
-                    </View>
-                    <Text style={{ color: C.text, fontWeight: '900', fontSize: 20 }}>{data.actualWeeklySessions} <Text style={{ color: C.muted, fontSize: 14 }}>/ {data.expectedWeeklySessions}</Text></Text>
+                  <Text style={styles.statValue}>{data.consistencyScore ?? 0}%</Text>
+                </View>
+
+                <View style={styles.vertDivider} />
+
+                <View style={styles.statCell}>
+                  <View style={styles.statLabelRow}>
+                    <Target size={13} color={C.sage} />
+                    <Text style={styles.statLabel}>WEEKLY SESSIONS</Text>
                   </View>
+                  <Text style={styles.statValue}>
+                    {data.actualWeeklySessions ?? 0}{' '}
+                    <Text style={styles.statTarget}>/ {data.expectedWeeklySessions ?? 0}</Text>
+                  </Text>
                 </View>
               </View>
             </View>
 
-            {/* AI Insights */}
-            <View style={{ marginBottom: 32 }}>
-              <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 12, marginLeft: 4 }}>Intelligence Assessment</Text>
-              
-              {data.status === 'Progressing' || data.status === 'Elite' ? (
-                <View style={{ backgroundColor: 'rgba(16,185,129,0.1)', borderWidth: 1, borderColor: 'rgba(16,185,129,0.2)', borderRadius: 16, padding: 20, flexDirection: 'row', alignItems: 'flex-start' }}>
-                  <TrendingUp size={20} color="#10b981" style={{ marginTop: 2, marginRight: 12 }} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: '#34d399', fontWeight: '900', marginBottom: 6, fontSize: 16 }}>Excellent Trajectory</Text>
-                    <Text style={{ color: 'rgba(52,211,153,0.8)', fontSize: 14, lineHeight: 22, fontWeight: '600' }}>Your consistency is solid and you are maintaining progressive overload across multiple exercises. Keep up the intensity.</Text>
+            {/* Split Day Selector + Flat Exercise Breakdown */}
+            {splitDays.length > 0 ? (
+              <>
+                <Text style={styles.sectionEyebrow}>SPLIT BREAKDOWN</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 12 }}
+                >
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {splitDays.map((day, idx) => {
+                      const active = idx === selectedDayIdx;
+                      return (
+                        <TouchableOpacity
+                          key={day.dayName || idx}
+                          onPress={() => setSelectedDayIdx(idx)}
+                          style={[styles.dayPill, active && styles.dayPillActive]}
+                        >
+                          <Text style={[styles.dayPillText, active && styles.dayPillTextActive]}>
+                            {day.dayName}
+                          </Text>
+                          <Text style={[styles.dayPillScore, active && { color: C.amber }]}>
+                            {day.score ?? 0}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
-                </View>
-              ) : data.status === 'Stable' ? (
-                <View style={{ backgroundColor: 'rgba(59,130,246,0.1)', borderWidth: 1, borderColor: 'rgba(59,130,246,0.2)', borderRadius: 16, padding: 20, flexDirection: 'row', alignItems: 'flex-start' }}>
-                  <Shield size={20} color="#3b82f6" style={{ marginTop: 2, marginRight: 12 }} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: '#60a5fa', fontWeight: '900', marginBottom: 6, fontSize: 16 }}>Maintaining Baseline</Text>
-                    <Text style={{ color: 'rgba(96,165,250,0.8)', fontSize: 14, lineHeight: 22, fontWeight: '600' }}>You are completing your sessions but strength progression has flattened. Consider increasing volume or load next week.</Text>
-                  </View>
-                </View>
-              ) : (
-                <View style={{ backgroundColor: 'rgba(239,68,68,0.1)', borderWidth: 1, borderColor: 'rgba(239,68,68,0.2)', borderRadius: 16, padding: 20, flexDirection: 'row', alignItems: 'flex-start' }}>
-                  <AlertTriangle size={20} color="#ef4444" style={{ marginTop: 2, marginRight: 12 }} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: '#f87171', fontWeight: '900', marginBottom: 6, fontSize: 16 }}>Fatigue or Regression Detected</Text>
-                    <Text style={{ color: 'rgba(248,113,113,0.8)', fontSize: 14, lineHeight: 22, fontWeight: '600' }}>Your workout frequency has dropped, or your 1RM is regressing. Ensure you are eating enough and recovering properly.</Text>
-                  </View>
-                </View>
-              )}
-            </View>
+                </ScrollView>
 
-            {/* Routine Hierarchy Breakdown */}
-            {data.activeRoutine && (
-              <View style={{ marginBottom: 48 }}>
-                <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 12, marginLeft: 4 }}>Routine Progression Drill-down</Text>
-                
-                {data.activeRoutine.splitDays.map((day: any, dIdx: number) => (
-                  <Animated.View key={dIdx} entering={FadeInDown.delay(dIdx * 100)} style={{ marginBottom: 12 }}>
-                    <TouchableOpacity 
-                      onPress={() => setExpandedDay(expandedDay === day.dayName ? null : day.dayName)}
-                      style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16, padding: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <Dumbbell size={20} color={C.primary} />
-                        <View style={{ marginLeft: 12 }}>
-                          <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 2 }}>{day.dayName}</Text>
-                          <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '700' }}>Day Score: <Text style={{ color: getScoreColor(day.score), fontWeight: '900' }}>{day.score}</Text></Text>
-                        </View>
-                      </View>
-                      {expandedDay === day.dayName ? <ChevronUp color={C.subtext} size={20} /> : <ChevronDown color={C.subtext} size={20} />}
-                    </TouchableOpacity>
-
-                    {expandedDay === day.dayName && (
-                      <View style={{ paddingLeft: 16, marginTop: 8 }}>
-                        {day.exercises.map((ex: any, eIdx: number) => {
-                          const exerciseId = `${day.dayName}-${ex.equipmentName}`;
-                          const isExExpanded = expandedExercise === exerciseId;
-                          
-                          return (
-                            <View key={eIdx} style={{ marginBottom: 8 }}>
-                              <TouchableOpacity 
-                                onPress={() => setExpandedExercise(isExExpanded ? null : exerciseId)}
-                                style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, padding: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
-                              >
-                                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                  <Activity size={16} color="#a855f7" />
-                                  <View style={{ marginLeft: 12 }}>
-                                    <Text style={{ color: '#e5e7eb', fontWeight: '800', fontSize: 14, marginBottom: 2 }}>{ex.equipmentName}</Text>
-                                    <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 }}>Ex. Score: <Text style={{ color: getScoreColor(ex.score), fontWeight: '900' }}>{ex.score}</Text></Text>
-                                  </View>
-                                </View>
-                                {isExExpanded ? <ChevronUp color={C.muted} size={16} /> : <ChevronDown color={C.muted} size={16} />}
-                              </TouchableOpacity>
-
-                              {isExExpanded && ex.setScores && (
-                                <View style={{ paddingLeft: 16, paddingRight: 4, marginTop: 8, marginBottom: 8, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                                  {ex.setScores.map((setObj: any, sIdx: number) => (
-                                    <TouchableOpacity 
-                                      key={sIdx}
-                                      onPress={() => router.push(`/(dashboard)/gym/exercise/${encodeURIComponent(ex.equipmentName)}/set/${setObj.setIndex}/progress`)}
-                                      style={{ width: '48%', backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 12, padding: 12 }}
-                                    >
-                                      <Text style={{ color: C.muted, fontWeight: '900', fontSize: 10, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>Set {setObj.setIndex}</Text>
-                                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                                        <Text style={{ color: getScoreColor(setObj.score), fontWeight: '900', fontSize: 20 }}>{setObj.score}</Text>
-                                        <TrendingUp size={16} color={getScoreColor(setObj.score)} />
-                                      </View>
-                                    </TouchableOpacity>
-                                  ))}
-                                </View>
-                              )}
+                {activeDay ? (
+                  <View style={styles.groupedCard}>
+                    {(activeDay.exercises || []).map((ex: any, eIdx: number) => {
+                      const tone = getScoreTone(Number(ex.score || 0));
+                      return (
+                        <View
+                          key={`${ex.equipmentName}-${eIdx}`}
+                          style={[
+                            styles.exRow,
+                            eIdx < (activeDay.exercises?.length || 0) - 1 && styles.exRowBorder,
+                          ]}
+                        >
+                          <TouchableOpacity
+                            onPress={() =>
+                              router.push(
+                                `/(dashboard)/gym/exercise/${encodeURIComponent(ex.equipmentName)}/progress`
+                              )
+                            }
+                            style={styles.exTopRow}
+                          >
+                            <Text style={styles.exName} numberOfLines={1}>
+                              {ex.equipmentName}
+                            </Text>
+                            <View style={styles.exRight}>
+                              <Text style={[styles.exScore, { color: tone }]}>{ex.score ?? 0}</Text>
+                              <ChevronRight size={15} color={C.muted} />
                             </View>
-                          );
-                        })}
-                      </View>
-                    )}
-                  </Animated.View>
-                ))}
-              </View>
-            )}
+                          </TouchableOpacity>
+
+                          <View style={styles.barTrack}>
+                            <View
+                              style={[
+                                styles.barFill,
+                                {
+                                  width: `${Math.max(4, Math.min(100, Number(ex.score || 0)))}%`,
+                                  backgroundColor: tone,
+                                },
+                              ]}
+                            />
+                          </View>
+
+                          {Array.isArray(ex.setScores) && ex.setScores.length > 0 ? (
+                            <View style={styles.setChipsRow}>
+                              {ex.setScores.map((setObj: any, sIdx: number) => (
+                                <TouchableOpacity
+                                  key={sIdx}
+                                  onPress={() =>
+                                    router.push(
+                                      `/(dashboard)/gym/exercise/${encodeURIComponent(ex.equipmentName)}/set/${setObj.setIndex}/progress`
+                                    )
+                                  }
+                                  style={styles.setChip}
+                                >
+                                  <Text style={styles.setChipLabel}>S{setObj.setIndex}</Text>
+                                  <Text
+                                    style={[
+                                      styles.setChipScore,
+                                      { color: getScoreTone(Number(setObj.score || 0)) },
+                                    ]}
+                                  >
+                                    {setObj.score}
+                                  </Text>
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </>
+            ) : null}
           </>
-        ) : null}
+        )}
       </ScrollView>
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  headerTitle: { color: C.text, fontSize: 19, fontWeight: '700', letterSpacing: -0.3 },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 100 },
+  centerBox: { paddingTop: 64, alignItems: 'center' },
+  mutedText: { color: C.muted, fontSize: 13.5 },
+  card: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 22,
+  },
+  summaryTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  eyebrow: {
+    color: C.muted,
+    fontSize: 10,
+    fontFamily: MONO_FONT,
+    letterSpacing: 1.2,
+    marginBottom: 4,
+  },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  statusTitle: { color: C.text, fontSize: 22, fontWeight: '700', letterSpacing: -0.4 },
+  scoreBadge: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: C.amberBg,
+    borderWidth: 1,
+    borderColor: C.amberBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scoreNum: { color: C.amber, fontSize: 20, fontFamily: MONO_FONT, fontWeight: '700' },
+  assessmentText: { color: C.subtext, fontSize: 13, lineHeight: 19 },
+  hairline: { height: 1, backgroundColor: C.border, marginVertical: 14 },
+  statsStrip: { flexDirection: 'row', alignItems: 'center' },
+  statCell: { flex: 1 },
+  statLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  statLabel: { color: C.muted, fontSize: 10, fontFamily: MONO_FONT, letterSpacing: 1 },
+  statValue: { color: C.text, fontSize: 19, fontFamily: MONO_FONT, fontWeight: '700' },
+  statTarget: { color: C.muted, fontSize: 13.5, fontWeight: '500' },
+  vertDivider: { width: 1, height: 32, backgroundColor: C.border, marginHorizontal: 14 },
+  sectionEyebrow: {
+    color: C.muted,
+    fontSize: 10.5,
+    fontFamily: MONO_FONT,
+    letterSpacing: 1.3,
+    marginBottom: 8,
+    marginLeft: 2,
+  },
+  dayPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  dayPillActive: { backgroundColor: C.amberBg, borderColor: C.amberBorder },
+  dayPillText: { color: C.subtext, fontSize: 13, fontWeight: '600' },
+  dayPillTextActive: { color: C.text, fontWeight: '700' },
+  dayPillScore: { color: C.muted, fontSize: 11.5, fontFamily: MONO_FONT, fontWeight: '700' },
+  groupedCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  exRow: { padding: 14 },
+  exRowBorder: { borderBottomWidth: 1, borderBottomColor: C.border },
+  exTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  exName: { color: C.text, fontSize: 14.5, fontWeight: '600', flex: 1, marginRight: 8 },
+  exRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  exScore: { fontSize: 14, fontFamily: MONO_FONT, fontWeight: '700' },
+  barTrack: {
+    height: 4,
+    borderRadius: 99,
+    backgroundColor: '#23242A',
+    overflow: 'hidden',
+    marginBottom: 10,
+  },
+  barFill: { height: '100%', borderRadius: 99 },
+  setChipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  setChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  setChipLabel: { color: C.muted, fontSize: 11, fontFamily: MONO_FONT },
+  setChipScore: { fontSize: 11.5, fontFamily: MONO_FONT, fontWeight: '700' },
+});

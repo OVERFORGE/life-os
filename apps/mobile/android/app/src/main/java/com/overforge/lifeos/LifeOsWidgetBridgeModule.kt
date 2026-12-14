@@ -33,6 +33,7 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
         const val KEY_ACTIVE_ENTITY_ID = "active_entity_id"
         const val KEY_ACTIVE_STARTED_AT_MS = "active_started_at_ms"
         const val KEY_ACTIVE_PLANNED_MINS = "active_planned_duration_mins"
+        const val KEY_ACTIVE_ELAPSED_SECS = "active_elapsed_seconds"
         const val KEY_ACTIVE_IDEMPOTENCY_SEED = "active_idempotency_seed"
 
         const val KEY_UPCOMING_ENTITY_ID = "upcoming_entity_id"
@@ -69,7 +70,9 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
             var activeEntityId = ""
             var activeStartedAtMs: Long = 0
             var activePlannedMins = 0
+            var activeElapsedSecs = 0
             var activeSeed = ""
+            var projectionVersion = 1
 
             var upcomingEntityId = ""
             var upcomingStartsAtMs: Long = 0
@@ -102,8 +105,10 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                         activeEntityId = active.optString("entityId", "")
                         activeStartedAtMs = active.optLong("startedAtMs", 0)
                         activePlannedMins = active.optInt("plannedDurationMinutes", 0)
+                        activeElapsedSecs = active.optInt("elapsedSeconds", 0)
                         activeSeed = active.optString("idempotencySeed", "")
                     }
+                    projectionVersion = json.optInt("projectionVersion", 1)
 
                     val upcoming = json.optJSONObject("upcomingContext")
                     if (upcoming != null) {
@@ -147,7 +152,9 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                 .putString(KEY_ACTIVE_ENTITY_ID, activeEntityId)
                 .putLong(KEY_ACTIVE_STARTED_AT_MS, activeStartedAtMs)
                 .putInt(KEY_ACTIVE_PLANNED_MINS, activePlannedMins)
+                .putInt(KEY_ACTIVE_ELAPSED_SECS, activeElapsedSecs)
                 .putString(KEY_ACTIVE_IDEMPOTENCY_SEED, activeSeed)
+                .putInt("projection_version", projectionVersion)
                 .putString(KEY_UPCOMING_ENTITY_ID, upcomingEntityId)
                 .putLong(KEY_UPCOMING_STARTS_AT_MS, upcomingStartsAtMs)
                 .putString(KEY_UPCOMING_IDEMPOTENCY_SEED, upcomingSeed)
@@ -155,7 +162,11 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                 .putBoolean(KEY_CAN_COMPLETE, canComplete)
                 .putBoolean(KEY_CAN_PAUSE, canPause)
                 .putBoolean(KEY_CAN_EXTEND, canExtend)
-                .putString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
+                .apply {
+                    if (!prefs.contains("api_base_url")) {
+                        putString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
+                    }
+                }
                 .putLong(KEY_UPDATED_AT_MS, System.currentTimeMillis())
                 .commit()
 
@@ -176,7 +187,7 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
     }
 
     @ReactMethod
-    fun storeSecureSession(token: String, userId: String, expiresAtMs: Double, promise: Promise) {
+    fun storeSecureSession(token: String, userId: String, expiresAtMs: Double, apiBaseUrl: String?, promise: Promise) {
         try {
             val context = reactApplicationContext
             val deviceBindingId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
@@ -192,12 +203,13 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                 return
             }
 
+            val resolvedApiUrl = apiBaseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: WidgetActionReceiver.DEFAULT_API_URL
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
                 .remove("auth_token")
                 .remove("auth_user_id")
                 .remove("auth_expires_at_ms")
-                .putString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
+                .putString("api_base_url", resolvedApiUrl)
                 .commit()
 
             promise.resolve(true)
@@ -219,7 +231,32 @@ class LifeOsWidgetBridgeModule(reactContext: ReactApplicationContext) : ReactCon
                 .remove("auth_token")
                 .remove("auth_user_id")
                 .remove("auth_expires_at_ms")
+                .remove(KEY_DTO_JSON)
+                .putString(KEY_DISPLAY_STATE, "CLEAR")
+                .putString(KEY_VISUAL_INTENT, "CALM")
+                .putString(KEY_PRIMARY_TITLE, "Sign in to LifeOS")
+                .putString(KEY_SECONDARY_TEXT, "")
+                .putString(KEY_BADGE_TEXT, "SIGNED OUT")
+                .remove(KEY_NEXT_START_MS)
+                .remove(KEY_NEXT_TITLE)
+                .remove(KEY_ACTIVE_ENTITY_ID)
+                .remove(KEY_ACTIVE_STARTED_AT_MS)
+                .remove(KEY_ACTIVE_PLANNED_MINS)
+                .remove(KEY_ACTIVE_ELAPSED_SECS)
+                .remove(KEY_ACTIVE_IDEMPOTENCY_SEED)
+                .remove(KEY_UPCOMING_ENTITY_ID)
+                .remove(KEY_UPCOMING_STARTS_AT_MS)
+                .remove(KEY_UPCOMING_IDEMPOTENCY_SEED)
+                .putBoolean(KEY_CAN_START, false)
+                .putBoolean(KEY_CAN_COMPLETE, false)
+                .putBoolean(KEY_CAN_PAUSE, false)
+                .putBoolean(KEY_CAN_EXTEND, false)
                 .commit()
+
+            val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
+                action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE
+            }
+            context.sendBroadcast(updateIntent)
 
             promise.resolve(success)
         } catch (e: Exception) {

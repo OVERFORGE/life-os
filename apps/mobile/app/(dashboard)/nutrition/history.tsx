@@ -1,6 +1,7 @@
 // CACHE BUST 
 import React, { useState, useCallback, useMemo } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, SafeAreaView } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, ChevronLeft, ChevronRight, CalendarDays, Activity } from 'lucide-react-native';
 import { Stack, useRouter } from 'expo-router';
@@ -9,13 +10,13 @@ import { fetchWithAuth } from '../../../utils/api';
 import { formatLocalDateOnly } from '../../../utils/timezone';
 
 const C = {
-  bg: darkTheme.colors.background.base,
-  card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
+  bg: '#111113',
+  card: '#17171A',
+  border: '#23242A',
+  text: '#F5E6C8',
+  subtext: '#A1A1AA',
+  muted: '#71717A',
+  primary: '#D98B2B',
   primaryBg: 'rgba(217,139,43,0.12)',
 };
 

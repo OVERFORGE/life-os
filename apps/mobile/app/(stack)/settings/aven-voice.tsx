@@ -1,1 +1,1 @@
-export { default } from '../../(dashboard)/personalization';
+export { default } from '../../(dashboard)/settings/aven-voice';

@@ -1,36 +1,69 @@
-// CACHE BUST 
-import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, TextInput, ActivityIndicator, Image, Dimensions, SafeAreaView, Alert } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { darkTheme, palette } from '@life-os/design-system';
-import { ArrowLeft, Play, Timer, Save, ChevronRight, ChevronLeft, Zap, Image as ImageIcon, Camera, X, TrendingUp, AlertCircle } from 'lucide-react-native';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Play,
+  Save,
+  Timer,
+  TrendingUp,
+  X,
+} from 'lucide-react-native';
+import Animated, { FadeIn, SlideInRight, SlideOutLeft } from 'react-native-reanimated';
+import * as ImagePicker from 'expo-image-picker';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetchWithAuth } from '../../../utils/api';
 import { uploadImageUri } from '../../../utils/mediaUpload';
 import { apiClient } from '../../../utils/apiClient';
+import { QUERY_KEYS } from '../../../utils/queryClient';
 import {
   enqueueOfflineWorkout,
   loadCachedGymRoutines,
   saveCachedGymRoutines,
 } from '../../../services/offlineWorkoutQueue';
 import { useToast } from '../../../components/ui/Toast';
-import Animated, { FadeIn, SlideInRight, SlideOutLeft } from 'react-native-reanimated';
-import * as ImagePicker from 'expo-image-picker';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
 
 const C = {
   bg: darkTheme.colors.background.base,
   card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
-  primaryBg: 'rgba(217,139,43,0.12)',
+  elevated: '#1E1F24',
+  border: '#23242A',
+  text: '#F7F5F0',
+  subtext: '#B5B1A8',
+  muted: '#85827A',
+  amber: darkTheme.colors.brand.primary,
+  amberBg: 'rgba(217,139,43,0.12)',
+  amberBorder: 'rgba(217,139,43,0.34)',
+  sage: '#6B8E7B',
+  sageBg: 'rgba(107,142,123,0.14)',
+  error: '#E05A5A',
 };
 
-const MUSCLE_IMAGES: any = {
+const MUSCLE_IMAGES_MALE: Record<string, any> = {
   chest: require('../../../assets/images/muscles/chest.png'),
   back: require('../../../assets/images/muscles/back.png'),
   legs: require('../../../assets/images/muscles/legs.png'),
@@ -39,49 +72,57 @@ const MUSCLE_IMAGES: any = {
   shoulders: require('../../../assets/images/muscles/shoulders.png'),
 };
 
-function getMuscleImage(equipmentName: string) {
+const MUSCLE_IMAGES_FEMALE: Record<string, any> = {
+  chest: require('../../../assets/images/muscles/chest_female.jpg'),
+  back: require('../../../assets/images/muscles/back_female.jpg'),
+  legs: require('../../../assets/images/muscles/legs_female.jpg'),
+  arms: require('../../../assets/images/muscles/arms_female.jpg'),
+  core: require('../../../assets/images/muscles/core_female.jpg'),
+  shoulders: require('../../../assets/images/muscles/shoulders_female.jpg'),
+};
+
+function getMuscleKey(equipmentName: string): keyof typeof MUSCLE_IMAGES_MALE {
   const name = equipmentName.toLowerCase();
-  if (name.includes('chest') || name.includes('bench') || name.includes('pec') || name.includes('push-up')) return MUSCLE_IMAGES.chest;
-  if (name.includes('back') || name.includes('row') || name.includes('lat') || name.includes('pull-up') || name.includes('deadlift')) return MUSCLE_IMAGES.back;
-  if (name.includes('leg') || name.includes('squat') || name.includes('calf') || name.includes('lunge') || name.includes('thrust')) return MUSCLE_IMAGES.legs;
-  if (name.includes('curl') || name.includes('tricep') || name.includes('dip') || name.includes('skull')) return MUSCLE_IMAGES.arms;
-  if (name.includes('abs') || name.includes('core') || name.includes('plank') || name.includes('twist') || name.includes('crunch')) return MUSCLE_IMAGES.core;
-  if (name.includes('shoulder') || name.includes('press') || name.includes('lateral') || name.includes('front') || name.includes('face pull')) return MUSCLE_IMAGES.shoulders;
-  return MUSCLE_IMAGES.core; // fallback
+  if (name.includes('chest') || name.includes('bench') || name.includes('pec') || name.includes('push-up')) return 'chest';
+  if (name.includes('back') || name.includes('row') || name.includes('lat') || name.includes('pull-up') || name.includes('deadlift')) return 'back';
+  if (name.includes('leg') || name.includes('squat') || name.includes('calf') || name.includes('lunge') || name.includes('thrust')) return 'legs';
+  if (name.includes('curl') || name.includes('tricep') || name.includes('dip') || name.includes('skull')) return 'arms';
+  if (name.includes('abs') || name.includes('core') || name.includes('plank') || name.includes('twist') || name.includes('crunch')) return 'core';
+  if (name.includes('shoulder') || name.includes('press') || name.includes('lateral') || name.includes('front') || name.includes('face pull')) return 'shoulders';
+  return 'core';
+}
+
+function getMuscleImage(equipmentName: string, isFemale: boolean) {
+  const key = getMuscleKey(equipmentName);
+  return isFemale ? MUSCLE_IMAGES_FEMALE[key] : MUSCLE_IMAGES_MALE[key];
 }
 
 export default function LiveSessionScreen() {
   const params = useLocalSearchParams<{ routineId?: string; dayName?: string }>();
   const router = useRouter();
+  const qc = useQueryClient();
   const toast = useToast();
+
+  const cachedUser = qc.getQueryData<{ gender?: string }>(QUERY_KEYS.userProfile());
+  const [userGender, setUserGender] = useState<string>(cachedUser?.gender || '');
+
   const [routines, setRoutines] = useState<any[]>([]);
   const [selectedRoutine, setSelectedRoutine] = useState<any>(null);
   const [selectedDay, setSelectedDay] = useState<any>(null);
-  
+
   const [loading, setLoading] = useState(true);
   const [active, setActive] = useState(false);
   const [startTime, setStartTime] = useState<number | null>(null);
   const [seconds, setSeconds] = useState(0);
-
-  // Stepper State
   const [currentExIdx, setCurrentExIdx] = useState(0);
-
-  // Payload for logged sets
-  const [logs, setLogs] = useState<any>({}); 
+  const [logs, setLogs] = useState<any>({});
   const [saving, setSaving] = useState(false);
-  
-  // Exercise level notes/images (live session, saved to server on finish)
   const [exerciseNotes, setExerciseNotes] = useState<Record<number, { note: string; imageUrl: string }>>({});
-
-  // Per-set temporary notes persisted in AsyncStorage between sessions
-  const [setNotes, setSetNotes] = useState<Record<string, string>>({}); // key: "exIdx-setIdx"
-  const [expandedSetNote, setExpandedSetNote] = useState<string | null>(null); // which set card has note input open
-
-  // History State
+  const [setNotes, setSetNotes] = useState<Record<string, string>>({});
+  const [expandedSetNote, setExpandedSetNote] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, any>>({});
-
-  // Raw text states for weight inputs keyed by "exIdx-setIdx"
   const [weightTexts, setWeightTexts] = useState<Record<string, string>>({});
+
   const clientSessionIdRef = useRef(`gym_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   const secondsRef = useRef(0);
   const logsRef = useRef<any>({});
@@ -128,56 +169,28 @@ export default function LiveSessionScreen() {
     }
   };
 
-  const checkPersistedSession = async (routinesData: any[]) => {
+  const fetchHistoryForDay = async (day: any) => {
+    if (!day || !day.exercises) return;
+    const equipmentNames = day.exercises.map((e: any) => e.equipmentName);
     try {
-      const draftStr = await AsyncStorage.getItem(PERSIST_KEY);
-      if (draftStr) {
-        const draft = JSON.parse(draftStr);
-        Alert.alert(
-          "Unfinished Session",
-          `Resume your active session for ${draft.selectedDay?.dayName || 'Workout'}?`,
-          [
-            { 
-              text: "Discard", 
-              style: "destructive", 
-              onPress: () => {
-                AsyncStorage.removeItem(PERSIST_KEY);
-                handleInitialParams(routinesData);
-              } 
-            },
-            { 
-              text: "Resume", 
-              onPress: async () => {
-                setSelectedRoutine(draft.selectedRoutine);
-                setSelectedDay(draft.selectedDay);
-                if (draft.clientSessionId) clientSessionIdRef.current = draft.clientSessionId;
-                setLogs(draft.logs || {});
-                setExerciseNotes(draft.exerciseNotes || {});
-                setCurrentExIdx(draft.currentExIdx || 0);
-                const restoredSec = Number(draft.seconds) || 0;
-                secondsRef.current = restoredSec;
-                setSeconds(restoredSec);
-                setStartTime(Date.now() - (restoredSec * 1000));
-                setActive(true);
-                fetchHistoryForDay(draft.selectedDay);
-                // Restore per-set notes
-                if (draft.selectedRoutine?._id && draft.selectedDay?.dayName) {
-                  const notesKey = getNotesKey(draft.selectedRoutine._id, draft.selectedDay.dayName);
-                  try {
-                    const savedNotes = await AsyncStorage.getItem(notesKey);
-                    if (savedNotes) setSetNotes(JSON.parse(savedNotes));
-                  } catch {}
-                }
-              } 
-            }
-          ]
-        );
-      } else {
-        handleInitialParams(routinesData);
+      const res = await fetchWithAuth('/gym/exercise-history', {
+        method: 'POST',
+        body: JSON.stringify({ equipmentNames }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setHistory(data.history || {});
       }
-    } catch (e) {
-      handleInitialParams(routinesData);
+    } catch {
+      // ignore offline history
     }
+  };
+
+  const startWorkout = (day: any = selectedDay) => {
+    if (!day) return;
+    setStartTime(Date.now());
+    setActive(true);
+    void fetchHistoryForDay(day);
   };
 
   const handleInitialParams = (routinesData: any[]) => {
@@ -194,9 +207,70 @@ export default function LiveSessionScreen() {
     }
   };
 
+  const checkPersistedSession = async (routinesData: any[]) => {
+    try {
+      const draftStr = await AsyncStorage.getItem(PERSIST_KEY);
+      if (draftStr) {
+        const draft = JSON.parse(draftStr);
+        Alert.alert(
+          'Unfinished Session',
+          `Resume your session for ${draft.selectedDay?.dayName || 'Workout'}?`,
+          [
+            {
+              text: 'Discard',
+              style: 'destructive',
+              onPress: () => {
+                void AsyncStorage.removeItem(PERSIST_KEY);
+                handleInitialParams(routinesData);
+              },
+            },
+            {
+              text: 'Resume',
+              onPress: async () => {
+                setSelectedRoutine(draft.selectedRoutine);
+                setSelectedDay(draft.selectedDay);
+                if (draft.clientSessionId) clientSessionIdRef.current = draft.clientSessionId;
+                setLogs(draft.logs || {});
+                setExerciseNotes(draft.exerciseNotes || {});
+                setCurrentExIdx(draft.currentExIdx || 0);
+                const restoredSec = Number(draft.seconds) || 0;
+                secondsRef.current = restoredSec;
+                setSeconds(restoredSec);
+                setStartTime(Date.now() - restoredSec * 1000);
+                setActive(true);
+                void fetchHistoryForDay(draft.selectedDay);
+                if (draft.selectedRoutine?._id && draft.selectedDay?.dayName) {
+                  const notesKey = getNotesKey(draft.selectedRoutine._id, draft.selectedDay.dayName);
+                  try {
+                    const savedNotes = await AsyncStorage.getItem(notesKey);
+                    if (savedNotes) setSetNotes(JSON.parse(savedNotes));
+                  } catch {}
+                }
+              },
+            },
+          ]
+        );
+      } else {
+        handleInitialParams(routinesData);
+      }
+    } catch {
+      handleInitialParams(routinesData);
+    }
+  };
+
   useEffect(() => {
     let mounted = true;
     (async () => {
+      // Load user gender for figurine selection
+      fetchWithAuth('/user')
+        .then(async (res) => {
+          if (res.ok && mounted) {
+            const u = await res.json();
+            if (u?.gender) setUserGender(u.gender);
+          }
+        })
+        .catch(() => {});
+
       let routinesData: any[] = [];
       try {
         const res = await fetchWithAuth('/gym/routines');
@@ -208,7 +282,7 @@ export default function LiveSessionScreen() {
           }
         }
       } catch {
-        // Offline fallback to locally cached routines
+        // Offline fallback
       }
 
       if (routinesData.length === 0) {
@@ -234,7 +308,6 @@ export default function LiveSessionScreen() {
     };
   }, []);
 
-  // Decoupled 1s interval timer — never resets when user types notes or set weights
   useEffect(() => {
     if (!active || !startTime) return undefined;
     const int = setInterval(() => {
@@ -258,36 +331,9 @@ export default function LiveSessionScreen() {
   const handleWeightChange = (exIdx: number, setIdx: number, raw: string) => {
     const key = `${exIdx}-${setIdx}`;
     const cleaned = raw.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
-    setWeightTexts(prev => ({ ...prev, [key]: cleaned }));
+    setWeightTexts((prev) => ({ ...prev, [key]: cleaned }));
     const num = cleaned === '' || cleaned === '.' ? 0 : parseFloat(cleaned) || 0;
     handleSaveSet(exIdx, setIdx, 'weightUsed', num);
-  };
-
-  const fetchHistoryForDay = async (day: any) => {
-    if (!day || !day.exercises) return;
-    const equipmentNames = day.exercises.map((e: any) => e.equipmentName);
-    try {
-      const res = await fetchWithAuth('/gym/exercise-history', {
-        method: 'POST',
-        body: JSON.stringify({ equipmentNames })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setHistory(data.history || {});
-      }
-    } catch (e) { console.log('Failed to load history', e); }
-  };
-
-  const startWorkout = (day: any = selectedDay) => {
-    if (!day) return;
-    setStartTime(Date.now());
-    setActive(true);
-    fetchHistoryForDay(day);
-  };
-
-  const toggleWorkout = () => {
-    if (!active) startWorkout();
-    else setActive(false);
   };
 
   const handleSaveSet = (exIdx: number, setIdx: number, field: string, value: any) => {
@@ -308,23 +354,22 @@ export default function LiveSessionScreen() {
   const handleSaveExNote = (exIdx: number, field: 'note' | 'imageUrl', value: string) => {
     setExerciseNotes((prev) => {
       const prevEntry = prev[exIdx] || { note: '', imageUrl: '' };
-      const nextNotes = {
-        ...prev,
-        [exIdx]: { ...prevEntry, [field]: value },
-      };
+      const nextNotes = { ...prev, [exIdx]: { ...prevEntry, [field]: value } };
       void saveDraftLocally(secondsRef.current, logsRef.current, nextNotes, currentExIdxRef.current);
       return nextNotes;
     });
   };
 
-  // Per-set note helpers
   const handleSaveSetNote = async (exIdx: number, setIdx: number, value: string) => {
     const key = `${exIdx}-${setIdx}`;
     const next = { ...setNotes, [key]: value };
     setSetNotes(next);
     if (selectedRoutine?._id && selectedDay?.dayName) {
       try {
-        await AsyncStorage.setItem(getNotesKey(selectedRoutine._id, selectedDay.dayName), JSON.stringify(next));
+        await AsyncStorage.setItem(
+          getNotesKey(selectedRoutine._id, selectedDay.dayName),
+          JSON.stringify(next)
+        );
       } catch {}
     }
   };
@@ -350,9 +395,9 @@ export default function LiveSessionScreen() {
           mimeType: asset.mimeType || 'image/jpeg',
         });
         handleSaveExNote(exIdx, 'imageUrl', uploadedUrl);
-        toast.success('Image attached!');
+        toast.success('Image attached');
       } catch (e: any) {
-        toast.error(e?.message || 'Upload Failed');
+        toast.error(e?.message || 'Upload failed');
       }
     }
   };
@@ -385,17 +430,13 @@ export default function LiveSessionScreen() {
     try {
       await apiClient.post('/gym/session', payload);
       await AsyncStorage.removeItem(PERSIST_KEY);
-      toast.success('Workout Saved!', 'Session telemetry logged cleanly.');
-      setTimeout(() => router.replace('/(dashboard)/gym'), 900);
+      toast.success('Workout Saved', 'Session logged.');
+      setTimeout(() => router.replace('/(dashboard)/gym'), 800);
     } catch {
-      // Queue locally with frozen elapsedSeconds & idempotent clientSessionId
-      await enqueueOfflineWorkout({
-        ...payload,
-        recordedAtIso: new Date().toISOString(),
-      });
+      await enqueueOfflineWorkout({ ...payload, recordedAtIso: new Date().toISOString() });
       await AsyncStorage.removeItem(PERSIST_KEY);
-      toast.info('Saved Offline', 'Workout queued and will sync automatically when online.');
-      setTimeout(() => router.replace('/(dashboard)/gym'), 900);
+      toast.info('Saved Offline', 'Workout queued and will sync automatically.');
+      setTimeout(() => router.replace('/(dashboard)/gym'), 800);
     } finally {
       setSaving(false);
     }
@@ -407,405 +448,764 @@ export default function LiveSessionScreen() {
     return `${m}:${rs < 10 ? '0' : ''}${rs}`;
   };
 
+  const isFemale = String(userGender || '').toLowerCase() === 'female';
+
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16 }}>
-        <TouchableOpacity 
+    <SafeAreaView style={styles.root} edges={['top']}>
+      {/* Top Bar */}
+      <View style={styles.topBar}>
+        <TouchableOpacity
           onPress={() => {
             if (active) {
-              Alert.alert('Pause Workout?', 'You can resume later, your progress is auto-saved locally.', [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Exit', style: 'destructive', onPress: () => router.back() }
+              Alert.alert('Exit Workout?', 'Your progress is saved locally.', [
+                { text: 'Stay', style: 'cancel' },
+                { text: 'Exit', style: 'destructive', onPress: () => router.back() },
               ]);
             } else {
               router.back();
             }
-          }} 
-          style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: C.card, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: C.border }}
+          }}
+          style={styles.exitBtn}
         >
           <ArrowLeft size={16} color={C.subtext} />
-          <Text style={{ color: C.subtext, marginLeft: 6, fontWeight: '700', fontSize: 13 }}>{active ? 'Exit' : 'Cancel'}</Text>
+          <Text style={styles.exitText}>{active ? 'Exit' : 'Back'}</Text>
         </TouchableOpacity>
-        
-        {active && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: C.card, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: C.border }}>
-            <Timer size={14} color={C.primary} />
-            <Text style={{ color: C.primary, marginLeft: 8, fontFamily: 'monospace', fontWeight: '900', fontSize: 14 }}>{formatTime(seconds)}</Text>
+
+        {active && selectedDay?.exercises?.length ? (
+          <View style={styles.progressTrackWrap}>
+            <View style={styles.progressTrack}>
+              <View
+                style={[
+                  styles.progressFill,
+                  { width: `${((currentExIdx + 1) / selectedDay.exercises.length) * 100}%` },
+                ]}
+              />
+            </View>
+            <Text style={styles.progressCounter}>
+              {currentExIdx + 1}/{selectedDay.exercises.length}
+            </Text>
           </View>
+        ) : (
+          <View style={{ flex: 1 }} />
         )}
+
+        {active ? (
+          <View style={styles.timerPill}>
+            <Timer size={13} color={C.amber} />
+            <Text style={styles.timerText}>{formatTime(seconds)}</Text>
+          </View>
+        ) : null}
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 140 }} showsVerticalScrollIndicator={false}>
-        {!active && !selectedRoutine && (
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {!active && !selectedRoutine ? (
           <View>
-            <Text style={{ fontSize: 24, fontWeight: '900', color: C.text, marginBottom: 24 }}>Start Session</Text>
-            {loading ? <ActivityIndicator color={C.primary} /> : routines.map(r => (
-              <TouchableOpacity
-                key={r._id}
-                onPress={() => setSelectedRoutine(r)}
-                style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 20, marginBottom: 16 }}
-              >
-                <Text style={{ color: C.text, fontWeight: '900', fontSize: 18, marginBottom: 6 }}>{r.routineName}</Text>
-                <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '700' }}>{r.splitDays?.length || 0} Split Days</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-
-        {!active && selectedRoutine && !selectedDay && (
-          <View>
-            <Text style={{ fontSize: 24, fontWeight: '900', color: C.text, marginBottom: 8 }}>{selectedRoutine.routineName}</Text>
-            <Text style={{ color: C.muted, fontSize: 14, fontWeight: '600', marginBottom: 24 }}>Select your split day:</Text>
-            
-            {selectedRoutine.splitDays.map((d: any, idx: number) => (
-              <TouchableOpacity
-                key={idx}
-                onPress={() => setSelectedDay(d)}
-                style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 20, marginBottom: 16 }}
-              >
-                <Text style={{ color: C.primary, fontWeight: '900', fontSize: 18, marginBottom: 6 }}>{d.dayName}</Text>
-                <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '700' }}>{d.exercises?.length || 0} Exercises</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-
-        {selectedDay && (
-          <View>
-            {!active ? (
-               <TouchableOpacity 
-                 onPress={toggleWorkout}
-                 style={{ backgroundColor: C.primary, padding: 20, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginBottom: 24 }}
-               >
-                 <Play size={20} color="#FFFDFC" fill="#FFFDFC" />
-                 <Text style={{ color: '#FFFDFC', fontWeight: '900', fontSize: 18, marginLeft: 12, textTransform: 'uppercase', letterSpacing: 2 }}>Begin {selectedDay.dayName}</Text>
-               </TouchableOpacity>
+            <Text style={styles.pickerTitle}>Choose Routine</Text>
+            {loading ? (
+              <ActivityIndicator color={C.amber} style={{ marginTop: 24 }} />
             ) : (
-              <View style={{ flex: 1 }}>
-                {/* Stepper Header */}
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
-                  <View style={{ flex: 1, height: 6, backgroundColor: C.border, borderRadius: 3, marginRight: 16, overflow: 'hidden' }}>
-                    <Animated.View 
-                      style={{ height: '100%', backgroundColor: C.primary, width: `${((currentExIdx + 1) / selectedDay.exercises.length) * 100}%` }}
-                    />
+              <View style={styles.groupedCard}>
+                {routines.map((r, idx) => (
+                  <TouchableOpacity
+                    key={r._id}
+                    onPress={() => setSelectedRoutine(r)}
+                    style={[styles.selectRow, idx < routines.length - 1 && styles.rowBorder]}
+                  >
+                    <View>
+                      <Text style={styles.selectTitle}>{r.routineName}</Text>
+                      <Text style={styles.selectSub}>{r.splitDays?.length || 0} split days</Text>
+                    </View>
+                    <ChevronRight size={16} color={C.muted} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+          </View>
+        ) : null}
+
+        {!active && selectedRoutine && !selectedDay ? (
+          <View>
+            <Text style={styles.pickerTitle}>{selectedRoutine.routineName}</Text>
+            <Text style={styles.pickerSub}>Select split day</Text>
+            <View style={styles.groupedCard}>
+              {selectedRoutine.splitDays.map((d: any, idx: number) => (
+                <TouchableOpacity
+                  key={idx}
+                  onPress={() => setSelectedDay(d)}
+                  style={[
+                    styles.selectRow,
+                    idx < selectedRoutine.splitDays.length - 1 && styles.rowBorder,
+                  ]}
+                >
+                  <View>
+                    <Text style={styles.selectTitle}>{d.dayName}</Text>
+                    <Text style={styles.selectSub}>{d.exercises?.length || 0} exercises</Text>
                   </View>
-                  <Text style={{ color: C.subtext, fontWeight: '900', fontSize: 11, textTransform: 'uppercase', letterSpacing: 2 }}>
-                    {currentExIdx + 1} / {selectedDay.exercises.length}
-                  </Text>
-                </View>
+                  <ChevronRight size={16} color={C.amber} />
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        ) : null}
 
-                {/* Active Exercise Card */}
-                {selectedDay.exercises.map((ex: any, exIdx: number) => {
-                  if (exIdx !== currentExIdx) return null;
+        {selectedDay && !active ? (
+          <TouchableOpacity onPress={() => startWorkout()} style={styles.beginBtn}>
+            <Play size={17} color={palette.neutral[950]} fill={palette.neutral[950]} />
+            <Text style={styles.beginBtnText}>Begin {selectedDay.dayName}</Text>
+          </TouchableOpacity>
+        ) : null}
 
-                  const pastExRecord = history[ex.equipmentName];
-                  const exNoteState = exerciseNotes[exIdx] || { note: '', imageUrl: '' };
+        {selectedDay && active ? (
+          <View>
+            {selectedDay.exercises.map((ex: any, exIdx: number) => {
+              if (exIdx !== currentExIdx) return null;
+              const pastExRecord = history[ex.equipmentName];
+              const exNoteState = exerciseNotes[exIdx] || { note: '', imageUrl: '' };
 
-                  return (
-                    <Animated.View 
-                      key={exIdx}
-                      entering={SlideInRight}
-                      exiting={SlideOutLeft}
-                      style={{ flex: 1 }}
+              return (
+                <Animated.View key={exIdx} entering={SlideInRight} exiting={SlideOutLeft}>
+                  {/* Subtle Muscle Figurine Frame */}
+                  <View style={styles.heroFrame}>
+                    <Image
+                      source={getMuscleImage(ex.equipmentName, isFemale)}
+                      style={styles.muscleImg}
+                      resizeMode="contain"
+                    />
+                    <View style={styles.heroOverlay}>
+                      <Text style={styles.heroDay}>{selectedDay.dayName}</Text>
+                      <Text style={styles.heroTitle} numberOfLines={2}>
+                        {ex.equipmentName}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Target Strip */}
+                  <View style={styles.targetStrip}>
+                    <View>
+                      <Text style={styles.targetLabel}>TARGET</Text>
+                      <Text style={styles.targetVal}>
+                        {ex.targetSets} × {ex.targetReps} · {ex.restSeconds}s rest
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() =>
+                        router.push(
+                          `/(dashboard)/gym/exercise/${encodeURIComponent(ex.equipmentName)}/progress`
+                        )
+                      }
+                      style={styles.progressLinkPill}
                     >
-                      <View style={{ marginBottom: 24 }}>
-                        {/* Muscle Graphic */}
-                        <View style={{ height: 200, backgroundColor: 'rgba(0,0,0,0.3)', borderRadius: 24, overflow: 'hidden', position: 'relative', alignItems: 'center', justifyContent: 'center', marginBottom: 24, borderWidth: 1, borderColor: C.border }}>
-                          <Image 
-                            source={getMuscleImage(ex.equipmentName)}
-                            style={{ width: '100%', height: '100%', opacity: 0.6 }}
-                            resizeMode="contain"
-                          />
-                          <View style={{ position: 'absolute', bottom: 16, left: 24, right: 24 }}>
-                            <Text style={{ color: '#FFFDFC', fontWeight: '900', fontSize: 26, textTransform: 'uppercase', letterSpacing: -1, textShadowColor: 'rgba(0,0,0,0.8)', textShadowOffset: {width: 0, height: 2}, textShadowRadius: 4 }} numberOfLines={2}>{ex.equipmentName}</Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-                              <Zap size={14} color={C.primary} fill={C.primary} />
-                              <Text style={{ color: C.primary, fontSize: 11, fontWeight: '900', marginLeft: 6, textTransform: 'uppercase', letterSpacing: 1 }}>{selectedDay.dayName}</Text>
-                            </View>
-                          </View>
-                        </View>
+                      <TrendingUp size={12} color={C.amber} />
+                      <Text style={styles.progressLinkText}>History</Text>
+                    </TouchableOpacity>
+                  </View>
 
-                        <View>
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 24, paddingHorizontal: 4 }}>
-                            <View>
-                              <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 4 }}>Target</Text>
-                              <Text style={{ color: C.text, fontWeight: '900', fontSize: 16 }}>{ex.targetSets} Sets × {ex.targetReps} Reps</Text>
+                  {/* Clean Grouped Sets Card */}
+                  <View style={styles.setsCard}>
+                    {Array.from({ length: ex.targetSets }).map((_, setIdx) => {
+                      const setData = logs[exIdx]?.[setIdx] || {
+                        repsDone: 0,
+                        weightUsed: 0,
+                        restSecondsTaken: 0,
+                        assisted: false,
+                        assistedAtRep: 0,
+                      };
+                      const prevData = pastExRecord?.sets?.[setIdx];
+                      const noteKey = `${exIdx}-${setIdx}`;
+                      const existingNote = getSetNote(exIdx, setIdx);
+                      const isNoteOpen = expandedSetNote === noteKey;
+
+                      return (
+                        <View
+                          key={setIdx}
+                          style={[
+                            styles.setBlock,
+                            setIdx < ex.targetSets - 1 && styles.setBlockBorder,
+                          ]}
+                        >
+                          <View style={styles.setHeaderRow}>
+                            <View style={styles.setTitleRow}>
+                              <Text style={styles.setTitle}>Set {setIdx + 1}</Text>
+                              {prevData ? (
+                                <Text style={styles.prevHint}>
+                                  Last: {prevData.weightUsed || 0}kg × {prevData.repsDone || 0}
+                                  {prevData.assisted ? ' (A)' : ''}
+                                </Text>
+                              ) : null}
                             </View>
-                            <View style={{ alignItems: 'center' }}>
-                              <TouchableOpacity 
-                                onPress={() => router.push(`/(dashboard)/gym/exercise/${encodeURIComponent(ex.equipmentName)}/progress`)}
-                                style={{ backgroundColor: C.primaryBg, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 }}
+
+                            <TouchableOpacity
+                              onPress={() =>
+                                handleSaveSet(exIdx, setIdx, 'assisted', !setData.assisted)
+                              }
+                              style={[styles.assistPill, setData.assisted && styles.assistPillActive]}
+                            >
+                              <Text
+                                style={[
+                                  styles.assistText,
+                                  setData.assisted && styles.assistTextActive,
+                                ]}
                               >
-                                <Text style={{ color: C.primary, fontWeight: '900', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1 }}>View Progress</Text>
-                              </TouchableOpacity>
+                                Assist
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+
+                          {/* Weight & Reps Inputs */}
+                          <View style={styles.inputsRow}>
+                            <View style={styles.inputBox}>
+                              <Text style={styles.inputLabel}>WEIGHT (KG)</Text>
+                              <TextInput
+                                keyboardType="decimal-pad"
+                                placeholder="0"
+                                placeholderTextColor={C.muted}
+                                value={getWeightText(exIdx, setIdx)}
+                                onChangeText={(v) => handleWeightChange(exIdx, setIdx, v)}
+                                style={styles.numInput}
+                              />
                             </View>
-                            <View style={{ alignItems: 'flex-end' }}>
-                              <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 4 }}>Ideal Rest</Text>
-                              <Text style={{ color: C.primary, fontWeight: '900', fontSize: 16 }}>{ex.restSeconds}s</Text>
+
+                            <View style={styles.inputBox}>
+                              <Text style={styles.inputLabel}>REPS</Text>
+                              <TextInput
+                                keyboardType="decimal-pad"
+                                placeholder="0"
+                                placeholderTextColor={C.muted}
+                                value={setData.repsDone ? String(setData.repsDone) : ''}
+                                onChangeText={(v) => {
+                                  const cleaned = v.replace(/[^0-9.]/g, '');
+                                  handleSaveSet(
+                                    exIdx,
+                                    setIdx,
+                                    'repsDone',
+                                    cleaned === '' ? 0 : parseFloat(cleaned) || 0
+                                  );
+                                }}
+                                style={styles.numInput}
+                              />
                             </View>
                           </View>
 
-                          {/* Sets Logger */}
-                          <View style={{ marginBottom: 24 }}>
-                            {Array.from({ length: ex.targetSets }).map((_, setIdx) => {
-                              const setData = logs[exIdx]?.[setIdx] || { repsDone: 0, weightUsed: 0, restSecondsTaken: 0, assisted: false, assistedAtRep: 0 };
-                              const prevData = pastExRecord?.sets?.[setIdx];
-                              
+                          {setData.assisted ? (
+                            <Animated.View entering={FadeIn} style={styles.assistRow}>
+                              <Text style={styles.assistLabel}>Assisted at rep #</Text>
+                              <TextInput
+                                keyboardType="numeric"
+                                placeholder="0"
+                                placeholderTextColor={C.muted}
+                                value={setData.assistedAtRep ? String(setData.assistedAtRep) : ''}
+                                onChangeText={(v) =>
+                                  handleSaveSet(exIdx, setIdx, 'assistedAtRep', Number(v))
+                                }
+                                style={styles.assistInput}
+                              />
+                            </Animated.View>
+                          ) : null}
+
+                          {/* Rest Chips */}
+                          <View style={styles.restRow}>
+                            {['45s', '1.5m', '2m', '3m', '3m+'].map((label) => {
+                              const valMap: Record<string, number> = {
+                                '45s': 45,
+                                '1.5m': 90,
+                                '2m': 120,
+                                '3m': 180,
+                                '3m+': 300,
+                              };
+                              const isSel = setData.restSecondsTaken === valMap[label];
                               return (
-                                <View key={setIdx} style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 20, marginBottom: 16 }}>
-                                  
-                                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                                    <Text style={{ color: C.subtext, fontWeight: '900', fontSize: 12, textTransform: 'uppercase', letterSpacing: 1 }}>Set {setIdx + 1}</Text>
-                                    
-                                    <TouchableOpacity 
-                                      onPress={() => handleSaveSet(exIdx, setIdx, 'assisted', !setData.assisted)}
-                                      style={{ paddingHorizontal: 16, paddingVertical: 6, borderRadius: 20, borderWidth: 1, backgroundColor: setData.assisted ? C.primaryBg : C.bg, borderColor: setData.assisted ? C.primary : C.border }}
-                                    >
-                                      <Text style={{ fontSize: 11, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1, color: setData.assisted ? C.primary : C.muted }}>Assist</Text>
-                                    </TouchableOpacity>
-                                  </View>
-
-                                  {/* Progressive Overload Banner */}
-                                  {prevData && (
-                                    <View style={{ marginBottom: 16, backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, padding: 16, borderRadius: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                                      <View>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                                          <Text style={{ color: C.muted, fontWeight: '900', fontSize: 10, textTransform: 'uppercase', letterSpacing: 1.5 }}>Last Session</Text>
-                                          {prevData.assisted && (
-                                            <View style={{ backgroundColor: 'rgba(239,68,68,0.1)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, marginLeft: 8 }}>
-                                              <Text style={{ color: '#ef4444', fontSize: 9, fontWeight: '900', textTransform: 'uppercase' }}>Assisted</Text>
-                                            </View>
-                                          )}
-                                        </View>
-                                        <Text style={{ color: C.text, fontSize: 15, fontWeight: '900' }}>{prevData.weightUsed || 0}kg × {prevData.repsDone || 0} reps</Text>
-                                      </View>
-                                      <View style={{ backgroundColor: C.primaryBg, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', flexDirection: 'row', alignItems: 'center' }}>
-                                        <TrendingUp size={14} color={C.primary} />
-                                        <Text style={{ color: C.primary, fontSize: 10, fontWeight: '900', marginLeft: 6, textTransform: 'uppercase' }}>
-                                          {(prevData.repsDone || 0) >= ex.targetReps ? 'Increase Wgt' : `Push ${ex.targetReps} reps`}
-                                        </Text>
-                                      </View>
-                                    </View>
-                                  )}
-
-                                  <View style={{ flexDirection: 'row', marginBottom: 16, gap: 12 }}>
-                                    <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: C.border }}>
-                                      <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8 }}>Weight (kg)</Text>
-                                      <TextInput
-                                        keyboardType="decimal-pad"
-                                        placeholder="0"
-                                        placeholderTextColor={C.muted}
-                                        value={getWeightText(exIdx, setIdx)}
-                                        onChangeText={(v) => handleWeightChange(exIdx, setIdx, v)}
-                                        style={{ color: C.text, fontWeight: '900', fontSize: 28, height: 40 }}
-                                      />
-                                    </View>
-                                    <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: C.border }}>
-                                      <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8 }}>Reps</Text>
-                                      <TextInput
-                                        keyboardType="decimal-pad"
-                                        placeholder="0"
-                                        placeholderTextColor={C.muted}
-                                        value={setData.repsDone ? String(setData.repsDone) : ''}
-                                        onChangeText={(v) => {
-                                          const cleaned = v.replace(/[^0-9.]/g, '');
-                                          handleSaveSet(exIdx, setIdx, 'repsDone', cleaned === '' ? 0 : parseFloat(cleaned) || 0);
-                                        }}
-                                        style={{ color: C.text, fontWeight: '900', fontSize: 28, height: 40 }}
-                                      />
-                                    </View>
-                                  </View>
-
-                                  {setData.assisted && (
-                                    <Animated.View entering={FadeIn} style={{ marginBottom: 16, backgroundColor: C.primaryBg, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                                      <Text style={{ color: C.primary, fontSize: 11, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>Assisted at rep #</Text>
-                                      <TextInput
-                                        keyboardType="numeric"
-                                        placeholder="0"
-                                        placeholderTextColor="rgba(232,65,74,0.4)"
-                                        value={setData.assistedAtRep ? String(setData.assistedAtRep) : ''}
-                                        onChangeText={(v) => handleSaveSet(exIdx, setIdx, 'assistedAtRep', Number(v))}
-                                        style={{ color: C.primary, fontWeight: '900', fontSize: 18, backgroundColor: C.bg, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 4, minWidth: 60, textAlign: 'center', borderWidth: 1, borderColor: 'rgba(232,65,74,0.2)' }}
-                                      />
-                                    </Animated.View>
-                                  )}
-
-                                  {/* Break List */}
-                                  <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 12, marginLeft: 4 }}>Log Actual Rest</Text>
-                                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                                    {['45s', '1.5m', '2m', '3m', '3m+'].map((label) => {
-                                      const valMap: any = { '45s': 45, '1.5m': 90, '2m': 120, '3m': 180, '3m+': 300 };
-                                      const isSel = setData.restSecondsTaken === valMap[label];
-                                      return (
-                                        <TouchableOpacity 
-                                          key={label}
-                                          onPress={() => handleSaveSet(exIdx, setIdx, 'restSecondsTaken', valMap[label])}
-                                          style={{ paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12, borderWidth: 1, backgroundColor: isSel ? C.text : C.bg, borderColor: isSel ? C.text : C.border }}
-                                        >
-                                          <Text style={{ fontSize: 11, fontWeight: '900', color: isSel ? C.bg : C.subtext }}>{label}</Text>
-                                        </TouchableOpacity>
-                                      );
-                                    })}
-                                  </View>
-                                  {/* Per-set note */}
-                                  {(() => {
-                                    const noteKey = `${exIdx}-${setIdx}`;
-                                    const existingNote = getSetNote(exIdx, setIdx);
-                                    const isExpanded = expandedSetNote === noteKey;
-                                    return (
-                                      <View style={{ marginTop: 8 }}>
-                                        {existingNote && !isExpanded && (
-                                          <View style={{ backgroundColor: C.bg, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: C.border, marginBottom: 8 }}>
-                                            <Text style={{ color: C.muted, fontSize: 9, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 4 }}>Last Note</Text>
-                                            <Text style={{ color: C.subtext, fontSize: 13, fontWeight: '600' }}>{existingNote}</Text>
-                                          </View>
-                                        )}
-                                        {isExpanded ? (
-                                          <View style={{ backgroundColor: C.bg, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: C.primary + '40' }}>
-                                            <TextInput
-                                              autoFocus
-                                              placeholder="Note for this set..."
-                                              placeholderTextColor={C.muted}
-                                              value={existingNote}
-                                              onChangeText={v => handleSaveSetNote(exIdx, setIdx, v)}
-                                              multiline
-                                              style={{ color: C.text, fontSize: 13, fontWeight: '600', minHeight: 36 }}
-                                            />
-                                            <TouchableOpacity onPress={() => setExpandedSetNote(null)} style={{ alignSelf: 'flex-end', marginTop: 8 }}>
-                                              <Text style={{ color: C.primary, fontWeight: '900', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1 }}>Done</Text>
-                                            </TouchableOpacity>
-                                          </View>
-                                        ) : (
-                                          <TouchableOpacity
-                                            onPress={() => setExpandedSetNote(noteKey)}
-                                            style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6 }}
-                                          >
-                                            <Text style={{ color: C.primary, fontSize: 11, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 }}>
-                                              {existingNote ? '✎ Edit Note' : '+ Add Note'}
-                                            </Text>
-                                          </TouchableOpacity>
-                                        )}
-                                      </View>
-                                    );
-                                  })()}
-                                </View>
+                                <TouchableOpacity
+                                  key={label}
+                                  onPress={() =>
+                                    handleSaveSet(exIdx, setIdx, 'restSecondsTaken', valMap[label])
+                                  }
+                                  style={[styles.restChip, isSel && styles.restChipActive]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.restChipText,
+                                      isSel && styles.restChipTextActive,
+                                    ]}
+                                  >
+                                    {label}
+                                  </Text>
+                                </TouchableOpacity>
                               );
                             })}
                           </View>
 
-                          {/* ── Routine Tip (read-only, from routine creator) ── */}
-                          {(ex.exerciseNote || ex.exerciseImageUrl) && (
-                            <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 20, padding: 16, marginBottom: 16, marginTop: -8 }}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-                                <AlertCircle size={13} color={C.muted} />
-                                <Text style={{ color: C.muted, fontSize: 9, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 2, marginLeft: 6 }}>Routine Tip</Text>
-                              </View>
-                              {ex.exerciseNote ? (
-                                <Text style={{ color: C.subtext, fontSize: 14, fontWeight: '600', lineHeight: 20 }}>{ex.exerciseNote}</Text>
-                              ) : null}
-                              {ex.exerciseImageUrl ? (
-                                <Image source={{ uri: ex.exerciseImageUrl }} style={{ width: '100%', height: 140, borderRadius: 12, marginTop: 10 }} resizeMode="cover" />
-                              ) : null}
-                            </View>
-                          )}
-
-                          {/* Exercise Level Notes & Images */}
-                          <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 20, marginBottom: 24 }}>
-                            <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 16, textTransform: 'uppercase', letterSpacing: 1 }}>Exercise Media & Notes</Text>
-                            
-                            {/* Past History Notes Display (routine tip already rendered above) */}
-                            {(pastExRecord?.exerciseNote || pastExRecord?.exerciseImageUrl) && (
-                              <View style={{ marginBottom: 20, backgroundColor: C.bg, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
-                                  <AlertCircle size={14} color={C.muted} />
-                                  <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginLeft: 6 }}>Previous Notes</Text>
-                                </View>
-                                {pastExRecord?.exerciseNote ? <Text style={{ color: C.subtext, fontSize: 14, fontWeight: '600', marginBottom: 8 }}>{pastExRecord.exerciseNote}</Text> : null}
-                                {pastExRecord?.exerciseImageUrl ? (
-                                  <Image source={{ uri: pastExRecord.exerciseImageUrl }} style={{ width: '100%', height: 160, borderRadius: 12, marginTop: 8 }} resizeMode="cover" />
-                                ) : null}
-                              </View>
-                            )}
-
-                            {/* Live Input */}
-                            <View style={{ backgroundColor: C.bg, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 16 }}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                                <Text style={{ color: C.muted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5 }}>Live Session Notes</Text>
-                                {!exNoteState.imageUrl && (
-                                  <TouchableOpacity onPress={() => pickLiveImage(exIdx)} style={{ padding: 4, backgroundColor: C.card, borderRadius: 8 }}>
-                                    <Camera size={16} color={C.primary} />
-                                  </TouchableOpacity>
-                                )}
-                              </View>
+                          {/* Per-Set Note */}
+                          {isNoteOpen ? (
+                            <View style={styles.noteEditBox}>
                               <TextInput
-                                placeholder="Add a note for this exercise..."
+                                autoFocus
+                                placeholder="Note for this set..."
                                 placeholderTextColor={C.muted}
-                                value={exNoteState.note}
-                                onChangeText={(val) => handleSaveExNote(exIdx, 'note', val)}
+                                value={existingNote}
+                                onChangeText={(v) => void handleSaveSetNote(exIdx, setIdx, v)}
                                 multiline
-                                style={{ color: C.text, fontSize: 14, fontWeight: '600', minHeight: 40 }}
+                                style={styles.noteInput}
                               />
-                              {exNoteState.imageUrl && (
-                                <View style={{ marginTop: 16, position: 'relative', width: '100%', height: 160, borderRadius: 12, overflow: 'hidden' }}>
-                                  <Image source={{ uri: exNoteState.imageUrl }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
-                                  <TouchableOpacity 
-                                    onPress={() => handleSaveExNote(exIdx, 'imageUrl', '')}
-                                    style={{ position: 'absolute', top: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.8)', padding: 8, borderRadius: 16 }}
-                                  >
-                                    <X size={14} color="#FFFDFC" />
-                                  </TouchableOpacity>
-                                </View>
-                              )}
+                              <TouchableOpacity
+                                onPress={() => setExpandedSetNote(null)}
+                                style={{ alignSelf: 'flex-end', marginTop: 4 }}
+                              >
+                                <Text style={styles.noteDoneText}>Done</Text>
+                              </TouchableOpacity>
                             </View>
-                          </View>
+                          ) : (
+                            <TouchableOpacity
+                              onPress={() => setExpandedSetNote(noteKey)}
+                              style={{ marginTop: 6 }}
+                            >
+                              <Text style={styles.addNoteLink}>
+                                {existingNote ? `Note: ${existingNote}` : '+ Add set note'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
                         </View>
+                      );
+                    })}
+                  </View>
+
+                  {/* Routine Tip */}
+                  {ex.exerciseNote || ex.exerciseImageUrl ? (
+                    <View style={styles.tipCard}>
+                      <View style={styles.tipHeader}>
+                        <AlertCircle size={13} color={C.muted} />
+                        <Text style={styles.tipLabel}>ROUTINE TIP</Text>
                       </View>
-                    </Animated.View>
-                  );
-                })}
-              </View>
-            )}
+                      {ex.exerciseNote ? (
+                        <Text style={styles.tipText}>{ex.exerciseNote}</Text>
+                      ) : null}
+                      {ex.exerciseImageUrl ? (
+                        <Image
+                          source={{ uri: ex.exerciseImageUrl }}
+                          style={styles.noteImg}
+                          resizeMode="cover"
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {/* Exercise Notes & Photo */}
+                  <View style={styles.notesCard}>
+                    <View style={styles.notesHeader}>
+                      <Text style={styles.tipLabel}>SESSION NOTES</Text>
+                      {!exNoteState.imageUrl ? (
+                        <TouchableOpacity
+                          onPress={() => void pickLiveImage(exIdx)}
+                          style={styles.camBtn}
+                        >
+                          <Camera size={14} color={C.amber} />
+                          <Text style={styles.camText}>Photo</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+
+                    {pastExRecord?.exerciseNote ? (
+                      <Text style={styles.pastExNote}>Prev: {pastExRecord.exerciseNote}</Text>
+                    ) : null}
+
+                    <TextInput
+                      placeholder="Add exercise note..."
+                      placeholderTextColor={C.muted}
+                      value={exNoteState.note}
+                      onChangeText={(val) => handleSaveExNote(exIdx, 'note', val)}
+                      multiline
+                      style={styles.exNoteInput}
+                    />
+
+                    {exNoteState.imageUrl ? (
+                      <View style={styles.attachedImgWrap}>
+                        <Image
+                          source={{ uri: exNoteState.imageUrl }}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                        <TouchableOpacity
+                          onPress={() => handleSaveExNote(exIdx, 'imageUrl', '')}
+                          style={styles.removeImgBtn}
+                        >
+                          <X size={14} color="#F7F5F0" />
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                  </View>
+                </Animated.View>
+              );
+            })}
           </View>
-        )}
+        ) : null}
       </ScrollView>
 
-      {/* Navigation Buttons (Sticky Bottom) */}
-      {!loading && active && selectedDay && selectedDay.exercises && (
-        <View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: 20, paddingBottom: 32, backgroundColor: C.bg, borderTopWidth: 1, borderTopColor: C.border, flexDirection: 'row', gap: 16 }}>
-          <TouchableOpacity 
-            onPress={() => setCurrentExIdx(prev => Math.max(0, prev - 1))}
+      {/* Bottom Bar */}
+      {!loading && active && selectedDay?.exercises ? (
+        <View style={styles.bottomBar}>
+          <TouchableOpacity
+            onPress={() => setCurrentExIdx((prev) => Math.max(0, prev - 1))}
             disabled={currentExIdx === 0}
-            style={{ flex: 1, height: 64, backgroundColor: C.card, borderRadius: 24, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border, opacity: currentExIdx === 0 ? 0.4 : 1 }}
+            style={[styles.prevExBtn, currentExIdx === 0 && { opacity: 0.35 }]}
           >
-            <ChevronLeft size={24} color={C.subtext} />
+            <ChevronLeft size={20} color={C.subtext} />
           </TouchableOpacity>
 
           {currentExIdx < selectedDay.exercises.length - 1 ? (
-            <TouchableOpacity 
-              onPress={() => setCurrentExIdx(prev => prev + 1)}
-              style={{ flex: 3, height: 64, backgroundColor: C.primary, borderRadius: 24, alignItems: 'center', justifyContent: 'center', shadowColor: C.primary, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 16, elevation: 8 }}
+            <TouchableOpacity
+              onPress={() => setCurrentExIdx((prev) => prev + 1)}
+              style={styles.nextExBtn}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Text style={{ color: '#FFFDFC', fontWeight: '900', textTransform: 'uppercase', letterSpacing: 2, fontSize: 14 }}>Next Exercise</Text>
-                <ChevronRight size={20} color="#FFFDFC" style={{ marginLeft: 8 }} />
-              </View>
+              <Text style={styles.nextExText}>Next Exercise</Text>
+              <ChevronRight size={17} color={palette.neutral[950]} />
             </TouchableOpacity>
           ) : (
-            <TouchableOpacity 
-              onPress={finishWorkout}
+            <TouchableOpacity
+              onPress={() => void finishWorkout()}
               disabled={saving}
-              style={{ flex: 3, height: 64, backgroundColor: C.text, borderRadius: 24, alignItems: 'center', justifyContent: 'center' }}
+              style={styles.finishBtn}
             >
-              {saving ? <ActivityIndicator color={C.bg} /> : (
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text style={{ color: C.bg, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 2, fontSize: 14 }}>Finish Session</Text>
-                  <Save size={18} color={C.bg} style={{ marginLeft: 8 }} />
-                </View>
+              {saving ? (
+                <ActivityIndicator color={palette.neutral[950]} />
+              ) : (
+                <>
+                  <Save size={16} color={palette.neutral[950]} />
+                  <Text style={styles.nextExText}>Finish Session</Text>
+                </>
               )}
             </TouchableOpacity>
           )}
         </View>
-      )}
+      ) : null}
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  exitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  exitText: { color: C.subtext, fontSize: 12.5, fontWeight: '600' },
+  progressTrackWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  progressTrack: {
+    flex: 1,
+    height: 4,
+    borderRadius: 99,
+    backgroundColor: C.border,
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', backgroundColor: C.amber, borderRadius: 99 },
+  progressCounter: { color: C.muted, fontSize: 11, fontFamily: MONO_FONT },
+  timerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  timerText: { color: C.amber, fontSize: 12.5, fontFamily: MONO_FONT, fontWeight: '700' },
+  scrollContent: { paddingHorizontal: 16, paddingBottom: 120 },
+  pickerTitle: { color: C.text, fontSize: 21, fontWeight: '700', marginBottom: 4 },
+  pickerSub: { color: C.muted, fontSize: 13, marginBottom: 14 },
+  groupedCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    overflow: 'hidden',
+    marginTop: 10,
+  },
+  selectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 15,
+  },
+  rowBorder: { borderBottomWidth: 1, borderBottomColor: C.border },
+  selectTitle: { color: C.text, fontSize: 15.5, fontWeight: '600' },
+  selectSub: { color: C.muted, fontSize: 12, fontFamily: MONO_FONT, marginTop: 2 },
+  beginBtn: {
+    backgroundColor: C.amber,
+    borderRadius: 14,
+    height: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 16,
+  },
+  beginBtnText: { color: palette.neutral[950], fontSize: 15, fontWeight: '700' },
+  heroFrame: {
+    height: 185,
+    backgroundColor: '#131316',
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 18,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  muscleImg: { width: '100%', height: '100%', opacity: 0.72 },
+  heroOverlay: {
+    position: 'absolute',
+    bottom: 12,
+    left: 14,
+    right: 14,
+  },
+  heroDay: {
+    color: C.amber,
+    fontSize: 10.5,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+  },
+  heroTitle: {
+    color: C.text,
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    marginTop: 2,
+    textShadowColor: 'rgba(0,0,0,0.85)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  targetStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    marginBottom: 12,
+  },
+  targetLabel: { color: C.muted, fontSize: 9.5, fontFamily: MONO_FONT, letterSpacing: 1 },
+  targetVal: { color: C.subtext, fontSize: 13.5, fontFamily: MONO_FONT, fontWeight: '600', marginTop: 2 },
+  progressLinkPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: C.amberBg,
+    borderWidth: 1,
+    borderColor: C.amberBorder,
+  },
+  progressLinkText: { color: C.amber, fontSize: 12, fontWeight: '600' },
+  setsCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    overflow: 'hidden',
+    marginBottom: 14,
+  },
+  setBlock: { padding: 14 },
+  setBlockBorder: { borderBottomWidth: 1, borderBottomColor: C.border },
+  setHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  setTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  setTitle: { color: C.text, fontSize: 14, fontWeight: '700' },
+  prevHint: { color: C.muted, fontSize: 11.5, fontFamily: MONO_FONT },
+  assistPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  assistPillActive: { backgroundColor: C.amberBg, borderColor: C.amberBorder },
+  assistText: { color: C.muted, fontSize: 11, fontWeight: '600' },
+  assistTextActive: { color: C.amber },
+  inputsRow: { flexDirection: 'row', gap: 10, marginBottom: 10 },
+  inputBox: {
+    flex: 1,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  inputLabel: { color: C.muted, fontSize: 9.5, fontFamily: MONO_FONT, letterSpacing: 1 },
+  numInput: {
+    color: C.text,
+    fontSize: 22,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    marginTop: 2,
+    paddingVertical: 2,
+  },
+  assistRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: C.amberBg,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  assistLabel: { color: C.amber, fontSize: 12, fontWeight: '600' },
+  assistInput: {
+    color: C.text,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    fontSize: 14,
+    minWidth: 48,
+    textAlign: 'center',
+    backgroundColor: C.bg,
+    borderRadius: 8,
+    paddingVertical: 4,
+  },
+  restRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
+  restChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  restChipActive: { backgroundColor: '#25262E', borderColor: C.subtext },
+  restChipText: { color: C.muted, fontSize: 11, fontFamily: MONO_FONT },
+  restChipTextActive: { color: C.text, fontWeight: '700' },
+  noteEditBox: {
+    marginTop: 8,
+    backgroundColor: C.bg,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.amberBorder,
+    padding: 10,
+  },
+  noteInput: { color: C.text, fontSize: 12.5, minHeight: 32 },
+  noteDoneText: { color: C.amber, fontSize: 11.5, fontWeight: '700' },
+  addNoteLink: { color: C.muted, fontSize: 11.5 },
+  tipCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+  },
+  tipHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  tipLabel: { color: C.muted, fontSize: 10, fontFamily: MONO_FONT, letterSpacing: 1.1 },
+  tipText: { color: C.subtext, fontSize: 13, lineHeight: 19 },
+  noteImg: { width: '100%', height: 130, borderRadius: 10, marginTop: 8 },
+  notesCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 14,
+    padding: 14,
+  },
+  notesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  camBtn: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  camText: { color: C.amber, fontSize: 12, fontWeight: '600' },
+  pastExNote: { color: C.muted, fontSize: 12, marginBottom: 6, fontStyle: 'italic' },
+  exNoteInput: {
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    padding: 10,
+    color: C.text,
+    fontSize: 13,
+    minHeight: 42,
+  },
+  attachedImgWrap: {
+    marginTop: 10,
+    height: 150,
+    borderRadius: 10,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  removeImgBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    padding: 6,
+    borderRadius: 14,
+  },
+  bottomBar: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 24,
+    backgroundColor: C.bg,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+  },
+  prevExBtn: {
+    width: 52,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nextExBtn: {
+    flex: 1,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: C.amber,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  finishBtn: {
+    flex: 1,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: C.sage,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  nextExText: { color: palette.neutral[950], fontSize: 14.5, fontWeight: '700' },
+});

@@ -11,23 +11,26 @@ import { darkTheme, palette } from '@life-os/design-system';
 import '../global.css';
 import { ToastProvider } from '../components/ui/Toast';
 import { ActiveExecutionNotificationManager } from '../services/ActiveExecutionNotificationManager';
+import {
+  activateAuthenticatedRuntime,
+  stopAuthenticatedRuntime,
+} from '../services/authenticatedRuntime';
 import { flushOfflineActionQueue } from '../services/HeadlessActionReceiver';
 import { InteractionEventTransport } from '../services/InteractionEventTransport';
 import { flushOfflineWorkoutQueue } from '../services/offlineWorkoutQueue';
 import { apiClient, registerUnauthorizedHandler } from '../utils/apiClient';
 import {
-  registerDevicePushTokenAsync,
-  registerForPushNotificationsAsync,
-  scheduleAllTaskReminders,
-  scheduleDailyReminder,
-} from '../utils/notifications';
-import {
-  invalidateQueriesForTags,
   queryClient,
   queryPersister,
   shouldPersistQuery,
 } from '../utils/queryClient';
-import { getSecureToken, migrateLegacySessionOnBoot, performFullSignOut } from '../utils/secureSession';
+import {
+  getSecureToken,
+  migrateLegacySessionOnBoot,
+  performFullSignOut,
+  registerSessionExpiredHandler,
+  registerSignOutCleanup,
+} from '../utils/secureSession';
 
 const NavigationDarkTheme = {
   ...DarkTheme,
@@ -60,7 +63,7 @@ function resolveNotificationRoute(data: Record<string, unknown> | undefined): st
   if (!data || typeof data.route !== 'string') return null;
   const candidate = data.route.trim();
   if (!candidate.startsWith('/') || candidate.startsWith('//')) return null;
-  if (candidate === '/checkin') return '/(dashboard)/tools/daily-log';
+  if (candidate === '/checkin') return '/(stack)/activity';
   return candidate;
 }
 
@@ -75,64 +78,56 @@ export default function RootLayout() {
       router.replace('/login');
     });
 
-    registerForPushNotificationsAsync()
-      .then((granted) => {
-        scheduleDailyReminder().catch(() => {});
-        if (granted) {
-          void registerDevicePushTokenAsync();
-        }
-      })
-      .catch((e) => {
-        console.warn('Push registration skipped:', e);
-      });
+    registerSessionExpiredHandler(() => {
+      router.replace('/login');
+    });
 
-    // Clean up legacy persistent notification if present
-    Notifications.dismissNotificationAsync('lifeos-persistent-notif').catch(() => {});
+    const unregisterSignOut = registerSignOutCleanup(() => {
+      stopAuthenticatedRuntime();
+      transportRef.current?.disconnect();
+      transportRef.current = null;
+    });
 
-    // Cold-start & warm notification tap deep-link routing (MOB-NOT-005)
-    Notifications.getLastNotificationResponseAsync()
-      .then((response) => {
-        if (!active || !response) return;
-        const route = resolveNotificationRoute(
-          response.notification?.request?.content?.data as Record<string, unknown> | undefined
-        );
-        if (route) {
-          router.push(route as any);
-        }
-      })
-      .catch(() => {});
-
+    // Single root notification tap listener
     const notifResponseSub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const route = resolveNotificationRoute(
-        response?.notification?.request?.content?.data as Record<string, unknown> | undefined
-      );
+      const route = resolveNotificationRoute(response.notification.request.content.data as Record<string, unknown>);
       if (route) {
         router.push(route as any);
       }
     });
 
+    let notifeeUnsub: (() => void) | null = null;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const notifeeMod = require('@notifee/react-native');
+      const notifee = notifeeMod.default;
+      const EventType = notifeeMod.EventType;
+      if (notifee?.onForegroundEvent && EventType) {
+        notifeeUnsub = notifee.onForegroundEvent(({ type, detail }: any) => {
+          if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+            const route = resolveNotificationRoute(detail?.notification?.data);
+            if (route) {
+              router.push(route as any);
+            }
+          }
+        });
+      }
+      notifee?.getInitialNotification?.().then((initial: any) => {
+        if (!active) return;
+        const route = resolveNotificationRoute(initial?.notification?.data);
+        if (route) {
+          router.push(route as any);
+        }
+      }).catch(() => {});
+    } catch {
+      // Notifee unavailable in Expo Go
+    }
+
     // Migrate legacy plaintext tokens to SecureStore and seed native Keystore vault on boot
     migrateLegacySessionOnBoot()
       .then((res) => {
         if (!active || !res.authenticated) return;
-        void ActiveExecutionNotificationManager.getInstance().start();
-        void scheduleAllTaskReminders();
-        void flushOfflineActionQueue();
-        void flushOfflineWorkoutQueue();
-        if (Platform.OS === 'android') {
-          void registerDevicePushTokenAsync();
-        }
-
-        const transport = new InteractionEventTransport({ endpoint: '/surface/events' });
-        transport
-          .onInvalidation((tags) => {
-            void invalidateQueriesForTags(tags);
-          })
-          .onResyncRequired(() => {
-            void queryClient.invalidateQueries();
-          });
-        transportRef.current = transport;
-        void transport.connect();
+        transportRef.current = activateAuthenticatedRuntime();
       })
       .catch((e) => {
         console.warn('Secure boot migration skipped:', e);
@@ -157,7 +152,11 @@ export default function RootLayout() {
       active = false;
       appStateSub.remove();
       notifResponseSub.remove();
+      notifeeUnsub?.();
+      unregisterSignOut();
       registerUnauthorizedHandler(null);
+      registerSessionExpiredHandler(null);
+      stopAuthenticatedRuntime();
       transportRef.current?.disconnect();
       transportRef.current = null;
     };

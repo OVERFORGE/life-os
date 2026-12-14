@@ -1,6 +1,7 @@
 // CACHE BUST 
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Image, ActivityIndicator, TextInput, ScrollView, Alert, KeyboardAvoidingView, Platform, SafeAreaView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Image, ActivityIndicator, TextInput, ScrollView, Alert, KeyboardAvoidingView, Platform } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { darkTheme, palette } from '@life-os/design-system';
 import { Camera, RefreshCcw, Check, ImageIcon, Dna, Activity, X, ArrowLeft } from 'lucide-react-native';
@@ -8,16 +9,17 @@ import { BlurView } from 'expo-blur';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { getFoodId } from '../../../utils/nutritionMath';
 
 const C = {
-  bg: darkTheme.colors.background.base,
-  card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
+  bg: '#111113',
+  card: '#17171A',
+  border: '#23242A',
+  text: '#F5E6C8',
+  subtext: '#A1A1AA',
+  muted: '#71717A',
+  primary: '#D98B2B',
   primaryBg: 'rgba(217,139,43,0.12)',
 };
 
@@ -205,6 +207,7 @@ export default function NutritionScanScreen() {
         throw new Error(errData.error || 'Failed to save — server returned an error');
       }
 
+      void invalidateHealthAndGym();
       toast.success(
         editModeId ? 'Food Updated!' : 'Added to Library!',
         editModeId ? 'Your changes have been saved.' : 'Food added to your personal library.',

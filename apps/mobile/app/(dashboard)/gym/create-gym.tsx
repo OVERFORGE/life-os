@@ -1,14 +1,16 @@
 // CACHE BUST 
 import { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, TextInput, ActivityIndicator, Alert, SafeAreaView } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, TextInput, ActivityIndicator, Alert } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArrowLeft, Check, ChevronDown, ChevronUp } from 'lucide-react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: '#111113', card: '#17171A', border: '#23242A',
+  text: '#F5E6C8', subtext: '#A1A1AA', muted: '#71717A',
+  primary: '#D98B2B', primaryBg: 'rgba(217,139,43,0.12)'
 };
 
 export default function CreateGymScreen() {
@@ -93,6 +95,7 @@ export default function CreateGymScreen() {
         body: JSON.stringify(payload)
       });
       if (res.ok) {
+        void invalidateHealthAndGym();
         router.replace('/(dashboard)/gym');
       } else {
         const err = await res.json();

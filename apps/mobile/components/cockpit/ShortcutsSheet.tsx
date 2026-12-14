@@ -2,14 +2,30 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { darkTheme, palette } from '@life-os/design-system';
-import { ArrowDown, ArrowUp, Check, Plus, X } from 'lucide-react-native';
+import { darkTheme } from '@life-os/design-system';
+import {
+  Activity,
+  BookOpen,
+  Calendar,
+  Compass,
+  Dumbbell,
+  GripVertical,
+  Mic,
+  MinusCircle,
+  Moon,
+  Plus,
+  ScanLine,
+  Target,
+  Utensils,
+  Zap,
+} from 'lucide-react-native';
 import {
   COCKPIT_SHORTCUT_CATALOG,
   CockpitShortcutItem,
@@ -25,6 +41,40 @@ interface ShortcutsSheetProps {
   errorMessage?: string | null;
   onClose: () => void;
   onSave: (nextPinnedIds: string[]) => Promise<void> | void;
+}
+
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
+function renderShortcutIcon(iconName: CockpitShortcutItem['iconName']) {
+  switch (iconName) {
+    case 'dumbbell':
+      return <Dumbbell size={16} color="#F7F5F0" />;
+    case 'utensils':
+      return <Utensils size={16} color="#F7F5F0" />;
+    case 'check-square':
+      return <Zap size={16} color="#F7F5F0" />;
+    case 'brain':
+      return <BookOpen size={16} color="#F7F5F0" />;
+    case 'target':
+      return <Target size={16} color="#F7F5F0" />;
+    case 'moon':
+      return <Moon size={16} color="#F7F5F0" />;
+    case 'scan':
+      return <ScanLine size={16} color="#F7F5F0" />;
+    case 'activity':
+      return <Activity size={16} color="#F7F5F0" />;
+    case 'mic':
+      return <Mic size={16} color="#F7F5F0" />;
+    case 'calendar':
+      return <Calendar size={16} color="#F7F5F0" />;
+    case 'compass':
+    default:
+      return <Compass size={16} color="#F7F5F0" />;
+  }
 }
 
 export function ShortcutsSheet({
@@ -58,7 +108,7 @@ export function ShortcutsSheet({
   const togglePin = (id: string) => {
     setSelectedIds((prev) => {
       if (prev.includes(id)) {
-        if (prev.length <= 1) return prev; // Keep at least 1 shortcut
+        if (prev.length <= 1) return prev;
         return prev.filter((item) => item !== id);
       }
       if (prev.length >= MAX_PINNED_SHORTCUTS) return prev;
@@ -66,13 +116,13 @@ export function ShortcutsSheet({
     });
   };
 
-  const moveItem = (index: number, delta: -1 | 1) => {
+  const cycleReorder = (index: number) => {
+    if (selectedIds.length <= 1) return;
     setSelectedIds((prev) => {
-      const target = index + delta;
-      if (target < 0 || target >= prev.length) return prev;
       const next = [...prev];
-      const [removed] = next.splice(index, 1);
-      next.splice(target, 0, removed);
+      const target = index === 0 ? next.length - 1 : index - 1;
+      const [item] = next.splice(index, 1);
+      next.splice(target, 0, item);
       return next;
     });
   };
@@ -80,31 +130,36 @@ export function ShortcutsSheet({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
+        <TouchableOpacity style={styles.backdropDismiss} activeOpacity={1} onPress={onClose} />
         <View style={styles.sheet}>
           <View style={styles.handle} />
+
           <View style={styles.headerRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Customize Shortcuts</Text>
+              <Text style={styles.title}>Cockpit Shortcuts</Text>
               <Text style={styles.subtitle}>
-                Pin up to {MAX_PINNED_SHORTCUTS} quick actions to your Cockpit ({selectedIds.length}/
-                {MAX_PINNED_SHORTCUTS})
+                Pin up to {MAX_PINNED_SHORTCUTS} quick actions to your Cockpit.
               </Text>
             </View>
             <TouchableOpacity
-              onPress={onClose}
+              onPress={() => onSave(selectedIds)}
+              disabled={saving}
               accessibilityRole="button"
-              accessibilityLabel="Close shortcut customizer"
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              style={styles.closeBtn}
+              accessibilityLabel="Save Cockpit shortcuts"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <X size={18} color={darkTheme.colors.text.muted} />
+              {saving ? (
+                <ActivityIndicator size="small" color={darkTheme.colors.brand.primary} />
+              ) : (
+                <Text style={styles.doneText}>Done</Text>
+              )}
             </TouchableOpacity>
           </View>
 
           {invalidSavedIds.length > 0 && (
             <View style={styles.noticeBox}>
               <Text style={styles.noticeText}>
-                {invalidSavedIds.length} outdated shortcut reference(s) removed automatically.
+                {invalidSavedIds.length} outdated shortcut(s) removed automatically.
               </Text>
             </View>
           )}
@@ -116,93 +171,75 @@ export function ShortcutsSheet({
           ) : null}
 
           <ScrollView style={styles.scrollBody} showsVerticalScrollIndicator={false}>
-            <Text style={styles.sectionHeader}>PINNED ON COCKPIT</Text>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionHeader}>PINNED ON COCKPIT</Text>
+              <Text style={styles.counterText}>
+                {selectedIds.length} / {MAX_PINNED_SHORTCUTS}
+              </Text>
+            </View>
+
             {pinnedItems.map((item, idx) => (
-              <View key={item.id} style={styles.itemCard}>
+              <View key={item.id} style={styles.pinnedCard}>
+                <TouchableOpacity
+                  onPress={() => cycleReorder(idx)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Reorder ${item.label}`}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  style={styles.gripBtn}
+                >
+                  <GripVertical size={15} color="#66635B" />
+                </TouchableOpacity>
+
+                <View style={styles.iconTile}>{renderShortcutIcon(item.iconName)}</View>
+
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.itemTitle}>{item.label}</Text>
-                  <Text style={styles.itemSub}>{item.subtitle}</Text>
+                  <Text style={styles.itemTitle} numberOfLines={1}>
+                    {item.label}
+                  </Text>
+                  <Text style={styles.itemSub} numberOfLines={1}>
+                    {item.subtitle}
+                  </Text>
                 </View>
-                <View style={styles.controlsRow}>
-                  <TouchableOpacity
-                    onPress={() => moveItem(idx, -1)}
-                    disabled={idx === 0}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Move ${item.label} up`}
-                    style={[styles.orderBtn, idx === 0 && styles.disabledBtn]}
-                  >
-                    <ArrowUp size={14} color={darkTheme.colors.text.secondary} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => moveItem(idx, 1)}
-                    disabled={idx === pinnedItems.length - 1}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Move ${item.label} down`}
-                    style={[styles.orderBtn, idx === pinnedItems.length - 1 && styles.disabledBtn]}
-                  >
-                    <ArrowDown size={14} color={darkTheme.colors.text.secondary} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => togglePin(item.id)}
-                    disabled={selectedIds.length <= 1}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Unpin ${item.label}`}
-                    style={[styles.pinBadgeActive, selectedIds.length <= 1 && styles.disabledBtn]}
-                  >
-                    <Check size={14} color={palette.neutral[950]} />
-                    <Text style={styles.pinBadgeActiveText}>Pinned</Text>
-                  </TouchableOpacity>
-                </View>
+
+                <TouchableOpacity
+                  onPress={() => togglePin(item.id)}
+                  disabled={selectedIds.length <= 1}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Unpin ${item.label}`}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={selectedIds.length <= 1 ? { opacity: 0.35 } : undefined}
+                >
+                  <MinusCircle size={18} color={darkTheme.colors.brand.primary} />
+                </TouchableOpacity>
               </View>
             ))}
 
-            <Text style={[styles.sectionHeader, { marginTop: 18 }]}>AVAILABLE CAPABILITIES</Text>
-            {availableItems.map((item) => {
-              const limitReached = selectedIds.length >= MAX_PINNED_SHORTCUTS;
-              return (
-                <TouchableOpacity
-                  key={item.id}
-                  onPress={() => togglePin(item.id)}
-                  disabled={limitReached}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Pin ${item.label}`}
-                  style={[styles.itemCard, limitReached && styles.disabledCard]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.itemTitle}>{item.label}</Text>
-                    <Text style={styles.itemSub}>{item.subtitle}</Text>
-                  </View>
-                  <View style={styles.pinBadgeIdle}>
-                    <Plus size={14} color={darkTheme.colors.brand.primary} />
-                    <Text style={styles.pinBadgeIdleText}>Pin</Text>
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+            <Text style={[styles.sectionHeader, { marginTop: 18, marginBottom: 10 }]}>
+              AVAILABLE CAPABILITIES
+            </Text>
 
-          <View style={styles.footerRow}>
-            <TouchableOpacity
-              onPress={onClose}
-              accessibilityRole="button"
-              style={styles.cancelBtn}
-            >
-              <Text style={styles.cancelText}>Cancel</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => onSave(selectedIds)}
-              disabled={saving}
-              accessibilityRole="button"
-              accessibilityLabel="Save Cockpit shortcuts"
-              style={styles.saveBtn}
-            >
-              {saving ? (
-                <ActivityIndicator size="small" color={palette.neutral[950]} />
-              ) : (
-                <Text style={styles.saveText}>Save Shortcuts</Text>
-              )}
-            </TouchableOpacity>
-          </View>
+            <View style={styles.availableGrid}>
+              {availableItems.map((item) => {
+                const limitReached = selectedIds.length >= MAX_PINNED_SHORTCUTS;
+                return (
+                  <TouchableOpacity
+                    key={item.id}
+                    onPress={() => togglePin(item.id)}
+                    disabled={limitReached}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Pin ${item.label}`}
+                    activeOpacity={0.8}
+                    style={[styles.availCard, limitReached && styles.disabledCard]}
+                  >
+                    <Text style={styles.availTitle} numberOfLines={1}>
+                      {item.label}
+                    </Text>
+                    <Plus size={15} color="#85827A" />
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -215,47 +252,51 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'flex-end',
   },
+  backdropDismiss: {
+    flex: 1,
+  },
   sheet: {
-    backgroundColor: darkTheme.colors.background.card,
+    backgroundColor: '#17171A',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     borderTopWidth: 1,
-    borderColor: palette.neutral[700],
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: 'rgba(245, 230, 200, 0.14)',
     maxHeight: '84%',
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingTop: 10,
-    paddingBottom: 24,
+    paddingBottom: 28,
   },
   handle: {
-    width: 38,
+    width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: palette.neutral[600],
+    backgroundColor: '#32343D',
     alignSelf: 'center',
     marginBottom: 14,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    marginBottom: 12,
+    justifyContent: 'space-between',
+    marginBottom: 18,
   },
   title: {
-    color: darkTheme.colors.text.primary,
+    color: '#F7F5F0',
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   subtitle: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 12,
+    color: '#85827A',
+    fontSize: 12.5,
     marginTop: 4,
   },
-  closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: palette.neutral[800],
-    alignItems: 'center',
-    justifyContent: 'center',
+  doneText: {
+    color: darkTheme.colors.brand.primary,
+    fontSize: 14,
+    fontWeight: '700',
+    paddingTop: 2,
   },
   noticeBox: {
     backgroundColor: 'rgba(217,139,43,0.12)',
@@ -282,116 +323,85 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   scrollBody: {
-    marginBottom: 14,
+    marginBottom: 4,
   },
-  sectionHeader: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-    marginBottom: 8,
-  },
-  itemCard: {
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: palette.neutral[800],
+    marginBottom: 10,
+  },
+  sectionHeader: {
+    color: '#85827A',
+    fontSize: 10,
+    fontFamily: MONO_FONT,
+    fontWeight: '600',
+    letterSpacing: 1.4,
+  },
+  counterText: {
+    color: '#85827A',
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+  },
+  pinnedCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1B1B1F',
     borderWidth: 1,
-    borderColor: palette.neutral[700],
+    borderColor: 'rgba(217, 139, 43, 0.25)',
     borderRadius: 14,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 12,
     marginBottom: 8,
     gap: 10,
   },
-  disabledCard: {
-    opacity: 0.48,
+  gripBtn: {
+    paddingVertical: 4,
   },
-  itemTitle: {
-    color: darkTheme.colors.text.primary,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  itemSub: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 11,
-    marginTop: 2,
-  },
-  controlsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  orderBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[600],
+  iconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#24252A',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  disabledBtn: {
-    opacity: 0.35,
-  },
-  pinBadgeActive: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: darkTheme.colors.brand.primary,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  pinBadgeActiveText: {
-    color: palette.neutral[950],
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  pinBadgeIdle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(217,139,43,0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(217,139,43,0.35)',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  pinBadgeIdleText: {
-    color: darkTheme.colors.brand.primary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  footerRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  cancelBtn: {
-    flex: 1,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: palette.neutral[600],
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  cancelText: {
-    color: darkTheme.colors.text.secondary,
+  itemTitle: {
+    color: '#F7F5F0',
+    fontSize: 14,
     fontWeight: '600',
-    fontSize: 14,
   },
-  saveBtn: {
-    flex: 1.4,
-    borderRadius: 14,
-    backgroundColor: darkTheme.colors.brand.primary,
-    paddingVertical: 13,
+  itemSub: {
+    color: '#85827A',
+    fontSize: 11.5,
+    marginTop: 2,
+  },
+  availableGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingBottom: 12,
+  },
+  availCard: {
+    width: '48.6%',
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#17171A',
+    borderWidth: 1,
+    borderColor: '#2A2B33',
+    borderRadius: 13,
+    paddingHorizontal: 13,
+    paddingVertical: 13,
+    gap: 6,
   },
-  saveText: {
-    color: palette.neutral[950],
-    fontWeight: '800',
-    fontSize: 14,
+  disabledCard: {
+    opacity: 0.45,
+  },
+  availTitle: {
+    flex: 1,
+    color: '#E6E3DC',
+    fontSize: 13,
+    fontWeight: '500',
   },
 });

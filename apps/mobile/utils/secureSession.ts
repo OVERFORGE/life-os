@@ -59,6 +59,7 @@ export interface AsyncStorageAdapter {
   setItem(key: string, value: string): Promise<void>;
   removeItem(key: string): Promise<void>;
   multiRemove?(keys: string[]): Promise<void>;
+  getAllKeys?(): Promise<string[]>;
 }
 
 export interface VaultBridgeAdapter {
@@ -132,10 +133,39 @@ function secureOptions(store: SecureStoreAdapter) {
     : undefined;
 }
 
+function decodeJwtExpirationMs(token: string): number | undefined {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return undefined;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const nodeBuffer = (globalThis as { Buffer?: { from(input: string, encoding: string): { toString(encoding: string): string } } }).Buffer;
+    const json =
+      typeof atob === 'function'
+        ? atob(padded)
+        : nodeBuffer
+          ? nodeBuffer.from(padded, 'base64').toString('utf8')
+          : '';
+    if (!json) return undefined;
+    const payload = JSON.parse(json) as { exp?: unknown };
+    if (typeof payload.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 0) {
+      return payload.exp * 1000;
+    }
+  } catch {
+    // Ignore malformed JWT payloads; caller falls back to provided expiresAtMs.
+  }
+  return undefined;
+}
+
 export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionDeps>) {
   let cachedSession: SecureSessionData | null = null;
   let migrationPromise: Promise<BootMigrationResult> | null = null;
   const signOutHooks = new Set<() => void | Promise<void>>();
+  let sessionExpiredHandler: (() => void) | null = null;
+
+  function registerSessionExpiredHandler(handler: (() => void) | null): void {
+    sessionExpiredHandler = handler;
+  }
 
   function resolveDeps(): SecureSessionDeps {
     return {
@@ -150,7 +180,20 @@ export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionD
   }
 
   async function scrubAsyncStorageKeys(storage: AsyncStorageAdapter, extraKeys: string[] = []): Promise<void> {
-    const allKeys = Array.from(new Set([...ASYNC_USER_CLEANUP_KEYS, ...extraKeys]));
+    const dynamicKeys: string[] = [];
+    try {
+      if (storage.getAllKeys) {
+        const existing = await storage.getAllKeys();
+        for (const k of existing) {
+          if (k.startsWith('@set_notes_') || k.startsWith('@lifeos_water_')) {
+            dynamicKeys.push(k);
+          }
+        }
+      }
+    } catch {
+      // Best-effort prefix sweep.
+    }
+    const allKeys = Array.from(new Set([...ASYNC_USER_CLEANUP_KEYS, ...dynamicKeys, ...extraKeys]));
     try {
       if (storage.multiRemove) {
         await storage.multiRemove(allKeys);
@@ -198,10 +241,16 @@ export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionD
     const store = deps.getSecureStore();
     const opts = secureOptions(store);
 
+    const jwtExpMs = decodeJwtExpirationMs(session.token);
+    const effectiveExpiresAtMs =
+      jwtExpMs !== undefined && session.expiresAtMs
+        ? Math.min(jwtExpMs, session.expiresAtMs)
+        : (jwtExpMs ?? session.expiresAtMs);
+
     const meta: SecureSessionMetadata = {
       userId: session.userId,
       sessionId: session.sessionId,
-      expiresAtMs: session.expiresAtMs,
+      expiresAtMs: effectiveExpiresAtMs,
       userName: session.userName,
       email: session.email,
     };
@@ -229,7 +278,7 @@ export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionD
 
     const vault = await deps.getVaultBridge();
     if (vault) {
-      await vault.syncSessionTokenToVault(session.token, session.userId, session.expiresAtMs);
+      await vault.syncSessionTokenToVault(session.token, session.userId, effectiveExpiresAtMs);
     }
   }
 
@@ -237,6 +286,7 @@ export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionD
     if (cachedSession && cachedSession.token) {
       if (cachedSession.expiresAtMs && cachedSession.expiresAtMs <= Date.now()) {
         await performFullSignOut({ skipServerRevoke: false });
+        sessionExpiredHandler?.();
         return null;
       }
       return cachedSession;
@@ -277,6 +327,7 @@ export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionD
 
       if (meta.expiresAtMs && meta.expiresAtMs <= Date.now()) {
         await performFullSignOut({ skipServerRevoke: false });
+        sessionExpiredHandler?.();
         return null;
       }
 
@@ -533,6 +584,7 @@ export function createSecureSessionManager(overrideDeps?: Partial<SecureSessionD
     migrateLegacySessionOnBoot,
     performFullSignOut,
     registerSignOutCleanup,
+    registerSessionExpiredHandler,
     resetInMemorySessionCacheForTests,
   };
 }
@@ -547,4 +599,5 @@ export const hasSecureSession = defaultManager.hasSecureSession;
 export const migrateLegacySessionOnBoot = defaultManager.migrateLegacySessionOnBoot;
 export const performFullSignOut = defaultManager.performFullSignOut;
 export const registerSignOutCleanup = defaultManager.registerSignOutCleanup;
+export const registerSessionExpiredHandler = defaultManager.registerSessionExpiredHandler;
 export const resetInMemorySessionCacheForTests = defaultManager.resetInMemorySessionCacheForTests;

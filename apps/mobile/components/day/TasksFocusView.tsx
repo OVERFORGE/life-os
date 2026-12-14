@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +10,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { darkTheme, palette } from '@life-os/design-system';
-import { CheckCircle2, Circle, Pause, Play, Plus, Repeat, Timer } from 'lucide-react-native';
+import { Check, Pause, Play, Plus, Repeat, Timer } from 'lucide-react-native';
 
 export type TaskFilterTab = 'all' | 'todo' | 'recurring' | 'backlog';
 
@@ -17,7 +18,7 @@ export interface ActiveExecutionProjection {
   taskId?: string;
   occurrenceId?: string;
   title?: string;
-  status?: string; // 'ACTIVE' | 'PAUSED' | 'PROPOSAL_PENDING' | etc.
+  status?: string;
   startedAtMs?: number;
   pausedAtMs?: number;
   elapsedMinutes?: number;
@@ -35,10 +36,17 @@ interface TasksFocusViewProps {
   loading?: boolean;
   isMutating?: boolean;
   onToggleTask: (task: any) => void;
+  onOpenCreateTask?: () => void;
   onExecutionAction: (
     actionType: 'pause_execution' | 'resume_execution' | 'complete_task' | 'defer_execution'
   ) => void;
 }
+
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
 
 export function TasksFocusView({
   tasksData,
@@ -46,6 +54,7 @@ export function TasksFocusView({
   loading = false,
   isMutating = false,
   onToggleTask,
+  onOpenCreateTask,
   onExecutionAction,
 }: TasksFocusViewProps) {
   const router = useRouter();
@@ -98,7 +107,6 @@ export function TasksFocusView({
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      {/* Active IN FOCUS Chronometer Card (handles ACTIVE and PAUSED cleanly) */}
       {isFocusVisible && (
         <View style={styles.focusCard}>
           <View style={styles.focusTopRow}>
@@ -107,9 +115,7 @@ export function TasksFocusView({
                 style={[
                   styles.pulseDot,
                   {
-                    backgroundColor: isPaused
-                      ? darkTheme.colors.text.muted
-                      : darkTheme.colors.brand.primary,
+                    backgroundColor: isPaused ? '#85827A' : darkTheme.colors.brand.primary,
                   },
                 ]}
               />
@@ -134,7 +140,7 @@ export function TasksFocusView({
               accessibilityLabel="Complete active focus session"
               style={styles.focusDoneBtn}
             >
-              <CheckCircle2 size={14} color={palette.neutral[950]} />
+              <Check size={14} color={palette.neutral[950]} />
               <Text style={styles.focusDoneText}>Done</Text>
             </TouchableOpacity>
 
@@ -148,9 +154,9 @@ export function TasksFocusView({
               style={styles.focusSecondaryBtn}
             >
               {isPaused ? (
-                <Play size={14} color={darkTheme.colors.text.primary} />
+                <Play size={14} color="#F7F5F0" />
               ) : (
-                <Pause size={14} color={darkTheme.colors.text.primary} />
+                <Pause size={14} color="#F7F5F0" />
               )}
               <Text style={styles.focusSecondaryText}>
                 {isPaused ? 'Resume' : 'Pause'}
@@ -173,7 +179,7 @@ export function TasksFocusView({
         </View>
       )}
 
-      {/* Filter Chips */}
+      {/* Subtle Filter Chips + Task CTA */}
       <View style={styles.filterHeaderRow}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
           {([
@@ -200,12 +206,15 @@ export function TasksFocusView({
         </ScrollView>
 
         <TouchableOpacity
-          onPress={() => router.push('/(dashboard)/tools/tasks/new' as any)}
+          onPress={() => {
+            if (onOpenCreateTask) onOpenCreateTask();
+            else router.push('/(dashboard)/tools/tasks/new' as any);
+          }}
           accessibilityRole="button"
           accessibilityLabel="Create new task"
           style={styles.addTaskBtn}
         >
-          <Plus size={14} color={palette.neutral[950]} />
+          <Plus size={13} color={palette.neutral[950]} />
           <Text style={styles.addTaskBtnText}>Task</Text>
         </TouchableOpacity>
       </View>
@@ -222,57 +231,54 @@ export function TasksFocusView({
           </Text>
         </View>
       ) : (
-        filteredTasks.map((task) => {
-          const isDone = task.status === 'completed';
-          const isRecurring = Boolean(task.recurring && task.recurring.type !== 'none');
-          const id = task._id || task.id;
-          return (
-            <TouchableOpacity
-              key={id}
-              activeOpacity={0.8}
-              onPress={() => router.push(`/(dashboard)/tools/tasks/${id}` as any)}
-              style={styles.taskRow}
-            >
+        <View style={styles.listCard}>
+          {filteredTasks.map((task, idx) => {
+            const isDone = task.status === 'completed';
+            const isRecurring = Boolean(task.recurring && task.recurring.type !== 'none');
+            const id = task._id || task.id;
+            return (
               <TouchableOpacity
-                onPress={() => onToggleTask(task)}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: isDone }}
-                accessibilityLabel={`Toggle ${task.title}`}
-                style={styles.checkBtn}
+                key={id}
+                activeOpacity={0.8}
+                onPress={() => router.push(`/(dashboard)/tools/tasks/${id}` as any)}
+                style={[styles.taskRow, idx < filteredTasks.length - 1 && styles.taskRowDivider]}
               >
-                {isDone ? (
-                  <CheckCircle2 size={20} color={darkTheme.colors.status.success} />
-                ) : (
-                  <Circle size={20} color={darkTheme.colors.text.muted} />
-                )}
-              </TouchableOpacity>
-
-              <View style={styles.taskBody}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.taskTitle, isDone && styles.taskTitleDone]}
+                <TouchableOpacity
+                  onPress={() => onToggleTask(task)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: isDone }}
+                  accessibilityLabel={`Toggle ${task.title}`}
+                  style={[styles.checkSquare, isDone && styles.checkSquareDone]}
                 >
-                  {task.title}
-                </Text>
-                <View style={styles.taskMetaRow}>
-                  {task.dueTime ? (
-                    <Text style={styles.taskMeta}>{task.dueTime}</Text>
-                  ) : null}
-                  {task.dueDate ? (
-                    <Text style={styles.taskMeta}>{String(task.dueDate).slice(0, 10)}</Text>
-                  ) : null}
+                  {isDone ? <Check size={11} color="#111113" /> : null}
+                </TouchableOpacity>
+
+                <View style={styles.taskBody}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.taskTitle, isDone && styles.taskTitleDone]}
+                  >
+                    {task.title}
+                  </Text>
+                </View>
+
+                <View style={styles.taskRightMeta}>
                   {isRecurring ? (
                     <View style={styles.recurBadge}>
                       <Repeat size={10} color={darkTheme.colors.brand.primary} />
                       <Text style={styles.recurText}>{task.recurring.type}</Text>
                     </View>
+                  ) : task.dueTime ? (
+                    <Text style={styles.taskMeta}>{task.dueTime}</Text>
+                  ) : task.dueDate ? (
+                    <Text style={styles.taskMeta}>{String(task.dueDate).slice(5, 10)}</Text>
                   ) : null}
                 </View>
-              </View>
-            </TouchableOpacity>
-          );
-        })
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       )}
     </ScrollView>
   );
@@ -280,38 +286,40 @@ export function TasksFocusView({
 
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
-  content: { paddingHorizontal: 16, paddingBottom: 100 },
+  content: { paddingHorizontal: 16, paddingBottom: 110 },
   focusCard: {
-    backgroundColor: darkTheme.colors.background.card,
+    backgroundColor: '#17171A',
     borderWidth: 1,
-    borderColor: darkTheme.colors.brand.primary,
-    borderRadius: 16,
-    padding: 16,
+    borderColor: 'rgba(217,139,43,0.4)',
+    borderRadius: 14,
+    padding: 14,
     marginBottom: 14,
   },
   focusTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    marginBottom: 6,
   },
   focusBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  pulseDot: { width: 8, height: 8, borderRadius: 4 },
+  pulseDot: { width: 6, height: 6, borderRadius: 3 },
   focusBadgeText: {
     color: darkTheme.colors.brand.primary,
     fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.4,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    letterSpacing: 1.1,
   },
   focusTimer: {
     color: darkTheme.colors.brand.lighter,
-    fontSize: 13,
+    fontSize: 12,
+    fontFamily: MONO_FONT,
     fontWeight: '700',
   },
   focusTitle: {
-    color: darkTheme.colors.text.primary,
-    fontSize: 16,
-    fontWeight: '700',
+    color: '#F7F5F0',
+    fontSize: 15,
+    fontWeight: '600',
     marginBottom: 12,
   },
   focusActionsRow: { flexDirection: 'row', gap: 8 },
@@ -322,27 +330,27 @@ const styles = StyleSheet.create({
     backgroundColor: darkTheme.colors.brand.primary,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 999,
   },
   focusDoneText: {
-    color: palette.neutral[950],
-    fontWeight: '800',
+    color: '#111113',
+    fontWeight: '700',
     fontSize: 12,
   },
   focusSecondaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: palette.neutral[800],
+    backgroundColor: '#1E1F24',
     borderWidth: 1,
-    borderColor: palette.neutral[600],
+    borderColor: '#23242A',
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 999,
   },
   focusSecondaryText: {
-    color: darkTheme.colors.text.primary,
-    fontWeight: '700',
+    color: '#F7F5F0',
+    fontWeight: '600',
     fontSize: 12,
   },
   filterHeaderRow: {
@@ -355,24 +363,23 @@ const styles = StyleSheet.create({
   chipRow: { gap: 6, paddingRight: 8 },
   filterChip: {
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 99,
-    backgroundColor: darkTheme.colors.background.card,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#141417',
     borderWidth: 1,
-    borderColor: palette.neutral[700],
+    borderColor: '#23242A',
   },
   filterChipActive: {
-    backgroundColor: 'rgba(217,139,43,0.16)',
-    borderColor: darkTheme.colors.brand.primary,
+    backgroundColor: '#23242A',
+    borderColor: '#32343D',
   },
   filterChipText: {
-    color: darkTheme.colors.text.muted,
+    color: '#85827A',
     fontSize: 12,
     fontWeight: '600',
   },
   filterChipTextActive: {
-    color: darkTheme.colors.brand.primary,
-    fontWeight: '700',
+    color: '#F7F5F0',
   },
   addTaskBtn: {
     flexDirection: 'row',
@@ -380,65 +387,82 @@ const styles = StyleSheet.create({
     gap: 4,
     backgroundColor: darkTheme.colors.brand.primary,
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
   },
   addTaskBtnText: {
-    color: palette.neutral[950],
-    fontWeight: '800',
+    color: '#111113',
+    fontWeight: '700',
     fontSize: 12,
   },
   centerBox: { paddingVertical: 40, alignItems: 'center' },
   emptyBox: {
-    backgroundColor: darkTheme.colors.background.card,
+    backgroundColor: '#17171A',
     borderWidth: 1,
-    borderColor: palette.neutral[700],
+    borderColor: '#23242A',
     borderRadius: 14,
     padding: 20,
     alignItems: 'center',
   },
   emptyTitle: {
-    color: darkTheme.colors.text.primary,
+    color: '#F7F5F0',
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   emptySub: {
-    color: darkTheme.colors.text.muted,
+    color: '#85827A',
     fontSize: 12,
     textAlign: 'center',
     marginTop: 4,
   },
+  listCard: {
+    backgroundColor: '#17171A',
+    borderWidth: 1,
+    borderColor: '#23242A',
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
   taskRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[700],
-    borderRadius: 14,
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 8,
+    paddingVertical: 13,
+    gap: 12,
   },
-  checkBtn: { marginRight: 12 },
+  taskRowDivider: {
+    borderBottomWidth: 1,
+    borderBottomColor: '#23242A',
+  },
+  checkSquare: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.4,
+    borderColor: '#3A3B44',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkSquareDone: {
+    backgroundColor: darkTheme.colors.status.success,
+    borderColor: darkTheme.colors.status.success,
+  },
   taskBody: { flex: 1 },
   taskTitle: {
-    color: darkTheme.colors.text.primary,
+    color: '#F7F5F0',
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   taskTitleDone: {
-    color: darkTheme.colors.text.muted,
+    color: '#85827A',
     textDecorationLine: 'line-through',
   },
-  taskMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 4,
+  taskRightMeta: {
+    alignItems: 'flex-end',
   },
   taskMeta: {
-    color: darkTheme.colors.text.muted,
+    color: '#85827A',
     fontSize: 11,
+    fontFamily: MONO_FONT,
   },
   recurBadge: {
     flexDirection: 'row',
@@ -447,12 +471,12 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(217,139,43,0.12)',
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: 999,
   },
   recurText: {
     color: darkTheme.colors.brand.primary,
     fontSize: 10,
-    fontWeight: '700',
+    fontWeight: '600',
     textTransform: 'capitalize',
   },
 });

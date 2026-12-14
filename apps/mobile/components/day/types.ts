@@ -6,6 +6,7 @@ export interface TimelineBlock {
   chronicleId?: string;
   title: string;
   kind: string;
+  status?: string;
   planned?: {
     startMinute: number;
     endMinute: number;

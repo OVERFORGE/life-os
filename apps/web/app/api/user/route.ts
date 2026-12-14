@@ -85,23 +85,37 @@ export async function PUT(req: Request) {
     if (body.name !== undefined) updatePayload.name = body.name;
     if (body.avatar !== undefined) updatePayload.avatar = body.avatar;
     if (body.gender !== undefined) updatePayload.gender = body.gender;
-    if (body.age !== undefined) updatePayload.age = Number(body.age);
-    if (body.weight !== undefined) {
+    if (body.age !== undefined && body.age !== "" && body.age !== null) {
+      const numericAge = Number(body.age);
+      if (Number.isFinite(numericAge) && numericAge > 0) updatePayload.age = numericAge;
+    }
+    if (body.weight !== undefined && body.weight !== "" && body.weight !== null) {
       const numericWeight = Number(body.weight);
-      updatePayload.weight = numericWeight;
-      const dateStr = new Date().toISOString().split("T")[0];
-      const weightRes = await upsertWeightLogWithOutbox(userId, dateStr, numericWeight, {
-        clientMutationId: typeof body.clientMutationId === "string" ? `${body.clientMutationId}:weight` : undefined,
-        source: "web.user.patch",
-      });
-      if (!weightRes.success) {
-        return NextResponse.json({ error: weightRes.error || "Failed to update weight log" }, { status: weightRes.statusCode || 500 });
+      if (Number.isFinite(numericWeight) && numericWeight > 0) {
+        updatePayload.weight = numericWeight;
+        const dateStr = new Date().toISOString().split("T")[0];
+        const weightRes = await upsertWeightLogWithOutbox(userId, dateStr, numericWeight, {
+          clientMutationId: typeof body.clientMutationId === "string" ? `${body.clientMutationId}:weight` : undefined,
+          source: "web.user.patch",
+        });
+        if (!weightRes.success) {
+          return NextResponse.json({ error: weightRes.error || "Failed to update weight log" }, { status: weightRes.statusCode || 500 });
+        }
       }
     }
-    if (body.height !== undefined) updatePayload.height = Number(body.height);
+    if (body.height !== undefined && body.height !== "" && body.height !== null) {
+      const numericHeight = Number(body.height);
+      if (Number.isFinite(numericHeight) && numericHeight > 0) updatePayload.height = numericHeight;
+    }
     if (body.heightUnit !== undefined) updatePayload.heightUnit = body.heightUnit;
-    if (body.targetCalories !== undefined) updatePayload.targetCalories = Number(body.targetCalories);
-    if (body.maintenanceCalories !== undefined) updatePayload.maintenanceCalories = Number(body.maintenanceCalories);
+    if (body.targetCalories !== undefined && body.targetCalories !== "" && body.targetCalories !== null) {
+      const numericTarget = Number(body.targetCalories);
+      if (Number.isFinite(numericTarget) && numericTarget > 0) updatePayload.targetCalories = numericTarget;
+    }
+    if (body.maintenanceCalories !== undefined && body.maintenanceCalories !== "" && body.maintenanceCalories !== null) {
+      const numericMaint = Number(body.maintenanceCalories);
+      if (Number.isFinite(numericMaint) && numericMaint > 0) updatePayload.maintenanceCalories = numericMaint;
+    }
     if (body.dietMode !== undefined) updatePayload.dietMode = body.dietMode;
     if (body.dietModeCalorieOffset !== undefined) updatePayload.dietModeCalorieOffset = Number(body.dietModeCalorieOffset);
     // Preferences
@@ -176,6 +190,15 @@ export async function PUT(req: Request) {
       }
       if (p.hudEnabled !== undefined) {
         updatePayload['preferences.hudEnabled'] = Boolean(p.hudEnabled);
+      }
+      if (
+        typeof p.localVoice === "string" &&
+        ["bm_george", "bm_daniel", "bm_lewis", "af_heart", "af_bella"].includes(p.localVoice)
+      ) {
+        updatePayload['preferences.localVoice'] = p.localVoice;
+      }
+      if (p.preferLocalVoice !== undefined) {
+        updatePayload['preferences.preferLocalVoice'] = Boolean(p.preferLocalVoice);
       }
       if (p.checkinMode === "auto_waking_window" || p.checkinMode === "manual") {
         updatePayload['preferences.checkinMode'] = p.checkinMode;

@@ -1,15 +1,24 @@
-// CACHE BUST 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView,
-  ActivityIndicator, Alert, StyleSheet, SafeAreaView, Switch,
+  ActivityIndicator,
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { MapPin, Plus, Trash2, Mic, ChevronLeft, AlertCircle } from 'lucide-react-native';
+import { AlertCircle, ArrowLeft, Globe, MapPin, Mic, Plus, Trash2 } from 'lucide-react-native';
 import * as Location from 'expo-location';
+import { darkTheme, palette } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../utils/api';
+import { getDeviceTimezone } from '../../../utils/timezone';
 
-// Safe dynamic import of react-native-maps to avoid crashing when not configured
 let MapView: any = null;
 let Marker: any = null;
 let PROVIDER_DEFAULT: any = undefined;
@@ -42,17 +51,24 @@ class MapErrorBoundary extends React.Component<
   }
 }
 
-// ─── App Theme ────────────────────────────────────────────────────────────────
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 const C = {
-  bg:         '#111113',
-  card:       '#17171A',
-  border:     '#23242A',
-  text:       '#F7F5F0',
-  subtext:    '#C5C2BA',
-  muted:      '#85827A',
-  primary:    '#D98B2B',
-  primaryBg:  'rgba(217,139,43,0.12)',
-  primaryBdr: 'rgba(217,139,43,0.32)',
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: '#23242A',
+  text: '#F7F5F0',
+  subtext: '#B5B1A8',
+  muted: '#85827A',
+  amber: darkTheme.colors.brand.primary,
+  amberBg: 'rgba(217,139,43,0.12)',
+  amberBorder: 'rgba(217,139,43,0.34)',
+  sage: '#6B8E7B',
+  error: '#E05A5A',
 };
 
 type SavedLocation = {
@@ -65,19 +81,22 @@ type SavedLocation = {
 
 export default function LocationsSettingsScreen() {
   const router = useRouter();
+  const deviceTimezone = getDeviceTimezone();
+
+  const [savedTimezone, setSavedTimezone] = useState<string>(deviceTimezone);
+  const [syncingTz, setSyncingTz] = useState(false);
   const [locations, setLocations] = useState<SavedLocation[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
 
-  // Form state
   const [newName, setNewName] = useState('');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [selectedCoord, setSelectedCoord] = useState<{ lat: number; lng: number } | null>(null);
   const [mapError, setMapError] = useState(false);
   const [mapRegion, setMapRegion] = useState({
     latitude: 28.6139,
-    longitude: 77.2090,
+    longitude: 77.209,
     latitudeDelta: 0.01,
     longitudeDelta: 0.01,
   });
@@ -90,8 +109,8 @@ export default function LocationsSettingsScreen() {
       const { latitude, longitude } = loc.coords;
       setMapRegion({ latitude, longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 });
       setSelectedCoord({ lat: latitude, lng: longitude });
-    } catch (e) {
-      console.log('Location error:', e);
+    } catch {
+      // ignore location failure
     }
   };
 
@@ -101,12 +120,11 @@ export default function LocationsSettingsScreen() {
       const res = await fetchWithAuth('/user');
       if (res.ok) {
         const data = await res.json();
-        if (data.preferences?.savedLocations) {
-          setLocations(data.preferences.savedLocations);
-        }
+        if (data.preferences?.savedLocations) setLocations(data.preferences.savedLocations);
+        if (data.settings?.timezone) setSavedTimezone(data.settings.timezone);
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // ignore
     } finally {
       setLoading(false);
     }
@@ -119,11 +137,32 @@ export default function LocationsSettingsScreen() {
     });
   }, []);
 
-  const persist = async (list: SavedLocation[]) => {
+  const syncTimezone = async () => {
+    setSyncingTz(true);
+    try {
+      const res = await fetchWithAuth('/user', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: { timezone: deviceTimezone } }),
+      });
+      if (res.ok) {
+        setSavedTimezone(deviceTimezone);
+      } else {
+        Alert.alert('Error', 'Could not update timezone.');
+      }
+    } catch {
+      Alert.alert('Error', 'Network request failed.');
+    } finally {
+      setSyncingTz(false);
+    }
+  };
+
+  const persistLocations = async (list: SavedLocation[]) => {
     setSaving(true);
     try {
       const res = await fetchWithAuth('/user', {
         method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preferences: { savedLocations: list } }),
       });
       if (!res.ok) throw new Error();
@@ -131,7 +170,7 @@ export default function LocationsSettingsScreen() {
       setIsAdding(false);
       setNewName('');
     } catch {
-      Alert.alert('Error', 'Could not save. Check your connection and try again.');
+      Alert.alert('Error', 'Could not save location.');
     } finally {
       setSaving(false);
     }
@@ -139,26 +178,33 @@ export default function LocationsSettingsScreen() {
 
   const handleAdd = () => {
     if (!newName.trim()) {
-      Alert.alert('Name required', 'Give this location a name like "Home" or "Office".');
+      Alert.alert('Name required', 'Enter a name like "Home" or "Office".');
       return;
     }
     if (!selectedCoord) {
-      Alert.alert('No location', 'Could not get your location. Please grant location permission.');
+      Alert.alert('Location unavailable', 'Enable location access to pin this zone.');
       return;
     }
-    persist([...locations, {
-      name: newName.trim(),
-      lat: selectedCoord.lat,
-      lng: selectedCoord.lng,
-      radius: 150,
-      voiceAssistantEnabled: voiceEnabled,
-    }]);
+    void persistLocations([
+      ...locations,
+      {
+        name: newName.trim(),
+        lat: selectedCoord.lat,
+        lng: selectedCoord.lng,
+        radius: 150,
+        voiceAssistantEnabled: voiceEnabled,
+      },
+    ]);
   };
 
   const handleDelete = (index: number) => {
-    Alert.alert('Remove Location', `Delete "${locations[index].name}"?`, [
+    Alert.alert('Remove Zone', `Delete "${locations[index].name}"?`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => persist(locations.filter((_, i) => i !== index)) },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => void persistLocations(locations.filter((_, i) => i !== index)),
+      },
     ]);
   };
 
@@ -166,264 +212,377 @@ export default function LocationsSettingsScreen() {
     const updated = locations.map((l, i) =>
       i === index ? { ...l, voiceAssistantEnabled: !l.voiceAssistantEnabled } : l
     );
-    persist(updated);
+    void persistLocations(updated);
   };
 
-  const resetForm = () => {
-    setIsAdding(false);
-    setNewName('');
-    setMapError(false);
-  };
-
-  // ─── Map renderer with error guard ────────────────────────────────────────
   const renderMap = () => {
     if (!MapView || mapError) {
       return (
         <View style={styles.mapFallback}>
-          <AlertCircle size={28} color={C.muted} />
-          <Text style={styles.mapFallbackTitle}>Map unavailable</Text>
-          <Text style={styles.mapFallbackSub}>
-            {!MapView
-              ? 'Maps module not found. Rebuild the app.'
-              : 'Map failed to load. Your GPS location has been used automatically.'}
+          <AlertCircle size={22} color={C.muted} />
+          <Text style={styles.mapFallbackText}>
+            {selectedCoord
+              ? `Using GPS: ${selectedCoord.lat.toFixed(4)}, ${selectedCoord.lng.toFixed(4)}`
+              : 'Map preview unavailable'}
           </Text>
-          {selectedCoord && (
-            <View style={styles.coordChip}>
-              <MapPin size={13} color={C.primary} />
-              <Text style={styles.coordText}>
-                {selectedCoord.lat.toFixed(5)}, {selectedCoord.lng.toFixed(5)}
-              </Text>
-            </View>
-          )}
         </View>
       );
     }
-
     return (
       <MapErrorBoundary onError={() => setMapError(true)}>
-        <View style={styles.mapContainer}>
+        <View style={styles.mapWrap}>
           <MapView
             provider={PROVIDER_DEFAULT}
-            style={styles.map}
+            style={{ width: '100%', height: 170 }}
             region={mapRegion}
             onRegionChangeComplete={setMapRegion}
-            onPress={(e: any) => setSelectedCoord({
-              lat: e.nativeEvent.coordinate.latitude,
-              lng: e.nativeEvent.coordinate.longitude,
-            })}
-            onMapReady={() => setMapError(false)}
+            onPress={(e: any) =>
+              setSelectedCoord({
+                lat: e.nativeEvent.coordinate.latitude,
+                lng: e.nativeEvent.coordinate.longitude,
+              })
+            }
             onError={() => setMapError(true)}
           >
-            {selectedCoord && (
+            {selectedCoord ? (
               <Marker
                 coordinate={{ latitude: selectedCoord.lat, longitude: selectedCoord.lng }}
-                pinColor={C.primary}
+                pinColor={C.amber}
               />
-            )}
+            ) : null}
           </MapView>
-          <View style={styles.mapOverlay}>
-            <Text style={styles.mapOverlayText}>Tap to drop pin</Text>
-          </View>
         </View>
       </MapErrorBoundary>
     );
   };
 
-  // ─── Render ────────────────────────────────────────────────────────────────
+  const tzMatches = savedTimezone === deviceTimezone;
+
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Header */}
+    <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-          <ChevronLeft size={24} color={C.text} />
+        <TouchableOpacity
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(stack)/settings' as any)
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={styles.backBtn}
+        >
+          <ArrowLeft size={20} color={C.text} />
         </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.headerTitle}>Locations</Text>
-          <Text style={styles.headerSub}>Geofenced voice assistant zones</Text>
-        </View>
+        <Text style={styles.headerTitle}>Locations &amp; Timezone</Text>
+        <TouchableOpacity
+          onPress={() => setIsAdding((v) => !v)}
+          style={styles.addHeaderBtn}
+        >
+          <Plus size={14} color={palette.neutral[950]} />
+          <Text style={styles.addHeaderText}>{isAdding ? 'Close' : 'Add Zone'}</Text>
+        </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-
-        {/* Info card */}
-        <View style={styles.infoCard}>
-          <Mic size={15} color={C.primary} style={{ marginRight: 10, marginTop: 1 }} />
-          <Text style={styles.infoText}>
-            AI responses will be spoken aloud and the mic will auto-activate only when you&apos;re within a saved location that has Voice Assistant enabled.
-          </Text>
+      {loading ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator color={C.amber} />
         </View>
-
-        {loading ? (
-          <ActivityIndicator size="large" color={C.primary} style={{ marginTop: 60 }} />
-
-        ) : isAdding ? (
-          /* ── ADD FORM ── */
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>New Location</Text>
-
-            <Text style={styles.fieldLabel}>Name</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Home, Office, Gym"
-              placeholderTextColor={C.muted}
-              value={newName}
-              onChangeText={setNewName}
-              autoFocus
-            />
-
-            <Text style={styles.fieldLabel}>Pin on Map</Text>
-            {renderMap()}
-
-            {/* Current coords readout */}
-            {selectedCoord && !mapError && (
-              <View style={styles.coordChip}>
-                <MapPin size={13} color={C.primary} />
-                <Text style={styles.coordText}>
-                  {selectedCoord.lat.toFixed(5)}, {selectedCoord.lng.toFixed(5)}
-                </Text>
+      ) : (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          {/* Timezone Card */}
+          <Text style={styles.sectionEyebrow}>TIMEZONE</Text>
+          <View style={styles.card}>
+            <View style={styles.tzRow}>
+              <View style={styles.tzIconBox}>
+                <Globe size={18} color={C.amber} />
               </View>
-            )}
-
-            {/* Voice toggle */}
-            <View style={styles.toggleRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleLabel}>Voice Assistant</Text>
-                <Text style={styles.toggleSub}>Speak responses aloud & auto-listen here</Text>
-              </View>
-              <Switch
-                value={voiceEnabled}
-                onValueChange={setVoiceEnabled}
-                trackColor={{ false: C.border, true: C.primary }}
-                thumbColor="#FFF"
-              />
-            </View>
-
-            {/* Buttons */}
-            <View style={styles.btnRow}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={resetForm} disabled={saving}>
-                <Text style={styles.cancelText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={handleAdd} disabled={saving}>
-                {saving
-                  ? <ActivityIndicator size="small" color="#FFF" />
-                  : <Text style={styles.saveText}>Save</Text>
-                }
-              </TouchableOpacity>
-            </View>
-          </View>
-
-        ) : (
-          /* ── LIST ── */
-          <View style={{ gap: 10 }}>
-            {locations.length === 0 && (
-              <View style={styles.emptyState}>
-                <MapPin size={44} color={C.muted} />
-                <Text style={styles.emptyTitle}>No locations saved</Text>
-                <Text style={styles.emptySub}>
-                  Add a location to enable the geofenced voice assistant.
+                <Text style={styles.tzValue}>{savedTimezone}</Text>
+                <Text style={styles.tzSub}>
+                  {tzMatches ? 'Synced with this device' : `Device: ${deviceTimezone}`}
                 </Text>
               </View>
-            )}
-
-            {locations.map((loc, idx) => (
-              <View key={idx} style={styles.locCard}>
-                <View style={styles.locIconWrap}>
-                  <MapPin size={18} color={loc.voiceAssistantEnabled ? C.primary : C.muted} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.locName}>{loc.name}</Text>
-                  <Text style={styles.locCoords}>
-                    {loc.lat.toFixed(4)}, {loc.lng.toFixed(4)} · {loc.radius}m
-                  </Text>
-                </View>
-                <View style={styles.locActions}>
-                  <TouchableOpacity
-                    style={[styles.voiceBtn, loc.voiceAssistantEnabled && styles.voiceBtnOn]}
-                    onPress={() => toggleVoice(idx)}
-                  >
-                    <Mic size={14} color={loc.voiceAssistantEnabled ? C.primary : C.muted} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.deleteBtn}
-                    onPress={() => handleDelete(idx)}
-                  >
-                    <Trash2 size={16} color="#EF4444" />
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))}
-
-            <TouchableOpacity style={styles.addBtn} onPress={() => setIsAdding(true)}>
-              <Plus size={20} color={C.text} />
-              <Text style={styles.addText}>Add Location</Text>
-            </TouchableOpacity>
+              {!tzMatches ? (
+                <TouchableOpacity
+                  onPress={() => void syncTimezone()}
+                  disabled={syncingTz}
+                  style={styles.syncPill}
+                >
+                  {syncingTz ? (
+                    <ActivityIndicator size="small" color={C.amber} />
+                  ) : (
+                    <Text style={styles.syncPillText}>Sync</Text>
+                  )}
+                </TouchableOpacity>
+              ) : (
+                <Text style={styles.syncedLabel}>Synced</Text>
+              )}
+            </View>
           </View>
-        )}
-      </ScrollView>
+
+          {/* Add Zone Form */}
+          {isAdding ? (
+            <View style={styles.card}>
+              <Text style={styles.formTitle}>New Saved Zone</Text>
+              <TextInput
+                value={newName}
+                onChangeText={setNewName}
+                placeholder="Name (e.g. Home, Office, Gym)"
+                placeholderTextColor={C.muted}
+                style={styles.input}
+              />
+              {renderMap()}
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowTitle}>Allow Ambient Voice</Text>
+                  <Text style={styles.rowSub}>Enable hands-free voice when inside this zone</Text>
+                </View>
+                <Switch
+                  value={voiceEnabled}
+                  onValueChange={setVoiceEnabled}
+                  trackColor={{ false: '#25262E', true: C.amber }}
+                  thumbColor="#F7F5F0"
+                />
+              </View>
+              <TouchableOpacity
+                onPress={handleAdd}
+                disabled={saving}
+                style={styles.saveBtn}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color={palette.neutral[950]} />
+                ) : (
+                  <Text style={styles.saveBtnText}>Save Zone</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {/* Saved Zones */}
+          <Text style={styles.sectionEyebrow}>SAVED ZONES ({locations.length})</Text>
+          {locations.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <MapPin size={22} color={C.muted} />
+              <Text style={styles.emptyTitle}>No saved zones yet</Text>
+              <Text style={styles.emptySub}>
+                Add Home, Office, or Gym so Aven adapts reminders and voice context by place.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.groupedCard}>
+              {locations.map((loc, idx) => (
+                <View
+                  key={`${loc.name}-${idx}`}
+                  style={[styles.zoneRow, idx < locations.length - 1 && styles.zoneRowBorder]}
+                >
+                  <View style={styles.zoneIconBox}>
+                    <MapPin size={16} color={C.amber} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.zoneName}>{loc.name}</Text>
+                    <Text style={styles.zoneMeta}>
+                      {loc.radius || 150}m radius · {loc.voiceAssistantEnabled ? 'Voice on' : 'Voice off'}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => toggleVoice(idx)}
+                    style={[
+                      styles.iconPill,
+                      loc.voiceAssistantEnabled && styles.iconPillActive,
+                    ]}
+                  >
+                    <Mic size={14} color={loc.voiceAssistantEnabled ? C.amber : C.muted} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => handleDelete(idx)}
+                    style={styles.deleteBtn}
+                  >
+                    <Trash2 size={15} color={C.error} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container:      { flex: 1, backgroundColor: '#111113' },
-
-  // Header
-  header:         { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: '#27272A' },
-  backBtn:        { width: 36, height: 36, borderRadius: 18, backgroundColor: '#18181B', alignItems: 'center', justifyContent: 'center', marginRight: 14 },
-  headerTitle:    { fontSize: 20, fontWeight: '900', color: '#FFFDFC' },
-  headerSub:      { fontSize: 12, color: 'rgba(255,253,252,0.4)', marginTop: 1 },
-
-  scroll:         { padding: 20, paddingBottom: 120 },
-
-  // Info card
-  infoCard:       { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: 'rgba(232,65,74,0.08)', borderWidth: 1, borderColor: 'rgba(232,65,74,0.2)', borderRadius: 16, padding: 14, marginBottom: 24 },
-  infoText:       { flex: 1, color: 'rgba(255,253,252,0.65)', fontSize: 13, lineHeight: 19 },
-
-  // Form
-  formCard:       { backgroundColor: '#18181B', borderRadius: 20, padding: 20, borderWidth: 1, borderColor: '#27272A' },
-  formTitle:      { fontSize: 18, fontWeight: '900', color: '#FFFDFC', marginBottom: 16 },
-  fieldLabel:     { fontSize: 11, fontWeight: '800', color: 'rgba(255,253,252,0.45)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, marginTop: 16 },
-  input:          { backgroundColor: '#111113', color: '#FFFDFC', padding: 14, borderRadius: 12, fontSize: 16, borderWidth: 1, borderColor: '#27272A' },
-
-  // Map
-  mapContainer:   { height: 220, borderRadius: 14, overflow: 'hidden', position: 'relative' },
-  map:            { width: '100%', height: '100%' },
-  mapOverlay:     { position: 'absolute', bottom: 8, left: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 8, padding: 6, alignItems: 'center' },
-  mapOverlayText: { color: 'rgba(255,255,255,0.75)', fontSize: 12 },
-  mapFallback:    { backgroundColor: '#111113', borderRadius: 14, padding: 28, alignItems: 'center', borderWidth: 1, borderColor: '#27272A' },
-  mapFallbackTitle:{ color: '#FFFDFC', fontSize: 15, fontWeight: '700', marginTop: 10, marginBottom: 6 },
-  mapFallbackSub: { color: 'rgba(255,253,252,0.4)', fontSize: 13, textAlign: 'center', lineHeight: 18 },
-  coordChip:      { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, backgroundColor: 'rgba(232,65,74,0.1)', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, alignSelf: 'flex-start' },
-  coordText:      { color: '#E8414A', fontSize: 12, fontWeight: '600' },
-
-  // Toggle
-  toggleRow:      { flexDirection: 'row', alignItems: 'center', marginTop: 20, marginBottom: 22, backgroundColor: '#111113', borderRadius: 14, padding: 14, borderWidth: 1, borderColor: '#27272A' },
-  toggleLabel:    { color: '#FFFDFC', fontSize: 15, fontWeight: '700' },
-  toggleSub:      { color: 'rgba(255,253,252,0.4)', fontSize: 12, marginTop: 2 },
-
-  // Buttons
-  btnRow:         { flexDirection: 'row', gap: 10 },
-  cancelBtn:      { flex: 1, padding: 15, borderRadius: 12, backgroundColor: '#27272A', alignItems: 'center' },
-  saveBtn:        { flex: 1, padding: 15, borderRadius: 12, backgroundColor: '#E8414A', alignItems: 'center' },
-  cancelText:     { color: '#FFFDFC', fontSize: 15, fontWeight: '700' },
-  saveText:       { color: '#FFF', fontSize: 15, fontWeight: '700' },
-
-  // Empty state
-  emptyState:     { alignItems: 'center', paddingVertical: 56 },
-  emptyTitle:     { color: '#FFFDFC', fontSize: 18, fontWeight: '700', marginTop: 16, marginBottom: 8 },
-  emptySub:       { color: 'rgba(255,253,252,0.4)', fontSize: 14, textAlign: 'center', lineHeight: 20, paddingHorizontal: 20 },
-
-  // Location card
-  locCard:        { flexDirection: 'row', alignItems: 'center', backgroundColor: '#18181B', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: '#27272A' },
-  locIconWrap:    { width: 38, height: 38, borderRadius: 11, backgroundColor: 'rgba(232,65,74,0.1)', alignItems: 'center', justifyContent: 'center', marginRight: 12 },
-  locName:        { fontSize: 15, fontWeight: '700', color: '#FFFDFC' },
-  locCoords:      { fontSize: 11, color: 'rgba(255,253,252,0.4)', marginTop: 3 },
-  locActions:     { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  voiceBtn:       { width: 32, height: 32, borderRadius: 9, backgroundColor: '#27272A', alignItems: 'center', justifyContent: 'center' },
-  voiceBtnOn:     { backgroundColor: 'rgba(232,65,74,0.15)' },
-  deleteBtn:      { width: 32, height: 32, borderRadius: 9, backgroundColor: 'rgba(239,68,68,0.1)', alignItems: 'center', justifyContent: 'center' },
-
-  // Add button
-  addBtn:         { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, backgroundColor: '#18181B', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#27272A' },
-  addText:        { color: '#FFFDFC', fontSize: 15, fontWeight: '700' },
+  root: { flex: 1, backgroundColor: C.bg },
+  loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  headerTitle: { flex: 1, color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3 },
+  addHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: C.amber,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  addHeaderText: { color: palette.neutral[950], fontSize: 12, fontWeight: '700' },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 18, paddingBottom: 110 },
+  sectionEyebrow: {
+    color: C.muted,
+    fontSize: 10.5,
+    fontFamily: MONO_FONT,
+    letterSpacing: 1.4,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  card: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    padding: 15,
+    marginBottom: 20,
+  },
+  tzRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  tzIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: C.amberBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tzValue: { color: C.text, fontSize: 14.5, fontFamily: MONO_FONT, fontWeight: '700' },
+  tzSub: { color: C.muted, fontSize: 12, marginTop: 2 },
+  syncPill: {
+    backgroundColor: C.amberBg,
+    borderWidth: 1,
+    borderColor: C.amberBorder,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  syncPillText: { color: C.amber, fontSize: 12, fontWeight: '700' },
+  syncedLabel: { color: C.sage, fontSize: 12, fontFamily: MONO_FONT, fontWeight: '600' },
+  formTitle: { color: C.text, fontSize: 15, fontWeight: '700', marginBottom: 12 },
+  input: {
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    height: 44,
+    color: C.text,
+    fontSize: 14.5,
+    marginBottom: 12,
+  },
+  mapWrap: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: C.border,
+    marginBottom: 12,
+  },
+  mapFallback: {
+    height: 92,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 12,
+  },
+  mapFallbackText: { color: C.muted, fontSize: 12, fontFamily: MONO_FONT },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  rowTitle: { color: C.text, fontSize: 14, fontWeight: '600' },
+  rowSub: { color: C.muted, fontSize: 11.5, marginTop: 2 },
+  saveBtn: {
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: C.amber,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBtnText: { color: palette.neutral[950], fontSize: 14, fontWeight: '700' },
+  groupedCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  zoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    gap: 10,
+  },
+  zoneRowBorder: { borderBottomWidth: 1, borderBottomColor: C.border },
+  zoneIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: C.amberBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  zoneName: { color: C.text, fontSize: 14.5, fontWeight: '600' },
+  zoneMeta: { color: C.muted, fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 2 },
+  iconPill: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconPillActive: {
+    backgroundColor: C.amberBg,
+    borderColor: C.amberBorder,
+  },
+  deleteBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: 'rgba(224,90,90,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    padding: 26,
+    alignItems: 'center',
+  },
+  emptyTitle: { color: C.text, fontSize: 15, fontWeight: '700', marginTop: 10 },
+  emptySub: {
+    color: C.muted,
+    fontSize: 12.5,
+    textAlign: 'center',
+    marginTop: 5,
+    lineHeight: 18,
+  },
 });

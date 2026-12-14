@@ -1,5 +1,14 @@
 import React from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Linking, StyleSheet, Image } from 'react-native';
+import {
+  Image,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { isSafeExternalUrl } from '../../utils/urlSafety';
 import { stripThinkTags } from '../../utils/thinkFilter';
 
@@ -10,26 +19,41 @@ export function safeOpenUrl(rawUrl: unknown): void {
   Linking.openURL(rawUrl.trim()).catch(() => {});
 }
 
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 interface MobileMarkdownProps {
   content: string;
 }
+
+type MarkdownBlock =
+  | { type: 'header'; data: { level: number; text: string } }
+  | { type: 'table'; data: string[] }
+  | { type: 'quote'; data: string }
+  | { type: 'list'; data: { ordered: boolean; items: string[] } }
+  | { type: 'code'; data: { language: string; code: string } }
+  | { type: 'hr' }
+  | { type: 'carousel'; data: any[] }
+  | { type: 'text'; data: string };
 
 export function MobileMarkdown({ content }: MobileMarkdownProps) {
   const sanitizedContent = stripThinkTags(content);
   if (!sanitizedContent) return null;
 
-  // Split into raw lines and group into logical blocks (tables, lists, headers, paragraphs, carousel)
   const lines = sanitizedContent.split('\n');
-  const blocks: Array<{ type: 'header' | 'table' | 'quote' | 'list' | 'text' | 'carousel'; data: any }> = [];
+  const blocks: MarkdownBlock[] = [];
 
   let currentTable: string[] = [];
-  let currentList: string[] = [];
+  let currentList: { ordered: boolean; items: string[] } | null = null;
   let currentQuote: string[] = [];
 
   const flushList = () => {
-    if (currentList.length > 0) {
-      blocks.push({ type: 'list', data: [...currentList] });
-      currentList = [];
+    if (currentList && currentList.items.length > 0) {
+      blocks.push({ type: 'list', data: currentList });
+      currentList = null;
     }
   };
 
@@ -48,34 +72,53 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
+    const rawLine = lines[i];
+    const line = rawLine.trim();
 
-    // Carousel block detection: starts with ```lifeos-carousel or ```carousel
-    if (line.startsWith('```') && (line.includes('carousel') || line.includes('lifeos-carousel'))) {
+    // Fenced code or carousel block detection
+    if (line.startsWith('```')) {
       flushList();
       flushQuote();
       flushTable();
+      const langTag = line.slice(3).trim().toLowerCase();
+      const isCarousel = langTag.includes('carousel') || langTag.includes('lifeos-carousel');
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
         codeLines.push(lines[i]);
         i++;
       }
-      try {
-        const parsed = JSON.parse(codeLines.join('\n').trim());
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          blocks.push({ type: 'carousel', data: parsed });
-          continue;
+      if (isCarousel) {
+        try {
+          const parsed = JSON.parse(codeLines.join('\n').trim());
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            blocks.push({ type: 'carousel', data: parsed });
+            continue;
+          }
+        } catch {
+          // Fall through to code block if invalid JSON
         }
-      } catch (_) {}
+      }
+      blocks.push({
+        type: 'code',
+        data: { language: langTag || 'code', code: codeLines.join('\n') },
+      });
       continue;
     }
 
-    // Table detection: starts and ends with '|'
+    // Horizontal rule
+    if (/^(?:---+|\*\*\*+|___+)$/.test(line)) {
+      flushList();
+      flushQuote();
+      flushTable();
+      blocks.push({ type: 'hr' });
+      continue;
+    }
+
+    // Table detection
     if (line.startsWith('|') && line.endsWith('|')) {
       flushList();
       flushQuote();
-      // Skip markdown separator row like |:---|:---:|
       if (!/^\|(?:\s*:?-+:?\s*\|)+$/.test(line)) {
         currentTable.push(line);
       }
@@ -85,7 +128,7 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
     }
 
     // Header detection
-    if (line.startsWith('#')) {
+    if (/^#{1,6}\s+/.test(line)) {
       flushList();
       flushQuote();
       const level = (line.match(/^#+/) || ['#'])[0].length;
@@ -103,13 +146,27 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
       flushQuote();
     }
 
-    // List item detection
+    // Unordered list item
     if (/^[-*•]\s+/.test(line)) {
-      currentList.push(line.replace(/^[-*•]\s+/, ''));
+      if (!currentList || currentList.ordered) {
+        flushList();
+        currentList = { ordered: false, items: [] };
+      }
+      currentList.items.push(line.replace(/^[-*•]\s+/, ''));
       continue;
-    } else {
-      flushList();
     }
+
+    // Ordered list item
+    if (/^\d+\.\s+/.test(line)) {
+      if (!currentList || !currentList.ordered) {
+        flushList();
+        currentList = { ordered: true, items: [] };
+      }
+      currentList.items.push(line.replace(/^\d+\.\s+/, ''));
+      continue;
+    }
+
+    flushList();
 
     if (line.length > 0) {
       blocks.push({ type: 'text', data: line });
@@ -120,11 +177,9 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
   flushList();
   flushQuote();
 
-  // Helper to parse inline markdown (bold, links)
   const renderInlineFormatted = (text: string, baseStyle: any = {}) => {
-    // Regex for [Link Text](URL) and **bold**
     const parts: React.ReactNode[] = [];
-    const regex = /(\[.*?\]\(.*?\)|\*\*.*?\*\*)/g;
+    const regex = /(\[[^\]]+\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     let lastIdx = 0;
     let match: RegExpExecArray | null;
 
@@ -149,7 +204,7 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
               <Text
                 key={`link-${match.index}`}
                 onPress={() => safeOpenUrl(url)}
-                style={[baseStyle, { color: '#D98B2B', fontWeight: '700', textDecorationLine: 'underline' }]}
+                style={[baseStyle, { color: '#ffb86c', fontWeight: '600', textDecorationLine: 'underline' }]}
               >
                 {label}
               </Text>
@@ -160,11 +215,22 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
             )
           );
         }
-      } else if (token.startsWith('**') && token.endsWith('**')) {
-        const boldText = token.slice(2, -2);
+      } else if (token.startsWith('`') && token.endsWith('`')) {
         parts.push(
-          <Text key={`bold-${match.index}`} style={[baseStyle, { fontWeight: '800', color: '#FFFDFC' }]}>
-            {boldText}
+          <Text key={`code-${match.index}`} style={[baseStyle, styles.inlineCode]}>
+            {token.slice(1, -1)}
+          </Text>
+        );
+      } else if (token.startsWith('**') && token.endsWith('**')) {
+        parts.push(
+          <Text key={`bold-${match.index}`} style={[baseStyle, { fontWeight: '600', color: '#F7F5F0' }]}>
+            {token.slice(2, -2)}
+          </Text>
+        );
+      } else if (token.startsWith('*') && token.endsWith('*')) {
+        parts.push(
+          <Text key={`em-${match.index}`} style={[baseStyle, { fontStyle: 'italic' }]}>
+            {token.slice(1, -1)}
           </Text>
         );
       }
@@ -186,25 +252,44 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
   return (
     <View style={styles.container}>
       {blocks.map((block, idx) => {
+        if (block.type === 'hr') {
+          return <View key={idx} style={styles.hr} />;
+        }
+
         if (block.type === 'header') {
           const isH1 = block.data.level === 1;
           const isH2 = block.data.level === 2;
           return (
-            <View key={idx} style={{ marginTop: idx === 0 ? 0 : 12, marginBottom: 6 }}>
-              <Text style={{
-                color: '#FFFDFC',
-                fontSize: isH1 ? 18 : isH2 ? 16 : 15,
-                fontWeight: '900',
-                letterSpacing: 0.2,
-              }}>
+            <View key={idx} style={{ marginTop: idx === 0 ? 2 : 14, marginBottom: 6 }}>
+              <Text
+                style={{
+                  color: '#F7F5F0',
+                  fontSize: isH1 ? 18 : isH2 ? 16.5 : 15,
+                  fontWeight: '700',
+                  letterSpacing: -0.2,
+                }}
+              >
                 {block.data.text}
               </Text>
             </View>
           );
         }
 
+        if (block.type === 'code') {
+          return (
+            <View key={idx} style={styles.codeCard}>
+              <View style={styles.codeHeader}>
+                <Text style={styles.codeLang}>{block.data.language}</Text>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.codeScroll}>
+                <Text style={styles.codeBody}>{block.data.code}</Text>
+              </ScrollView>
+            </View>
+          );
+        }
+
         if (block.type === 'table') {
-          const tableLines: string[] = block.data;
+          const tableLines = block.data;
           if (tableLines.length === 0) return null;
 
           const rows = tableLines.map((rowStr) =>
@@ -221,19 +306,18 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
             <ScrollView
               key={idx}
               horizontal
-              showsHorizontalScrollIndicator={true}
+              showsHorizontalScrollIndicator
               style={styles.tableScroll}
               contentContainerStyle={styles.tableContainer}
             >
               <View style={styles.tableCard}>
-                {/* Header Row */}
                 <View style={styles.tableHeaderRow}>
                   {headers.map((h, hIdx) => (
                     <View
                       key={hIdx}
                       style={[
                         styles.tableHeaderCell,
-                        hIdx === 0 && { minWidth: 170, alignItems: 'flex-start' },
+                        hIdx === 0 && { minWidth: 150, alignItems: 'flex-start' },
                         hIdx === headers.length - 1 && { borderRightWidth: 0 },
                       ]}
                     >
@@ -242,7 +326,6 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
                   ))}
                 </View>
 
-                {/* Data Rows */}
                 {dataRows.map((r, rIdx) => (
                   <View
                     key={rIdx}
@@ -257,11 +340,13 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
                         key={cIdx}
                         style={[
                           styles.tableDataCell,
-                          cIdx === 0 && { minWidth: 170, alignItems: 'flex-start' },
+                          cIdx === 0 && { minWidth: 150, alignItems: 'flex-start' },
                           cIdx === r.length - 1 && { borderRightWidth: 0 },
                         ]}
                       >
-                        {renderInlineFormatted(cell, styles.tableCellText)}
+                        <Text style={styles.tableCellText}>
+                          {renderInlineFormatted(cell, styles.tableCellText)}
+                        </Text>
                       </View>
                     ))}
                   </View>
@@ -274,19 +359,25 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
         if (block.type === 'quote') {
           return (
             <View key={idx} style={styles.quoteCard}>
-              <Text style={styles.quoteText}>{block.data}</Text>
+              <Text style={styles.quoteText}>{renderInlineFormatted(block.data, styles.quoteText)}</Text>
             </View>
           );
         }
 
         if (block.type === 'list') {
-          const items: string[] = block.data;
+          const { ordered, items } = block.data;
           return (
             <View key={idx} style={styles.listContainer}>
               {items.map((item, itemIdx) => (
                 <View key={itemIdx} style={styles.listItemRow}>
-                  <View style={styles.bulletDot} />
-                  <View style={{ flex: 1 }}>{renderInlineFormatted(item, styles.listText)}</View>
+                  {ordered ? (
+                    <Text style={styles.orderedMarker}>{itemIdx + 1}.</Text>
+                  ) : (
+                    <View style={styles.bulletDot} />
+                  )}
+                  <Text style={[styles.listText, { flex: 1 }]}>
+                    {renderInlineFormatted(item, styles.listText)}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -294,10 +385,14 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
         }
 
         if (block.type === 'carousel') {
-          const items: any[] = block.data;
+          const items = block.data;
           return (
-            <View key={idx} style={{ marginVertical: 8 }}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingRight: 8 }}>
+            <View key={idx} style={{ marginVertical: 10 }}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ paddingRight: 8 }}
+              >
                 {items.map((card, cIdx) => (
                   <View key={card.id || `${card.title}_${cIdx}`} style={styles.carouselCard}>
                     {card.imageUrl ? (
@@ -316,9 +411,13 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
 
                     <View style={styles.carouselBody}>
                       <View>
-                        <Text numberOfLines={2} style={styles.carouselTitle}>{card.title}</Text>
+                        <Text numberOfLines={2} style={styles.carouselTitle}>
+                          {card.title}
+                        </Text>
                         {card.subtitle ? (
-                          <Text numberOfLines={1} style={styles.carouselSubtitle}>{card.subtitle}</Text>
+                          <Text numberOfLines={1} style={styles.carouselSubtitle}>
+                            {card.subtitle}
+                          </Text>
                         ) : null}
                       </View>
 
@@ -342,9 +441,8 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
           );
         }
 
-        // Paragraph text
         return (
-          <View key={idx} style={{ marginBottom: 8 }}>
+          <View key={idx} style={{ marginBottom: 10 }}>
             <Text style={styles.paragraphText}>
               {renderInlineFormatted(block.data, styles.paragraphText)}
             </Text>
@@ -359,115 +457,161 @@ const styles = StyleSheet.create({
   container: {
     width: '100%',
   },
+  hr: {
+    height: 1,
+    backgroundColor: '#23242A',
+    marginVertical: 14,
+  },
   paragraphText: {
-    color: '#ECE7E3',
-    fontSize: 13.5,
-    lineHeight: 20,
+    color: '#E6E3DC',
+    fontSize: 15,
+    lineHeight: 24.5,
     fontWeight: '400',
   },
+  inlineCode: {
+    fontFamily: MONO_FONT,
+    fontSize: 13,
+    color: '#F5E6C8',
+    backgroundColor: '#18191D',
+  },
+  codeCard: {
+    marginVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#141417',
+    borderWidth: 1,
+    borderColor: '#23242A',
+    overflow: 'hidden',
+  },
+  codeHeader: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: '#18191D',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(35, 36, 42, 0.85)',
+  },
+  codeLang: {
+    color: '#85827A',
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+    textTransform: 'lowercase',
+  },
+  codeScroll: {
+    padding: 12,
+  },
+  codeBody: {
+    fontFamily: MONO_FONT,
+    fontSize: 13,
+    lineHeight: 20,
+    color: '#F7F5F0',
+  },
   listContainer: {
-    marginVertical: 4,
+    marginVertical: 6,
   },
   listItemRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    marginBottom: 6,
+    marginBottom: 7,
   },
   bulletDot: {
     width: 5,
     height: 5,
     borderRadius: 2.5,
     backgroundColor: '#D98B2B',
-    marginTop: 7,
+    marginTop: 9.5,
+    marginRight: 10,
+  },
+  orderedMarker: {
+    color: '#D98B2B',
+    fontFamily: MONO_FONT,
+    fontSize: 13,
+    fontWeight: '700',
     marginRight: 8,
+    marginTop: 2,
+    minWidth: 18,
   },
   listText: {
-    color: '#ECE7E3',
-    fontSize: 13,
-    lineHeight: 19,
+    color: '#E6E3DC',
+    fontSize: 15,
+    lineHeight: 23.5,
   },
   quoteCard: {
-    borderLeftWidth: 3,
-    borderLeftColor: '#D98B2B',
-    backgroundColor: 'rgba(217,139,43,0.08)',
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    marginVertical: 8,
+    borderLeftWidth: 2,
+    borderLeftColor: 'rgba(217, 139, 43, 0.65)',
+    paddingVertical: 4,
+    paddingLeft: 14,
+    marginVertical: 10,
   },
   quoteText: {
-    color: 'rgba(236,231,227,0.85)',
-    fontSize: 12.5,
-    fontStyle: 'italic',
-    lineHeight: 18,
+    color: '#C5C2BA',
+    fontSize: 14.5,
+    lineHeight: 22,
   },
   tableScroll: {
     marginVertical: 10,
-    borderRadius: 14,
+    borderRadius: 12,
   },
   tableContainer: {
     paddingVertical: 2,
   },
   tableCard: {
-    backgroundColor: '#161618',
-    borderRadius: 14,
+    backgroundColor: '#141417',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#2A2B2F',
+    borderColor: '#23242A',
     overflow: 'hidden',
   },
   tableHeaderRow: {
     flexDirection: 'row',
-    backgroundColor: '#1F2023',
+    backgroundColor: '#18191D',
     borderBottomWidth: 1,
-    borderBottomColor: '#2A2B2F',
+    borderBottomColor: '#23242A',
   },
   tableHeaderCell: {
     paddingVertical: 8,
     paddingHorizontal: 12,
     minWidth: 95,
     borderRightWidth: 1,
-    borderRightColor: '#2A2B2F',
+    borderRightColor: '#23242A',
     alignItems: 'center',
     justifyContent: 'center',
   },
   tableHeaderText: {
-    color: '#FFFDFC',
-    fontSize: 11,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    color: '#F5E6C8',
+    fontSize: 11.5,
+    fontWeight: '600',
+    letterSpacing: 0.3,
   },
   tableDataRow: {
     flexDirection: 'row',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(42,43,47,0.6)',
+    borderBottomColor: 'rgba(35, 36, 42, 0.8)',
   },
   tableDataCell: {
     paddingVertical: 8,
     paddingHorizontal: 12,
     minWidth: 95,
     borderRightWidth: 1,
-    borderRightColor: 'rgba(42,43,47,0.6)',
+    borderRightColor: 'rgba(35, 36, 42, 0.8)',
     justifyContent: 'center',
   },
   tableCellText: {
-    color: '#ECE7E3',
-    fontSize: 12,
-    lineHeight: 16,
+    color: '#D8D5CD',
+    fontSize: 13,
+    lineHeight: 18,
   },
   carouselCard: {
     width: 195,
-    backgroundColor: '#1F2023',
+    backgroundColor: '#17171A',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#2A2B2F',
+    borderColor: '#23242A',
     marginRight: 10,
     overflow: 'hidden',
   },
   carouselImageContainer: {
     width: '100%',
     height: 110,
-    backgroundColor: '#161618',
+    backgroundColor: '#141417',
     position: 'relative',
   },
   carouselImage: {
@@ -481,14 +625,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
-    backgroundColor: 'rgba(22, 22, 24, 0.85)',
+    backgroundColor: 'rgba(17, 17, 19, 0.86)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   carouselPlatformText: {
-    color: '#FFFDFC',
+    color: '#F7F5F0',
     fontSize: 9.5,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   carouselEtaBadge: {
     position: 'absolute',
@@ -497,10 +641,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
-    backgroundColor: 'rgba(232, 65, 74, 0.9)',
+    backgroundColor: '#D98B2B',
   },
   carouselEtaText: {
-    color: '#FFFDFC',
+    color: '#111113',
     fontSize: 9.5,
     fontWeight: '800',
   },
@@ -510,13 +654,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   carouselTitle: {
-    color: '#FFFDFC',
-    fontSize: 12,
+    color: '#F7F5F0',
+    fontSize: 12.5,
     fontWeight: '700',
     lineHeight: 16,
   },
   carouselSubtitle: {
-    color: 'rgba(236,231,227,0.5)',
+    color: '#85827A',
     fontSize: 10.5,
     marginTop: 2,
   },
@@ -527,21 +671,21 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingTop: 6,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(42,43,47,0.6)',
+    borderTopColor: 'rgba(35, 36, 42, 0.8)',
   },
   carouselPrice: {
-    color: '#FFFDFC',
+    color: '#F7F5F0',
     fontSize: 13.5,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   carouselButton: {
-    backgroundColor: '#E8414A',
-    paddingHorizontal: 8,
+    backgroundColor: '#D98B2B',
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 8,
   },
   carouselButtonText: {
-    color: '#FFFDFC',
+    color: '#111113',
     fontSize: 10.5,
     fontWeight: '700',
   },

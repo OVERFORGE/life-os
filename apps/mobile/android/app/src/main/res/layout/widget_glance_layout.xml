@@ -7,7 +7,7 @@
     android:orientation="vertical"
     android:padding="15dp">
 
-    <!-- Header Row: Brand, Status Dot & Mode Badge -->
+    <!-- Header Row: Brand, Status Dot, Mode Badge & Compact Aven Summon -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -18,7 +18,7 @@
             android:id="@+id/widget_status_dot"
             android:layout_width="8dp"
             android:layout_height="8dp"
-            android:src="@drawable/widget_dot_gray"
+            android:src="@drawable/widget_dot_sage"
             android:contentDescription="Status indicator" />
 
         <TextView
@@ -40,8 +40,42 @@
             android:background="@drawable/widget_badge_bg_muted"
             android:fontFamily="sans-serif-medium"
             android:text="CLEAR"
-            android:textColor="#88888E"
+            android:textColor="#6B8E7B"
             android:textSize="10sp" />
+
+        <LinearLayout
+            android:id="@+id/widget_aven_voice_button"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginLeft="8dp"
+            android:gravity="center"
+            android:background="@drawable/widget_button_bg"
+            android:contentDescription="Summon Voice Aven">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:src="@drawable/ic_aven_mic"
+                android:contentDescription="" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_aven_text_button"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginLeft="6dp"
+            android:gravity="center"
+            android:background="@drawable/widget_button_bg"
+            android:contentDescription="Summon Text Aven">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:src="@drawable/ic_action_message"
+                android:contentDescription="" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Content Section: Mutually Exclusive State Containers -->
@@ -250,7 +284,7 @@
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- Bottom Action Row: Controls (>=48dp targets) & Aven Summon -->
+    <!-- Bottom Action Row: Full-width Controls (>=48dp targets) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -259,7 +293,7 @@
 
         <LinearLayout
             android:id="@+id/container_action_controls"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -271,6 +305,8 @@
                 android:layout_height="48dp"
                 android:minWidth="48dp"
                 android:minHeight="48dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginRight="8dp"
                 android:gravity="center"
                 android:orientation="horizontal"
                 android:background="@drawable/widget_btn_obsidian_accent"
@@ -305,7 +341,7 @@
                 android:minHeight="48dp"
                 android:gravity="center"
                 android:orientation="horizontal"
-                android:background="@drawable/widget_btn_crimson"
+                android:background="@drawable/widget_btn_amber"
                 android:contentDescription="Complete active task"
                 android:paddingStart="12dp"
                 android:paddingEnd="14dp"
@@ -356,65 +392,17 @@
                 android:minHeight="48dp"
                 android:minWidth="48dp"
                 android:gravity="center"
-                android:layout_marginStart="6dp"
-                android:layout_marginLeft="6dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginLeft="8dp"
                 android:background="@drawable/widget_btn_neutral"
                 android:contentDescription="Extend task 15 minutes"
                 android:fontFamily="sans-serif-medium"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
                 android:text="+15m"
-                android:textColor="#F6F3F1"
+                android:textColor="#F5E6C8"
                 android:textSize="12sp"
                 android:visibility="gone" />
-        </LinearLayout>
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1" />
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:id="@+id/widget_aven_voice_button"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:gravity="center"
-                android:background="@drawable/widget_button_bg"
-                android:contentDescription="Summon Voice Aven">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:src="@drawable/ic_aven_mic"
-                    android:contentDescription="" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/widget_aven_text_button"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:layout_marginLeft="8dp"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:gravity="center"
-                android:background="@drawable/widget_button_bg"
-                android:contentDescription="Summon Text Aven">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:src="@drawable/ic_action_message"
-                    android:contentDescription="" />
-            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

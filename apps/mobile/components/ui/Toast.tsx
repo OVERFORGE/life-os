@@ -25,10 +25,10 @@ interface ToastContextValue {
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 const TOAST_COLORS: Record<ToastType, { border: string; icon: string; bg: string }> = {
-  success: { border: '#10b981', icon: '#10b981', bg: 'rgba(16,185,129,0.08)' },
-  error:   { border: '#ef4444', icon: '#ef4444', bg: 'rgba(239,68,68,0.08)' },
-  warning: { border: '#f59e0b', icon: '#f59e0b', bg: 'rgba(245,158,11,0.08)' },
-  info:    { border: '#6366f1', icon: '#6366f1', bg: 'rgba(99,102,241,0.08)' },
+  success: { border: '#6B8E7B', icon: '#6B8E7B', bg: 'rgba(107,142,123,0.12)' },
+  error:   { border: '#E05A5A', icon: '#E05A5A', bg: 'rgba(224,90,90,0.12)' },
+  warning: { border: '#D98B2B', icon: '#D98B2B', bg: 'rgba(217,139,43,0.12)' },
+  info:    { border: '#F5E6C8', icon: '#F5E6C8', bg: 'rgba(245,230,200,0.10)' },
 };
 
 const ICONS: Record<ToastType, React.ComponentType<any>> = {
@@ -76,10 +76,10 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
         opacity,
         marginHorizontal: 16,
         marginBottom: 8,
-        backgroundColor: '#161922',
-        borderRadius: 18,
+        backgroundColor: '#17171A',
+        borderRadius: 16,
         borderWidth: 1,
-        borderColor: colors.border + '60',
+        borderColor: '#23242A',
         borderLeftWidth: 3,
         borderLeftColor: colors.border,
         padding: 16,
@@ -97,7 +97,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
       </View>
       <View style={{ flex: 1 }}>
         {item.title && (
-          <Text style={{ color: '#f3f4f6', fontWeight: '700', fontSize: 14, marginBottom: item.message ? 3 : 0 }}>
+          <Text style={{ color: '#F5E6C8', fontWeight: '700', fontSize: 14, marginBottom: item.message ? 3 : 0 }}>
             {item.title}
           </Text>
         )}

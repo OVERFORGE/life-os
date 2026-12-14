@@ -103,6 +103,7 @@ export async function registerForPushNotificationsAsync() {
 }
 
 import { fetchWithAuth } from './api';
+import { getOrCreateMobileDeviceId } from './deviceIdentity';
 
 export async function registerDevicePushTokenAsync(): Promise<string | null> {
   if (Platform.OS !== 'android' || !Device.isDevice) {
@@ -115,11 +116,13 @@ export async function registerDevicePushTokenAsync(): Promise<string | null> {
       return null;
     }
 
+    const deviceId = await getOrCreateMobileDeviceId();
     const res = await fetchWithAuth('/devices/push-token', {
       method: 'POST',
       body: JSON.stringify({
         platform: 'ANDROID',
         pushToken,
+        deviceId,
         deviceName: Device.modelName || 'Android Device',
         appVersion: '1.0.0',
       }),

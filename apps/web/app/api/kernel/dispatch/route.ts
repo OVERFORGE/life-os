@@ -187,6 +187,16 @@ export async function POST(req: NextRequest) {
       return apiSuccess(successResult);
     });
   } catch (err: any) {
+    if (
+      err?.name === "IdempotencyPayloadMismatchError" ||
+      err?.code === "IDEMPOTENCY_CONFLICT"
+    ) {
+      return apiError(
+        err.message || "Idempotency key reuse with mismatched request payload",
+        "IDEMPOTENCY_CONFLICT",
+        409
+      );
+    }
     console.error("POST /api/kernel/dispatch Error:", err);
     return apiError(err.message || "Failed to dispatch kernel action", "INTERNAL_ERROR", 500);
   }

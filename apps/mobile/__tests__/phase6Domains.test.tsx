@@ -16,6 +16,7 @@ import { getFoodId, scaledMacros, stepGrams } from '../utils/nutritionMath';
 import NutritionScanScreen from '../app/(dashboard)/nutrition/scan';
 import FoodLibraryScreen from '../app/(dashboard)/nutrition/library';
 import MemorySpaceScreen from '../app/(stack)/memory/index';
+import { buildObsidianGraphHtml } from '../components/memory/obsidianGraphHtml';
 
 const mockApiGet = jest.fn();
 const mockApiPost = jest.fn();
@@ -282,11 +283,19 @@ describe('Phase 6: Vitals, Gym, Nutrition & Memory Domains', () => {
       );
     });
 
-    await fireEvent.press(mem.getByText('Review (1)'));
+    await fireEvent.press(mem.getByText('Review · 1'));
     await waitFor(() => expect(mem.getByText('Uncertain travel note')).toBeTruthy());
-    await fireEvent.press(mem.getByText('Approve'));
+    await fireEvent.press(mem.getByText('Confirm & keep'));
     await waitFor(() => {
       expect(mockApiPost).toHaveBeenCalledWith('/memory/review/mem-q1', { decision: 'approve' });
     });
+
+    const graphHtml = buildObsidianGraphHtml({
+      nodes: [{ entityId: 'me', displayName: 'Me', kind: 'person' }],
+      edges: [],
+    });
+    expect(graphHtml).toContain('repulsion');
+    expect(graphHtml).toContain('springLen');
+    expect(graphHtml).toContain('#D98B2B');
   });
 });

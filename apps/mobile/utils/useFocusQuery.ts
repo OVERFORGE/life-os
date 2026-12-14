@@ -1,46 +1,60 @@
 import { useEffect, useRef } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
-import { usePathname } from 'expo-router';
-import { useQuery, type QueryKey, type UseQueryOptions, type UseQueryResult } from '@tanstack/react-query';
+import { useIsFocused } from '@react-navigation/native';
+import {
+  useQuery,
+  type QueryKey,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from '@tanstack/react-query';
+
+function useSafeIsFocused(): boolean {
+  try {
+    return useIsFocused();
+  } catch {
+    return true;
+  }
+}
 
 /**
- * Safe focus hook built on Expo Router's usePathname() + AppState, replacing the
- * broken useSafeFocusEffect helper without coupling to @react-navigation/native context.
+ * Safe focus hook built on React Navigation's useIsFocused() + AppState.
+ * Fires only on focus acquisition or foreground resume (never on blur).
  */
 export function useFocusCallback(callback: () => void | Promise<void> | (() => void)): void {
-  const pathname = usePathname();
+  const isFocused = useSafeIsFocused();
   const callbackRef = useRef(callback);
   callbackRef.current = callback;
+  const cleanupRef = useRef<void | (() => void)>(undefined);
 
   useEffect(() => {
-    let cleanup: void | (() => void);
-    const run = () => {
-      const result = callbackRef.current();
-      if (typeof result === 'function') {
-        cleanup = result;
-      }
-    };
-
-    run();
+    if (!isFocused) return;
+    const result = callbackRef.current();
+    if (typeof result === 'function') {
+      cleanupRef.current = result;
+    }
 
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
       if (state === 'active') {
-        run();
+        const res = callbackRef.current();
+        if (typeof res === 'function') cleanupRef.current = res;
       }
     });
 
     return () => {
       sub.remove();
-      if (typeof cleanup === 'function') {
-        cleanup();
+      if (typeof cleanupRef.current === 'function') {
+        cleanupRef.current();
+        cleanupRef.current = undefined;
       }
     };
-  }, [pathname]);
+  }, [isFocused]);
 }
 
 /**
- * TanStack Query wrapper that revalidates stale queries when returning to the screen
- * or resuming the app to foreground.
+ * TanStack Query wrapper that revalidates stale queries ONLY when:
+ * 1) the screen gains focus (false -> true transition), or
+ * 2) the app returns to foreground,
+ * AND respects options.enabled !== false without polling while idle.
  */
 export function useFocusQuery<
   TQueryFnData = unknown,
@@ -49,28 +63,37 @@ export function useFocusQuery<
   TQueryKey extends QueryKey = QueryKey,
 >(options: UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>): UseQueryResult<TData, TError> {
   const result = useQuery(options);
-  const { isStale, refetch } = result;
-  const pathname = usePathname();
-  const didMountRef = useRef(false);
+  const isFocused = useSafeIsFocused();
+  const enabled = options.enabled !== false;
+
+  const isStaleRef = useRef(result.isStale);
+  isStaleRef.current = result.isStale;
+  const refetchRef = useRef(result.refetch);
+  refetchRef.current = result.refetch;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  const prevFocusedRef = useRef(isFocused);
 
   useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
+    const wasFocused = prevFocusedRef.current;
+    prevFocusedRef.current = isFocused;
+    if (!wasFocused && isFocused && enabledRef.current && isStaleRef.current) {
+      void refetchRef.current();
     }
-    if (isStale) {
-      void refetch();
-    }
-  }, [pathname, isStale, refetch]);
+  }, [isFocused]);
 
   useEffect(() => {
+    let prevAppState = AppState.currentState;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (state === 'active' && isStale) {
-        void refetch();
+      const becameActive = prevAppState !== 'active' && state === 'active';
+      prevAppState = state;
+      if (becameActive && isFocused && enabledRef.current && isStaleRef.current) {
+        void refetchRef.current();
       }
     });
     return () => sub.remove();
-  }, [isStale, refetch]);
+  }, [isFocused]);
 
   return result;
 }

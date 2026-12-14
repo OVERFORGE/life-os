@@ -1,77 +1,124 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
+import { AudioLines, Sparkles } from 'lucide-react-native';
 import { darkTheme, palette } from '@life-os/design-system';
-import { SlidersHorizontal } from 'lucide-react-native';
 import { GlobalHeader } from '../../components/navigation/GlobalHeader';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
-import { TrajectoryCard, CurrentEraCard, GoalLoadCard } from '../../components/dashboard/Cards';
-import {
-  formatSystemPhase,
-  SummaryGrid,
-  SystemInsightCard,
-  SystemInsightPayload,
-} from '../../components/dashboard/StatCards';
-import { StreakGrid, PersonalRecords, InsightsGrid, Heatmap } from '../../components/dashboard/Lists';
-import { MoodEnergyChart } from '../../components/dashboard/Graphs';
-import { DashboardTaskCard } from '../../components/dashboard/TaskCard';
+import { AvenOrb } from '../../components/aven/AvenOrb';
+import { ContinuousStreamCard } from '../../components/cockpit/ContinuousStreamCard';
+import { CockpitEnergyCard } from '../../components/cockpit/CockpitEnergyCard';
+import { CockpitGoalLoadCard } from '../../components/cockpit/CockpitGoalLoadCard';
+import { CockpitFocusCard } from '../../components/cockpit/CockpitFocusCard';
 import { ShortcutsSheet } from '../../components/cockpit/ShortcutsSheet';
 import { resolvePinnedShortcuts } from '../../components/cockpit/shortcutCatalog';
-import { useFocusQuery } from '../../utils/useFocusQuery';
-import { QUERY_KEYS, STALE_TIMES } from '../../utils/queryClient';
 import { apiClient } from '../../utils/apiClient';
+import { QUERY_KEYS, STALE_TIMES } from '../../utils/queryClient';
+import { formatLocalDateOnly, getDeviceTimezone } from '../../utils/timezone';
+import { useFocusQuery } from '../../utils/useFocusQuery';
 
 interface UserProfileResponse {
   name?: string;
   email?: string;
+  avatar?: string | null;
   preferences?: {
     mobileShortcuts?: string[];
-    windingDownTime?: string | null;
-    windDownTime?: string | null;
-    checkinCadenceHours?: number | null;
-    checkinIntervalHours?: number | null;
   };
 }
+
+const PHASE_LABELS: Record<string, string> = {
+  FocusedExecution: 'Focused Execution',
+  HighMomentum: 'High Momentum',
+  Stable: 'Balanced',
+  Recovery: 'Recovery',
+  Stagnant: 'Low Momentum',
+  Burnout: 'Overloaded',
+  InsufficientData: 'Ready',
+};
+
+function formatCadenceState(raw?: string | null): string {
+  if (!raw) return 'Ready';
+  return PHASE_LABELS[raw] || String(raw).replace(/_/g, ' ');
+}
+
+function getTimeGreeting(date: Date): string {
+  const hour = date.getHours();
+  if (hour >= 12 && hour < 17) return 'Good afternoon';
+  if (hour >= 17 && hour < 21) return 'Good evening';
+  if (hour >= 21 || hour < 5) return 'Good night';
+  return 'Good morning';
+}
+
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
 
 export default function CockpitScreen() {
   const router = useRouter();
   const qc = useQueryClient();
+
+  const [now, setNow] = useState<Date>(() => new Date());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [savingShortcuts, setSavingShortcuts] = useState(false);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
 
-  const logsQuery = useFocusQuery<any[]>({
-    queryKey: QUERY_KEYS.health('dashboard-logs'),
-    queryFn: () => apiClient.get<any[]>('/daily-log/dashboard'),
-    staleTime: STALE_TIMES.health,
-  });
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const trajectoryQuery = useFocusQuery<any>({
-    queryKey: QUERY_KEYS.insights('trajectory'),
-    queryFn: () => apiClient.get<any>('/insights/trajectory'),
-    staleTime: STALE_TIMES.insights,
-  });
-
-  const systemInsightQuery = useFocusQuery<{ ok?: boolean; insight?: SystemInsightPayload | null }>({
-    queryKey: QUERY_KEYS.insights('system'),
-    queryFn: () => apiClient.get<{ ok?: boolean; insight?: SystemInsightPayload | null }>('/insights/system'),
-    staleTime: STALE_TIMES.insights,
-  });
-
-  const goalLoadQuery = useFocusQuery<any>({
-    queryKey: QUERY_KEYS.goals(),
-    queryFn: async () => {
-      const res = await apiClient.get<{ ok?: boolean; goalLoad?: any }>('/dashboard/goal-load');
-      return res?.goalLoad ?? res;
-    },
-    staleTime: STALE_TIMES.goals,
-  });
+  const todayDate = formatLocalDateOnly(now);
 
   const userQuery = useFocusQuery<UserProfileResponse>({
     queryKey: QUERY_KEYS.userProfile(),
     queryFn: () => apiClient.get<UserProfileResponse>('/user'),
     staleTime: STALE_TIMES.userProfile,
+  });
+
+  const dashboardQuery = useFocusQuery<any>({
+    queryKey: QUERY_KEYS.insights('cockpit-dashboard'),
+    queryFn: async () => {
+      const res = await apiClient.get<{ data?: any; lifeState?: any }>('/dashboard');
+      return res?.data ?? res;
+    },
+    staleTime: STALE_TIMES.insights,
+  });
+
+  const systemInsightQuery = useFocusQuery<{ insight?: any }>({
+    queryKey: QUERY_KEYS.insights('system'),
+    queryFn: () => apiClient.get<{ insight?: any }>('/insights/system'),
+    staleTime: STALE_TIMES.insights,
+  });
+
+  const timelineQuery = useFocusQuery<any>({
+    queryKey: QUERY_KEYS.timelineDay(todayDate),
+    queryFn: async () => {
+      const tz = getDeviceTimezone();
+      const res = await apiClient.get<{ data?: any; blocks?: any[] }>(
+        `/calendar/timeline?date=${todayDate}&view=day&timezone=${encodeURIComponent(tz)}`
+      );
+      return res?.data ?? res;
+    },
+    staleTime: STALE_TIMES.timeline,
+  });
+
+  const goalLoadQuery = useFocusQuery<any>({
+    queryKey: QUERY_KEYS.insights('goal-load'),
+    queryFn: async () => {
+      const res = await apiClient.get<{ ok?: boolean; goalLoad?: any }>('/dashboard/goal-load');
+      return res?.goalLoad ?? res;
+    },
+    staleTime: STALE_TIMES.goals,
   });
 
   const notificationsQuery = useFocusQuery<{ notifications?: Array<{ read?: boolean }> }>({
@@ -86,12 +133,11 @@ export default function CockpitScreen() {
     queuedCount?: number;
     prompts?: unknown[];
   }>({
-    queryKey: QUERY_KEYS.surfaceState(),
+    queryKey: QUERY_KEYS.trayPending(),
     queryFn: () => apiClient.get('/tray/pending'),
     staleTime: STALE_TIMES.surfaceState,
   });
 
-  const isLoading = logsQuery.isLoading && !logsQuery.data;
   const pendingAttentionCount = Array.isArray(trayQuery.data?.prompts)
     ? trayQuery.data.prompts.length
     : trayQuery.data?.visible || trayQuery.data?.activePrompt
@@ -102,24 +148,42 @@ export default function CockpitScreen() {
     Boolean(notificationsQuery.data?.notifications?.some((n) => !n.read));
 
   const firstName = String(userQuery.data?.name || '').trim().split(/\s+/)[0] || '';
+  const greeting = getTimeGreeting(now);
+
+  const rawState =
+    dashboardQuery.data?.lifeState?.state ||
+    systemInsightQuery.data?.insight?.phase ||
+    null;
+  const cadenceLabel = formatCadenceState(rawState);
+
+  const rawConfidence =
+    dashboardQuery.data?.lifeState?.confidence ??
+    systemInsightQuery.data?.insight?.confidence ??
+    null;
+  const clarityPct =
+    typeof rawConfidence === 'number' ? Math.round(rawConfidence * 100) : null;
+
+  const todayBlocks: any[] = useMemo(
+    () => (Array.isArray(timelineQuery.data?.blocks) ? timelineQuery.data.blocks : []),
+    [timelineQuery.data]
+  );
+
+  const shieldedHours = useMemo(() => {
+    const focusMinutes = todayBlocks
+      .filter((b) => {
+        if (!b || b.status === 'CANCELLED') return false;
+        const kind = String(b.kind || '').toUpperCase();
+        return !kind.includes('BREAK') && !kind.includes('REST');
+      })
+      .reduce((sum, b) => sum + (Number(b.planned?.durationMinutes) || 60), 0);
+    return (focusMinutes / 60).toFixed(1);
+  }, [todayBlocks]);
+
   const savedShortcutIds = userQuery.data?.preferences?.mobileShortcuts;
   const { resolved: pinnedShortcuts, invalidIds } = useMemo(
     () => resolvePinnedShortcuts(savedShortcutIds),
     [savedShortcutIds]
   );
-
-  const systemInsight = systemInsightQuery.data?.insight ?? null;
-  const currentPhaseLabel = formatSystemPhase(
-    systemInsight?.phase || trajectoryQuery.data?.phase
-  );
-  const windDownDisplay =
-    userQuery.data?.preferences?.windingDownTime ||
-    userQuery.data?.preferences?.windDownTime ||
-    null;
-  const cadenceHours =
-    userQuery.data?.preferences?.checkinCadenceHours ??
-    userQuery.data?.preferences?.checkinIntervalHours ??
-    null;
 
   const handleSaveShortcuts = async (nextIds: string[]) => {
     setSavingShortcuts(true);
@@ -155,57 +219,127 @@ export default function CockpitScreen() {
   };
 
   return (
-    <ScreenContainer scrollable hasBottomDock>
+    <ScreenContainer scrollable hasBottomDock keyboardAvoiding>
       <GlobalHeader
+        flushHorizontal
         hasUnreadActivity={hasUnreadActivity}
         userName={userQuery.data?.name}
         userEmail={userQuery.data?.email}
+        userAvatar={userQuery.data?.avatar}
       />
 
+      {/* Greeting & Borderless System Cadence (Matches Desktop Electron) */}
       <View style={styles.greetingBlock}>
         <Text style={styles.greetingTitle}>
-          {firstName ? `Ready, ${firstName}.` : 'Your Cockpit.'}
-        </Text>
-        <Text style={styles.greetingSub}>
-          Tap the luminous orb below for Aven, or hold to speak.
-        </Text>
-      </View>
-
-      {/* Cadence & Attention Overview Card */}
-      <View style={styles.cadenceCard}>
-        <View style={styles.cadenceTopRow}>
-          <View>
-            <Text style={styles.cadenceMicro}>CURRENT CADENCE</Text>
-            <Text style={styles.cadenceTitle}>{currentPhaseLabel}</Text>
-          </View>
-          {pendingAttentionCount > 0 ? (
-            <TouchableOpacity
-              onPress={() => router.push('/(stack)/activity' as any)}
-              accessibilityRole="button"
-              accessibilityLabel={`${pendingAttentionCount} attention items pending`}
-              style={styles.attentionPill}
-            >
-              <Text style={styles.attentionPillText}>{pendingAttentionCount} Pending</Text>
-            </TouchableOpacity>
+          {greeting}
+          {firstName ? (
+            <>
+              {', '}
+              <Text style={styles.greetingName}>{firstName}.</Text>
+            </>
           ) : (
-            <View style={styles.calmPill}>
-              <Text style={styles.calmPillText}>Aligned</Text>
-            </View>
+            '.'
           )}
-        </View>
-        <View style={styles.cadenceMetaRow}>
-          <Text style={styles.cadenceMeta}>
-            Wind-down: {windDownDisplay || 'Adaptive'}
-          </Text>
-          <Text style={styles.cadenceMeta}>
-            Check-in: {cadenceHours ? `${cadenceHours}h cadence` : 'Auto cadence'}
-          </Text>
+        </Text>
+
+        <View style={styles.cadenceRow}>
+          <View style={styles.cadenceCol}>
+            <Text style={styles.cadenceMetaLabel}>CADENCE STATE</Text>
+            <View style={styles.cadenceValueRow}>
+              <Text style={styles.cadenceValue}>{cadenceLabel}</Text>
+              {clarityPct !== null ? (
+                <Text style={styles.cadenceAccent}>{clarityPct}% clarity</Text>
+              ) : null}
+            </View>
+          </View>
+
+          <View style={styles.cadenceDivider} />
+
+          <View style={styles.cadenceCol}>
+            <Text style={styles.cadenceMetaLabel}>SHIELDED TIME</Text>
+            <View style={styles.cadenceValueRow}>
+              <Text style={styles.cadenceValue}>{shieldedHours}h</Text>
+              <Text style={styles.cadenceMuted}>uninterrupted</Text>
+            </View>
+          </View>
         </View>
       </View>
 
-      {/* Customizable Quick Shortcuts Strip */}
-      <View style={styles.shortcutHeaderRow}>
-        <Text style={styles.shortcutSectionTitle}>SHORTCUTS</Text>
+      {/* Continuous Stream (Sliding Schedule Window + Live Needle) */}
+      <ContinuousStreamCard
+        blocks={todayBlocks}
+        loading={timelineQuery.isLoading && !timelineQuery.data}
+        now={now}
+        onPress={() => router.push('/(tabs)/day' as any)}
+      />
+
+      {/* Central Living Aven Orb */}
+      <View
+        style={styles.orbSection}
+        accessible={false}
+        accessibilityLabel="Open Aven"
+        accessibilityHint="Touch and drag to interact with Aven, tap to chat, hold to speak"
+      >
+        <AvenOrb
+          state="IDLE"
+          size={196}
+          variant="hero"
+          interactive
+          onTap={() => router.push('/(modals)/aven' as any)}
+          onLongPress={() => router.push('/(modals)/aven-voice' as any)}
+        />
+      </View>
+
+      {/* Quick Ask Aven Trigger Pill (Opens Aven Chat Immediately) */}
+      <View style={styles.askBar}>
+        <TouchableOpacity
+          onPress={() =>
+            router.push({
+              pathname: '/(modals)/aven',
+              params: { autoFocus: '1' },
+            } as any)
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Ask Aven anything"
+          activeOpacity={0.82}
+          style={styles.askTrigger}
+        >
+          <Sparkles size={14} color={darkTheme.colors.brand.primary} />
+          <Text style={styles.askPlaceholder} numberOfLines={1}>
+            Ask Aven anything...
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => router.push('/(modals)/aven-voice' as any)}
+          accessibilityRole="button"
+          accessibilityLabel="Start Aven voice"
+          activeOpacity={0.8}
+          style={styles.askActionBtn}
+        >
+          <AudioLines size={16} color={darkTheme.colors.text.secondary} />
+        </TouchableOpacity>
+      </View>
+
+      {/* Horizontal Scrollable Shortcuts */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.shortcutsStrip}
+        style={styles.shortcutsScroll}
+      >
+        {pinnedShortcuts.map((item) => (
+          <TouchableOpacity
+            key={item.id}
+            onPress={() => router.push(item.route as any)}
+            accessibilityRole="button"
+            accessibilityLabel={item.label}
+            activeOpacity={0.8}
+            style={styles.shortcutChip}
+          >
+            <Text style={styles.shortcutChipText}>{item.shortLabel}</Text>
+          </TouchableOpacity>
+        ))}
+
         <TouchableOpacity
           onPress={() => {
             setShortcutError(null);
@@ -213,52 +347,24 @@ export default function CockpitScreen() {
           }}
           accessibilityRole="button"
           accessibilityLabel="Customize Cockpit shortcuts"
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          style={styles.customizeBtn}
+          activeOpacity={0.8}
+          style={styles.editChip}
         >
-          <SlidersHorizontal size={12} color={darkTheme.colors.brand.primary} />
-          <Text style={styles.customizeBtnText}>Customize</Text>
+          <Text style={styles.editChipText}>+ Edit</Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
 
-      <View style={styles.shortcutRow}>
-        {pinnedShortcuts.map((item) => (
-          <TouchableOpacity
-            key={item.id}
-            onPress={() => router.push(item.route as any)}
-            style={styles.shortcutChip}
-            accessibilityRole="button"
-            accessibilityLabel={item.label}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.shortcutLabel}>{item.label}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
+      {/* Energy & Daily Rhythm */}
+      <CockpitEnergyCard />
 
-      {isLoading ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator color={darkTheme.colors.brand.primary} />
-          <Text style={styles.loadingText}>Syncing telemetry...</Text>
-        </View>
-      ) : (
-        <View>
-          <DashboardTaskCard />
-          <SystemInsightCard
-            insight={systemInsight}
-            loading={systemInsightQuery.isLoading && !systemInsightQuery.data}
-          />
-          <GoalLoadCard goalLoad={goalLoadQuery.data ?? null} />
-          <TrajectoryCard data={trajectoryQuery.data ?? null} />
-          <CurrentEraCard />
-          <SummaryGrid logs={logsQuery.data ?? []} />
-          <StreakGrid logs={logsQuery.data ?? []} />
-          <PersonalRecords logs={logsQuery.data ?? []} />
-          <MoodEnergyChart logs={logsQuery.data ?? []} />
-          <InsightsGrid logs={logsQuery.data ?? []} />
-          <Heatmap logs={logsQuery.data ?? []} />
-        </View>
-      )}
+      {/* Goal Load (between Energy & Daily Rhythm and Today's Focus) */}
+      <CockpitGoalLoadCard
+        goalLoad={goalLoadQuery.data ?? null}
+        onPress={() => router.push('/(dashboard)/tools/goals' as any)}
+      />
+
+      {/* Today's Focus */}
+      <CockpitFocusCard />
 
       <ShortcutsSheet
         key={shortcutsOpen ? `open-${pinnedShortcuts.map((s) => s.id).join(',')}` : 'closed'}
@@ -276,138 +382,133 @@ export default function CockpitScreen() {
 
 const styles = StyleSheet.create({
   greetingBlock: {
-    paddingHorizontal: 2,
-    paddingTop: 6,
-    paddingBottom: 14,
+    paddingTop: 4,
+    paddingBottom: 16,
   },
   greetingTitle: {
     color: darkTheme.colors.text.primary,
-    fontSize: 26,
-    fontWeight: '700',
-    letterSpacing: -0.4,
+    fontSize: 30,
+    fontWeight: '600',
+    letterSpacing: -0.7,
   },
-  greetingSub: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 13,
-    marginTop: 4,
-    lineHeight: 18,
+  greetingName: {
+    color: darkTheme.colors.brand.lighter,
+    fontWeight: '400',
+    fontStyle: 'italic',
   },
-  cadenceCard: {
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[700],
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-  },
-  cadenceTopRow: {
+  cadenceRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
+    marginTop: 12,
   },
-  cadenceMicro: {
+  cadenceCol: {
+    justifyContent: 'center',
+  },
+  cadenceMetaLabel: {
     color: darkTheme.colors.text.muted,
     fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.4,
+    fontFamily: MONO_FONT,
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
   },
-  cadenceTitle: {
-    color: darkTheme.colors.text.primary,
-    fontSize: 17,
-    fontWeight: '800',
+  cadenceValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
     marginTop: 3,
   },
-  attentionPill: {
-    backgroundColor: 'rgba(217,139,43,0.16)',
-    borderWidth: 1,
-    borderColor: darkTheme.colors.brand.primary,
-    borderRadius: 99,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+  cadenceValue: {
+    color: darkTheme.colors.text.primary,
+    fontSize: 13,
+    fontWeight: '600',
   },
-  attentionPillText: {
+  cadenceAccent: {
     color: darkTheme.colors.brand.primary,
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: MONO_FONT,
   },
-  calmPill: {
-    backgroundColor: 'rgba(107,142,123,0.14)',
+  cadenceMuted: {
+    color: darkTheme.colors.text.muted,
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+  },
+  cadenceDivider: {
+    width: 1,
+    height: 26,
+    backgroundColor: '#23242A',
+    marginHorizontal: 18,
+  },
+  orbSection: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 2,
+  },
+  askBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: darkTheme.colors.background.card,
     borderWidth: 1,
-    borderColor: 'rgba(107,142,123,0.35)',
-    borderRadius: 99,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    borderColor: '#23242A',
+    borderRadius: 999,
+    paddingLeft: 16,
+    paddingRight: 6,
+    height: 48,
+    marginBottom: 14,
   },
-  calmPillText: {
-    color: darkTheme.colors.status.success,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  cadenceMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    borderTopWidth: 1,
-    borderTopColor: palette.neutral[800],
-    paddingTop: 10,
-  },
-  cadenceMeta: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 12,
-  },
-  shortcutHeaderRow: {
+  askTrigger: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-    paddingHorizontal: 2,
+    gap: 10,
+    height: '100%',
   },
-  shortcutSectionTitle: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.4,
+  askPlaceholder: {
+    color: '#66635B',
+    fontSize: 13.5,
   },
-  customizeBtn: {
+  askActionBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: palette.neutral[700],
+    borderWidth: 1,
+    borderColor: '#2A2B33',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shortcutsScroll: {
+    marginBottom: 16,
+  },
+  shortcutsStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: 10,
-    backgroundColor: 'rgba(217,139,43,0.1)',
-  },
-  customizeBtnText: {
-    color: darkTheme.colors.brand.primary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  shortcutRow: {
-    flexDirection: 'row',
     gap: 8,
-    marginBottom: 18,
-    flexWrap: 'wrap',
+    paddingRight: 4,
   },
   shortcutChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 18,
     backgroundColor: darkTheme.colors.background.card,
     borderWidth: 1,
     borderColor: palette.neutral[600],
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
   },
-  shortcutLabel: {
-    color: darkTheme.colors.text.secondary,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  loadingWrap: {
-    paddingVertical: 48,
-    alignItems: 'center',
-  },
-  loadingText: {
-    color: darkTheme.colors.text.muted,
-    marginTop: 12,
+  shortcutChipText: {
+    color: darkTheme.colors.text.primary,
     fontSize: 13,
+    fontWeight: '500',
+  },
+  editChip: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: palette.neutral[500],
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  editChipText: {
+    color: darkTheme.colors.text.muted,
+    fontSize: 13,
+    fontWeight: '500',
   },
 });

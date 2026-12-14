@@ -20,8 +20,11 @@ export const STALE_TIMES = {
 
 export const QUERY_KEYS = {
   surfaceState: () => ['surface', 'state'] as const,
+  trayPending: () => ['tray', 'pending'] as const,
   userProfile: () => ['user', 'profile'] as const,
   timeline: (dateKey?: string) => (dateKey ? (['timeline', dateKey] as const) : (['timeline'] as const)),
+  timelineDay: (dateKey: string) => ['timeline', 'day', dateKey] as const,
+  timelineWeek: (weekStartKey: string) => ['timeline', 'week', weekStartKey] as const,
   tasks: (scope = 'list') => ['tasks', scope] as const,
   goals: () => ['goals'] as const,
   health: (dateKey?: string) => (dateKey ? (['health', dateKey] as const) : (['health'] as const)),
@@ -98,6 +101,7 @@ export const queryPersister = createAsyncStoragePersister({
 
 const TAG_TO_QUERY_PREFIX: Record<string, readonly unknown[]> = {
   surface: ['surface'],
+  tray: ['tray'],
   timeline: ['timeline'],
   calendar: ['timeline'],
   tasks: ['tasks'],
@@ -111,6 +115,40 @@ const TAG_TO_QUERY_PREFIX: Record<string, readonly unknown[]> = {
   memory: ['memory'],
   activity: ['activity'],
 };
+
+export async function invalidateHealthAndGym(qc: QueryClient = queryClient): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: ['health'] }),
+    qc.invalidateQueries({ queryKey: ['gym'] }),
+    qc.invalidateQueries({ queryKey: ['nutrition'] }),
+  ]);
+}
+
+export async function invalidateTasksAndTimeline(qc: QueryClient = queryClient): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: ['tasks'] }),
+    qc.invalidateQueries({ queryKey: ['timeline'] }),
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.surfaceState() }),
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.trayPending() }),
+  ]);
+}
+
+export async function invalidateGoals(qc: QueryClient = queryClient): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.goals() }),
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.insights('goal-load') }),
+  ]);
+}
+
+export async function invalidateUserAndSettings(qc: QueryClient = queryClient): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.userProfile() }),
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.connections() }),
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.devices() }),
+    qc.invalidateQueries({ queryKey: ['insights'] }),
+    qc.invalidateQueries({ queryKey: ['health'] }),
+  ]);
+}
 
 export async function invalidateQueriesForTags(tags: string[]): Promise<void> {
   const uniquePrefixes = new Set<string>();

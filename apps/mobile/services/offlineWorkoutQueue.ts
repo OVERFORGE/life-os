@@ -2,10 +2,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiClient, ApiError } from '../utils/apiClient';
 import { queryClient } from '../utils/queryClient';
 
+import { getSecureUserId } from '../utils/secureSession';
+
 export const OFFLINE_WORKOUT_QUEUE_KEY = '@lifeos_offline_workout_queue';
 export const CACHED_GYM_ROUTINES_KEY = '@lifeos_cached_gym_routines';
 
 export interface QueuedWorkoutPayload {
+  userId?: string;
   clientSessionId: string;
   routineId: string;
   splitDayName: string;
@@ -30,7 +33,8 @@ export async function enqueueOfflineWorkout(payload: QueuedWorkoutPayload): Prom
   if (existing.some((item) => item.clientSessionId === payload.clientSessionId)) {
     return existing.length;
   }
-  const next = [...existing, payload];
+  const currentUserId = payload.userId || (await getSecureUserId()) || undefined;
+  const next = [...existing, { ...payload, ...(currentUserId ? { userId: currentUserId } : {}) }];
   await AsyncStorage.setItem(OFFLINE_WORKOUT_QUEUE_KEY, JSON.stringify(next));
   return next.length;
 }
@@ -42,11 +46,16 @@ export async function flushOfflineWorkoutQueue(): Promise<{
   const queue = await getOfflineWorkoutQueue();
   if (queue.length === 0) return { synced: 0, remaining: 0 };
 
+  const activeUserId = await getSecureUserId();
   const remaining: QueuedWorkoutPayload[] = [];
   let synced = 0;
 
   for (let i = 0; i < queue.length; i++) {
     const item = queue[i];
+    if (item.userId && activeUserId && item.userId !== activeUserId) {
+      // Cross-account isolation: drop stale workout belonging to a different user
+      continue;
+    }
     try {
       await apiClient.post('/gym/session', {
         clientSessionId: item.clientSessionId,

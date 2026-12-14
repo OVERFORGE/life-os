@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { darkTheme, palette } from '@life-os/design-system';
-import { Clock, Mic, Plus } from 'lucide-react-native';
+import { Activity, ChevronLeft, ChevronRight, Plus } from 'lucide-react-native';
 import { apiClient } from '../../utils/apiClient';
 import { QUERY_KEYS, STALE_TIMES } from '../../utils/queryClient';
 import { useFocusQuery } from '../../utils/useFocusQuery';
-import { formatLocalDateOnly, getDeviceTimezone } from '../../utils/timezone';
+import { formatLocalDateOnly, getDeviceTimezone, parseLocalDateOnly } from '../../utils/timezone';
+import { computeUserInitials } from '../../components/navigation/GlobalHeader';
 import {
   buildCompleteBlockMutation,
   buildFocusBlockMutation,
@@ -19,6 +20,7 @@ import { FlowView, FlowSubViewMode } from '../../components/day/FlowView';
 import { TasksFocusView } from '../../components/day/TasksFocusView';
 import { GoalsStrip } from '../../components/day/GoalsStrip';
 import { CalendarModals } from '../../components/day/CalendarModals';
+import { CreateTaskSheet } from '../../components/day/CreateTaskSheet';
 import {
   FloatingState,
   TimelineBlock,
@@ -29,13 +31,20 @@ import {
 
 type UnifiedDaySection = 'flow' | 'tasks' | 'goals';
 
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 export default function CalendarScreen({ embedded = false }: { embedded?: boolean }) {
   const router = useRouter();
   const qc = useQueryClient();
 
   const [section, setSection] = useState<UnifiedDaySection>('flow');
-  const [viewMode, setViewMode] = useState<FlowSubViewMode>('week');
+  const [viewMode, setViewMode] = useState<FlowSubViewMode>('day');
   const [selectedDate, setSelectedDate] = useState(() => formatLocalDateOnly());
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
 
   const [floatingState, setFloatingState] = useState<FloatingState | null>(null);
@@ -44,12 +53,14 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
   const [selectedBlock, setSelectedBlock] = useState<TimelineBlock | null>(null);
   const [logTargetBlock, setLogTargetBlock] = useState<TimelineBlock | null>(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [createTaskOpen, setCreateTaskOpen] = useState(false);
   const [logTimeModalOpen, setLogTimeModalOpen] = useState(false);
 
   const [scheduleTitle, setScheduleTitle] = useState('');
   const [scheduleTaskId, setScheduleTaskId] = useState<string | null>(null);
   const [scheduleDate, setScheduleDate] = useState(() => selectedDate);
   const [scheduleHour, setScheduleHour] = useState(9);
+  const [scheduleMinute, setScheduleMinute] = useState(0);
   const [scheduleDuration, setScheduleDuration] = useState(60);
 
   const [logTaskTitle, setLogTaskTitle] = useState('');
@@ -75,7 +86,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
 
   // Cached per-week query (tapping other days in the same Mon-Sun week hits zero extra network calls)
   const weekTimelineQuery = useFocusQuery<Record<string, TimelineProjection>>({
-    queryKey: QUERY_KEYS.timeline(weekStartKey),
+    queryKey: QUERY_KEYS.timelineWeek(weekStartKey),
     queryFn: async () => {
       const tz = getDeviceTimezone();
       const { days } = computeWeekDays(weekStartKey);
@@ -111,7 +122,10 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
 
   const surfaceQuery = useFocusQuery<{ activeExecution?: any }>({
     queryKey: QUERY_KEYS.surfaceState(),
-    queryFn: () => apiClient.get('/surface/state'),
+    queryFn: async () => {
+      const res = await apiClient.get<{ data?: { activeExecution?: any }; activeExecution?: any }>('/surface/state');
+      return res?.data ?? res;
+    },
     staleTime: STALE_TIMES.surfaceState,
   });
 
@@ -131,6 +145,18 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
       return res?.goalLoad ?? res;
     },
     staleTime: STALE_TIMES.goals,
+  });
+
+  const userQuery = useFocusQuery<{ name?: string; email?: string; avatar?: string | null }>({
+    queryKey: QUERY_KEYS.userProfile(),
+    queryFn: () => apiClient.get<{ name?: string; email?: string; avatar?: string | null }>('/user'),
+    staleTime: STALE_TIMES.userProfile,
+  });
+
+  const notificationsQuery = useFocusQuery<{ notifications?: Array<{ read?: boolean }> }>({
+    queryKey: QUERY_KEYS.activity(),
+    queryFn: () => apiClient.get<{ notifications?: Array<{ read?: boolean }> }>('/notifications'),
+    staleTime: STALE_TIMES.surfaceState,
   });
 
   const weekProjections = useMemo(
@@ -179,7 +205,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
       const envelope = buildScheduleOccurrenceMutation({
         title: scheduleTitle.trim() || 'Scheduled Focus Block',
         dateOnly: scheduleDate || selectedDate,
-        startMinute: scheduleHour * 60,
+        startMinute: scheduleHour * 60 + scheduleMinute,
         durationMinutes: scheduleDuration,
         taskId: scheduleTaskId,
       });
@@ -216,7 +242,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
     const newStartMinute = targetHour * 60 + targetMinute;
 
     const prevWeek = qc.getQueryData<Record<string, TimelineProjection>>(
-      QUERY_KEYS.timeline(weekStartKey)
+      QUERY_KEYS.timelineWeek(weekStartKey)
     );
     if (prevWeek) {
       const next = { ...prevWeek };
@@ -243,7 +269,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
           ],
         };
       }
-      qc.setQueryData(QUERY_KEYS.timeline(weekStartKey), next);
+      qc.setQueryData(QUERY_KEYS.timelineWeek(weekStartKey), next);
     }
 
     setFloatingState(null);
@@ -260,7 +286,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
       await invalidateTimelineAndTasks();
     } catch {
       if (prevWeek) {
-        qc.setQueryData(QUERY_KEYS.timeline(weekStartKey), prevWeek);
+        qc.setQueryData(QUERY_KEYS.timelineWeek(weekStartKey), prevWeek);
       }
       void weekTimelineQuery.refetch();
     } finally {
@@ -396,48 +422,118 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
     }
   };
 
+  const todayStr = formatLocalDateOnly();
+  const isSelectedToday = selectedDate === todayStr;
+  const formattedDayTitle = useMemo(() => {
+    const d = parseLocalDateOnly(selectedDate);
+    return d.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+    });
+  }, [selectedDate]);
+
+  const userInitials = computeUserInitials(userQuery.data?.name, userQuery.data?.email);
+  const avatarUrl = userQuery.data?.avatar;
+  const showAvatar =
+    !avatarFailed &&
+    typeof avatarUrl === 'string' &&
+    (avatarUrl.startsWith('https://') || avatarUrl.startsWith('http://'));
+  const hasUnreadActivity = Boolean(
+    notificationsQuery.data?.notifications?.some((n) => !n.read)
+  );
+
+  const handlePrimaryAdd = () => {
+    if (section === 'tasks') {
+      setCreateTaskOpen(true);
+      return;
+    }
+    if (section === 'goals') {
+      router.push('/(dashboard)/tools/goals' as any);
+      return;
+    }
+    setScheduleTaskId(null);
+    setScheduleTitle('');
+    setScheduleDate(selectedDate);
+    setScheduleModalOpen(true);
+  };
+
   return (
     <View style={styles.container}>
-      {!embedded && (
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.title}>Day</Text>
-            <Text style={styles.subTitle}>Schedule, tasks & goals unified.</Text>
-          </View>
-          <View style={styles.headerActions}>
+      {/* Image 1 Editorial Day Header */}
+      <View style={[styles.header, !embedded && { paddingTop: 52 }]}>
+        <View style={styles.headerLeft}>
+          <View style={styles.dateStepperRow}>
             <TouchableOpacity
-              style={styles.logTimeHeaderBtn}
-              onPress={() => {
-                setLogTargetBlock(null);
-                setLogTaskTitle('');
-                setLogMinutes('45');
-                setLogTimeModalOpen(true);
-              }}
+              onPress={() => setSelectedDate((d) => shiftLocalDate(d, -1))}
+              accessibilityRole="button"
+              accessibilityLabel="Previous day"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Clock size={14} color={darkTheme.colors.brand.primary} />
-              <Text style={styles.logTimeHeaderText}>Log</Text>
+              <ChevronLeft size={12} color="#85827A" />
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.scheduleHeaderBtn}
-              onPress={() => {
-                setScheduleTaskId(null);
-                setScheduleTitle('');
-                setScheduleDate(selectedDate);
-                setScheduleModalOpen(true);
-              }}
+              onPress={() => setSelectedDate(todayStr)}
+              accessibilityRole="button"
+              accessibilityLabel="Jump to today"
             >
-              <Plus size={15} color={palette.neutral[950]} />
-              <Text style={styles.scheduleHeaderText}>Plan</Text>
+              <Text style={[styles.stepperTodayText, isSelectedToday && { color: darkTheme.colors.brand.primary }]}>
+                {isSelectedToday ? 'TODAY' : selectedDate}
+              </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => router.push('/(modals)/voice' as any)}
-              style={styles.voiceBtn}
+              onPress={() => setSelectedDate((d) => shiftLocalDate(d, 1))}
+              accessibilityRole="button"
+              accessibilityLabel="Next day"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Mic size={16} color={darkTheme.colors.text.primary} />
+              <ChevronRight size={12} color="#85827A" />
             </TouchableOpacity>
           </View>
+          <Text style={styles.title} numberOfLines={1}>
+            {formattedDayTitle}
+          </Text>
         </View>
-      )}
+
+        <View style={styles.headerActions}>
+          <TouchableOpacity
+            onPress={handlePrimaryAdd}
+            accessibilityRole="button"
+            accessibilityLabel="Add item"
+            style={styles.amberPlusBtn}
+          >
+            <Plus size={17} color={darkTheme.colors.brand.primary} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => router.push('/(stack)/activity' as any)}
+            accessibilityRole="button"
+            accessibilityLabel="Activity inbox"
+            style={styles.circleBtn}
+          >
+            <Activity size={16} color={darkTheme.colors.text.secondary} />
+            {hasUnreadActivity ? <View style={styles.amberDot} /> : null}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => router.push('/(stack)/settings' as any)}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+            style={styles.circleBtn}
+          >
+            {showAvatar ? (
+              <Image
+                source={{ uri: avatarUrl! }}
+                style={styles.avatarImg}
+                onError={() => setAvatarFailed(true)}
+              />
+            ) : (
+              <Text style={styles.avatarText}>{userInitials}</Text>
+            )}
+            <View style={styles.sageDot} />
+          </TouchableOpacity>
+        </View>
+      </View>
 
       {/* Primary Unified Day Switcher (Flow | Tasks | Goals) */}
       <View style={styles.sectionTabs}>
@@ -465,7 +561,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
 
       {section !== 'goals' && (
         <GoalsStrip
-          goals={goalsListQuery.data || []}
+          goals={Array.isArray(goalsListQuery.data) ? goalsListQuery.data : []}
           goalLoad={goalLoadQuery.data}
           compact
           onOpenFullGoals={() => setSection('goals')}
@@ -482,6 +578,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
           weekProjections={weekProjections}
           projection={projection}
           tasksToSchedule={tasksToSchedule}
+          todayTasks={tasksQuery.data?.today ?? []}
           weekSummary={weekSummary}
           currentMinute={currentMinute}
           isToday={selectedDate === formatLocalDateOnly()}
@@ -497,6 +594,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
           onHardSelect={handleHardSelect}
           onCommitFloatingMove={handleCommitFloatingMove}
           onSelectBlock={setSelectedBlock}
+          onToggleTask={handleToggleTask}
           onOpenScheduleModal={({ date, hour, task }) => {
             setScheduleDate(date);
             if (typeof hour === 'number') setScheduleHour(hour);
@@ -519,12 +617,16 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
           loading={tasksQuery.isLoading && !tasksQuery.data}
           isMutating={isMutating}
           onToggleTask={handleToggleTask}
+          onOpenCreateTask={() => setCreateTaskOpen(true)}
           onExecutionAction={handleExecutionAction}
         />
       )}
 
       {section === 'goals' && (
-        <GoalsStrip goals={goalsListQuery.data || []} goalLoad={goalLoadQuery.data} />
+        <GoalsStrip
+          goals={Array.isArray(goalsListQuery.data) ? goalsListQuery.data : []}
+          goalLoad={goalLoadQuery.data}
+        />
       )}
 
       <CalendarModals
@@ -535,7 +637,12 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
         scheduleDate={scheduleDate}
         onChangeScheduleDate={setScheduleDate}
         scheduleHour={scheduleHour}
+        scheduleMinute={scheduleMinute}
         onChangeScheduleHour={setScheduleHour}
+        onChangeScheduleTime={(h, m) => {
+          setScheduleHour(h);
+          setScheduleMinute(m);
+        }}
         scheduleDuration={scheduleDuration}
         onChangeScheduleDuration={setScheduleDuration}
         weekDays={weekDays}
@@ -557,6 +664,13 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
         onConfirmLogTime={handleConfirmLogTime}
         isMutating={isMutating}
       />
+      <CreateTaskSheet
+        visible={createTaskOpen}
+        defaultDate={selectedDate}
+        goals={Array.isArray(goalsListQuery.data) ? goalsListQuery.data : []}
+        onClose={() => setCreateTaskOpen(false)}
+        onCreated={invalidateTimelineAndTasks}
+      />
     </View>
   );
 }
@@ -567,63 +681,101 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingTop: 54,
+    paddingTop: 10,
     paddingHorizontal: 16,
-    paddingBottom: 12,
+    paddingBottom: 14,
   },
-  title: { color: darkTheme.colors.text.primary, fontSize: 22, fontWeight: '800' },
-  subTitle: { color: darkTheme.colors.text.muted, fontSize: 12, marginTop: 2 },
+  headerLeft: { flex: 1, marginRight: 10 },
+  dateStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  stepperTodayText: {
+    color: '#85827A',
+    fontSize: 10,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+  },
+  title: {
+    color: '#F7F5F0',
+    fontSize: 24,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+  },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  logTimeHeaderBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: darkTheme.colors.background.card,
+  amberPlusBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(217,139,43,0.12)',
     borderWidth: 1,
-    borderColor: palette.neutral[700],
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  logTimeHeaderText: { color: darkTheme.colors.brand.primary, fontSize: 12, fontWeight: '700' },
-  scheduleHeaderBtn: {
-    flexDirection: 'row',
+    borderColor: 'rgba(217,139,43,0.42)',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: darkTheme.colors.brand.primary,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    justifyContent: 'center',
   },
-  scheduleHeaderText: { color: palette.neutral[950], fontSize: 12, fontWeight: '800' },
-  voiceBtn: {
+  circleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#17171A',
+    borderWidth: 1,
+    borderColor: '#23242A',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  amberDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: darkTheme.colors.brand.primary,
+  },
+  sageDot: {
+    position: 'absolute',
+    bottom: -1,
+    right: -1,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: darkTheme.colors.status.success,
+    borderWidth: 1.5,
+    borderColor: darkTheme.colors.background.base,
+  },
+  avatarImg: {
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[700],
-    alignItems: 'center',
-    justifyContent: 'center',
+  },
+  avatarText: {
+    color: '#F5E6C8',
+    fontSize: 12,
+    fontWeight: '700',
   },
   sectionTabs: {
     flexDirection: 'row',
     marginHorizontal: 16,
-    marginBottom: 10,
-    gap: 8,
+    marginBottom: 12,
+    backgroundColor: '#141417',
+    borderWidth: 1,
+    borderColor: '#23242A',
+    borderRadius: 999,
+    padding: 3,
+    gap: 4,
   },
   sectionTab: {
     flex: 1,
-    paddingVertical: 9,
-    borderRadius: 12,
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[700],
+    paddingVertical: 8,
+    borderRadius: 999,
     alignItems: 'center',
   },
   sectionTabActive: {
-    backgroundColor: 'rgba(217,139,43,0.16)',
-    borderColor: darkTheme.colors.brand.primary,
+    backgroundColor: '#23242A',
   },
   sectionTabText: { color: darkTheme.colors.text.muted, fontSize: 13, fontWeight: '700' },
   sectionTabTextActive: { color: darkTheme.colors.brand.primary },

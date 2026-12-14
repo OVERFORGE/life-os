@@ -2,30 +2,31 @@
 import React, { useState, useCallback } from 'react';
 import {
   ActivityIndicator,
-  SafeAreaView,
   ScrollView,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, Trash2, Coffee, Sun, Moon, Apple, Activity, Dna, Zap } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { formatLocalDateOnly } from '../../../utils/timezone';
 import { getFoodId, parseSafeInt, scaledMacros, sumMealTotals } from '../../../utils/nutritionMath';
 import { FoodPickerBottomSheet, NutritionSheetMode } from '../../../components/nutrition/FoodPickerBottomSheet';
 
 const C = {
-  bg: darkTheme.colors.background.base,
-  card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
+  bg: '#111113',
+  card: '#17171A',
+  border: '#23242A',
+  text: '#F5E6C8',
+  subtext: '#A1A1AA',
+  muted: '#71717A',
+  primary: '#D98B2B',
   primaryBg: 'rgba(217,139,43,0.12)',
 };
 
@@ -118,6 +119,7 @@ export default function DailyLogScreen() {
         body: JSON.stringify({ date: targetDate, meals: sanitizedMeals, dailyTotals }),
       });
       if (res.ok) {
+        void invalidateHealthAndGym();
         toast.success('Entry Removed', 'Meal deleted from the log.');
         loadLog();
       } else {
@@ -155,6 +157,7 @@ export default function DailyLogScreen() {
     setIsLogging(true);
     try {
       await logFoodItem(selectedFood, amt, 'snack', logQuantity);
+      void invalidateHealthAndGym();
       toast.success('Food Logged!', `${logQuantity}x ${selectedFood.name} (${amt}g) added to ${targetDate}.`);
       setSheetMode(null); setSelectedFood(null); setLogQuantity(1);
       await loadLog();
@@ -194,6 +197,7 @@ export default function DailyLogScreen() {
       });
       if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed'); }
 
+      void invalidateHealthAndGym();
       toast.success('Template Applied!', `${template.meals?.length || 0} meals from "${template.name}" added.`);
       setSheetMode(null);
       await loadLog();
@@ -307,8 +311,8 @@ export default function DailyLogScreen() {
 
       {/* Quick Actions */}
       <View style={{ position: 'absolute', bottom: 30, left: 24, right: 24, flexDirection: 'row', gap: 12 }}>
-        <TouchableOpacity onPress={() => setSheetMode('library')} activeOpacity={0.8} style={{ flex: 1, backgroundColor: '#FFFDFC', borderRadius: 20, paddingVertical: 18, alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 12, elevation: 8 }}>
-          <Text style={{ color: '#161618', fontWeight: '900', fontSize: 15 }}>Log Food</Text>
+        <TouchableOpacity onPress={() => setSheetMode('library')} activeOpacity={0.8} style={{ flex: 1, backgroundColor: '#D98B2B', borderRadius: 20, paddingVertical: 18, alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 12, elevation: 8 }}>
+          <Text style={{ color: '#111113', fontWeight: '900', fontSize: 15 }}>Log Food</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => setSheetMode('template')} activeOpacity={0.8} style={{ flex: 1, backgroundColor: C.card, borderRadius: 20, borderWidth: 1, borderColor: C.border, paddingVertical: 18, alignItems: 'center' }}>
           <Text style={{ color: C.text, fontWeight: '900', fontSize: 15 }}>Use Template</Text>

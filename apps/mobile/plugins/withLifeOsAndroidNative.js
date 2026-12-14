@@ -14,7 +14,6 @@ const PACKAGE_NAME = 'com.overforge.lifeos';
 const REMOVE_PERMISSIONS = new Set([
   'android.permission.USE_EXACT_ALARM',
   'android.permission.SYSTEM_ALERT_WINDOW',
-  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
 ]);
 
 const REQUIRED_PERMISSIONS = [

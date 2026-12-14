@@ -43,7 +43,7 @@ module.exports = () => {
                 "android.permission.FOREGROUND_SERVICE_LOCATION"
             ],
             "adaptiveIcon": {
-                "backgroundColor": "#111111",
+                "backgroundColor": "#111113",
                 "foregroundImage": "./assets/images/logo.png",
                 "monochromeImage": "./assets/images/android-icon-monochrome.png"
             },
@@ -61,9 +61,9 @@ module.exports = () => {
                     "image": "./assets/images/logo.png",
                     "imageWidth": 220,
                     "resizeMode": "contain",
-                    "backgroundColor": "#111111",
+                    "backgroundColor": "#111113",
                     "dark": {
-                        "backgroundColor": "#111111"
+                        "backgroundColor": "#111113"
                     }
                 }
             ],
@@ -71,7 +71,7 @@ module.exports = () => {
                 "expo-notifications",
                 {
                     "icon": "./assets/images/notification-icon.png",
-                    "color": "#111111",
+                    "color": "#D98B2B",
                     "sounds": []
                 }
             ],

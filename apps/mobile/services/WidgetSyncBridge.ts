@@ -8,7 +8,7 @@
  */
 
 import { Platform, NativeModules } from 'react-native';
-import { fetchWithAuth } from '../utils/api';
+import { API_URL, fetchWithAuth } from '../utils/api';
 
 export type WidgetDisplayState = 'CLEAR' | 'UPCOMING' | 'ACTIVE' | 'PAUSED' | 'PROPOSAL';
 export type WidgetVisualIntent = 'CALM' | 'UPCOMING' | 'ACTIVE' | 'PAUSED' | 'PROPOSAL';
@@ -119,7 +119,7 @@ export class WidgetSyncBridge {
   public async syncSessionTokenToVault(token: string, userId: string, expiresAtMs: number): Promise<boolean> {
     try {
       if (Platform.OS === 'android' && NativeModules.LifeOsWidgetBridge?.storeSecureSession) {
-        return await NativeModules.LifeOsWidgetBridge.storeSecureSession(token, userId, expiresAtMs);
+        return await NativeModules.LifeOsWidgetBridge.storeSecureSession(token, userId, expiresAtMs, API_URL);
       }
       return false;
     } catch (e) {

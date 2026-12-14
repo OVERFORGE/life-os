@@ -14,10 +14,12 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { router } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
 import {
   ArrowUp,
   Check,
+  Copy,
   EyeOff,
   Menu,
   Mic,
@@ -25,7 +27,6 @@ import {
   Sparkles,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react-native';
 import { darkTheme, palette } from '@life-os/design-system';
 import { MobileMarkdown } from '../ui/MobileMarkdown';
@@ -57,6 +58,8 @@ interface ConversationSummary {
 export interface AvenWorkspaceProps {
   initialConversationId?: string;
   initialMode?: string;
+  initialPrompt?: string;
+  autoFocus?: boolean;
   compact?: boolean;
   onSwitchToVoice?: (conversationId?: string) => void;
   onClose: () => void;
@@ -69,11 +72,12 @@ export interface AvenWorkspaceProps {
 export function AvenWorkspace({
   initialConversationId,
   initialMode = 'general',
+  initialPrompt,
+  autoFocus = false,
   compact = false,
   onSwitchToVoice,
   onClose,
 }: AvenWorkspaceProps) {
-  const router = useRouter();
   const insets = useSafeAreaInsets();
 
   const [messages, setMessages] = useState<AvenWorkspaceMessage[]>([]);
@@ -87,10 +91,12 @@ export function AvenWorkspace({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(!compact);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const abortRef = useRef<(() => void) | null>(null);
   const flatListRef = useRef<FlatList<AvenWorkspaceMessage>>(null);
   const initialLoadDoneRef = useRef(false);
+  const initialPromptSentRef = useRef(false);
 
   const loadConversation = useCallback(async (convId: string) => {
     setHistoryLoading(true);
@@ -125,7 +131,12 @@ export function AvenWorkspace({
       );
       const list = Array.isArray(data) ? data : data?.conversations ?? [];
       setConversations(list);
-      if (list.length > 0 && !initialLoadDoneRef.current && !initialConversationId) {
+      if (
+        list.length > 0 &&
+        !initialLoadDoneRef.current &&
+        !initialConversationId &&
+        !initialPrompt?.trim()
+      ) {
         initialLoadDoneRef.current = true;
         const first = list[0];
         setActiveConversationId(first.conversationId);
@@ -138,7 +149,7 @@ export function AvenWorkspace({
       // Fresh chat fallback
     }
     setHistoryLoading(false);
-  }, [compact, incognito, initialConversationId, loadConversation]);
+  }, [compact, incognito, initialConversationId, initialPrompt, loadConversation]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -238,6 +249,18 @@ export function AvenWorkspace({
         setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
       });
   };
+
+  const handleSendRef = useRef<(forcedText?: string) => void>(() => {});
+  handleSendRef.current = handleSend;
+
+  useEffect(() => {
+    const promptText = initialPrompt?.trim();
+    if (!promptText || initialPromptSentRef.current) return;
+    initialPromptSentRef.current = true;
+    queueMicrotask(() => {
+      handleSendRef.current(promptText);
+    });
+  }, [initialPrompt]);
 
   const handleConfirmDecision = (confirm: AvenConfirmation, approved: boolean) => {
     handleSend(approved ? `Confirm action (${confirm.actionId})` : `Cancel action (${confirm.actionId})`);
@@ -364,6 +387,8 @@ export function AvenWorkspace({
           }
           renderItem={({ item }) => {
             const isUser = item.role === 'user';
+            const hasContent = Boolean(item.content && item.content.trim().length > 0);
+            const isCopied = copiedId === item.id;
             return (
               <View style={[styles.msgWrap, isUser ? styles.msgUser : styles.msgAssistant]}>
                 {isUser ? (
@@ -371,17 +396,24 @@ export function AvenWorkspace({
                     <Text style={styles.userText}>{item.content}</Text>
                   </View>
                 ) : (
-                  <View style={styles.assistantBubble}>
+                  <View style={styles.assistantEditorial}>
                     {item.toolActivities?.map((act) => (
-                      <View key={act.id} style={styles.toolBadge}>
-                        <Zap size={12} color={darkTheme.colors.brand.primary} />
-                        <Text style={styles.toolText}>{act.humanMessage}</Text>
+                      <View key={act.id} style={styles.toolStrip}>
+                        {act.state === 'started' && !hasContent ? (
+                          <View style={styles.thinkingDot} />
+                        ) : (
+                          <Check size={12} color="#6B8E7B" />
+                        )}
+                        <Text style={styles.toolStripText}>{act.humanMessage}</Text>
                       </View>
                     ))}
-                    {item.content ? (
+                    {hasContent ? (
                       <MobileMarkdown content={item.content} />
                     ) : (
-                      <ActivityIndicator size="small" color={darkTheme.colors.brand.primary} />
+                      <View style={styles.thinkingPill}>
+                        <View style={styles.thinkingDot} />
+                        <Text style={styles.thinkingText}>Thinking...</Text>
+                      </View>
                     )}
                     {item.confirmation ? (
                       <View style={styles.confirmCard}>
@@ -412,7 +444,11 @@ export function AvenWorkspace({
                       <TouchableOpacity
                         onPress={() => {
                           onClose();
-                          router.push('/(stack)/settings/connections' as any);
+                          try {
+                            router.push('/(stack)/settings/connections' as any);
+                          } catch {
+                            // Standalone AvenActivity without router container
+                          }
                         }}
                         style={styles.connectCard}
                       >
@@ -420,6 +456,29 @@ export function AvenWorkspace({
                           Connect {item.missingConnection.providerDisplayName}
                         </Text>
                         <Text style={styles.connectSub}>{item.missingConnection.message}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {hasContent && !sending ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          void Clipboard.setStringAsync(item.content).catch(() => {});
+                          setCopiedId(item.id);
+                          setTimeout(() => {
+                            setCopiedId((cur) => (cur === item.id ? null : cur));
+                          }, 1600);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy response"
+                        style={styles.copyBtn}
+                      >
+                        {isCopied ? (
+                          <Check size={12} color="#6B8E7B" />
+                        ) : (
+                          <Copy size={12} color="#85827A" />
+                        )}
+                        <Text style={[styles.copyText, isCopied && { color: '#6B8E7B' }]}>
+                          {isCopied ? 'Copied' : 'Copy'}
+                        </Text>
                       </TouchableOpacity>
                     ) : null}
                   </View>
@@ -437,6 +496,7 @@ export function AvenWorkspace({
           onChangeText={setInput}
           placeholder="Message Aven..."
           placeholderTextColor={darkTheme.colors.text.muted}
+          autoFocus={autoFocus}
           multiline
           maxLength={2000}
           style={styles.input}
@@ -617,7 +677,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   msgWrap: {
-    marginBottom: 14,
+    marginBottom: 20,
   },
   msgUser: {
     alignItems: 'flex-end',
@@ -626,42 +686,69 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
   },
   userBubble: {
-    maxWidth: '84%',
-    backgroundColor: darkTheme.colors.background.elevated,
+    maxWidth: '82%',
+    backgroundColor: '#1C1C20',
     borderWidth: 1,
-    borderColor: palette.neutral[500],
-    borderRadius: 18,
-    paddingHorizontal: 14,
+    borderColor: '#27282F',
+    borderRadius: 20,
+    paddingHorizontal: 15,
     paddingVertical: 10,
   },
   userText: {
-    color: darkTheme.colors.text.primary,
-    fontSize: 14,
-    lineHeight: 20,
+    color: '#F7F5F0',
+    fontSize: 15,
+    lineHeight: 22,
   },
-  assistantBubble: {
+  assistantEditorial: {
     width: '100%',
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[600],
-    borderRadius: 18,
-    padding: 14,
+    paddingVertical: 2,
   },
-  toolBadge: {
+  thinkingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#17171A',
+    borderWidth: 1,
+    borderColor: '#23242A',
+  },
+  thinkingDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#ffb86c',
+  },
+  thinkingText: {
+    color: '#D8D5CD',
+    fontSize: 12,
+  },
+  toolStrip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     marginBottom: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 10,
-    backgroundColor: 'rgba(217, 139, 43, 0.1)',
     alignSelf: 'flex-start',
   },
-  toolText: {
-    color: darkTheme.colors.brand.lighter,
-    fontSize: 11,
-    fontWeight: '600',
+  toolStripText: {
+    color: '#85827A',
+    fontSize: 12,
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+  },
+  copyText: {
+    color: '#85827A',
+    fontSize: 11.5,
+    fontWeight: '500',
   },
   confirmCard: {
     marginTop: 12,

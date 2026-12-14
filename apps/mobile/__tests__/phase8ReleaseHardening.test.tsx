@@ -127,7 +127,18 @@ describe('Phase 8 — Release Hardening, Accessibility, Performance & iOS Hygien
     delete process.env.EXPO_PUBLIC_API_URL;
     (Platform as any).OS = 'ios';
     expect(getBaseUrl()).toBe('http://localhost:3000/api');
+
+    // Explicit production Vercel URL must not be hijacked in __DEV__
+    process.env.EXPO_PUBLIC_API_URL = 'https://life-os-gamma-ten.vercel.app/api';
+    expect(getBaseUrl()).toBe('https://life-os-gamma-ten.vercel.app/api');
+
+    // Explicit localhost URL on Android emulator preserves configured port 3456
+    (Platform as any).OS = 'android';
+    process.env.EXPO_PUBLIC_API_URL = 'http://localhost:3456';
+    expect(getBaseUrl()).toBe('http://10.0.2.2:3456/api');
+
     if (origUrl !== undefined) process.env.EXPO_PUBLIC_API_URL = origUrl;
+    else delete process.env.EXPO_PUBLIC_API_URL;
 
     await releaseAudioSessionForPlayback();
     expect(mockSetAudioModeAsync).toHaveBeenCalledWith({

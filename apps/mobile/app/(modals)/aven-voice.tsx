@@ -18,7 +18,9 @@ export default function AvenVoiceModalScreen() {
             params: conversationId ? { conversationId } : {},
           } as any)
         }
-        onClose={() => router.back()}
+        onClose={() =>
+        router.canGoBack() ? router.back() : router.replace('/(tabs)/cockpit' as any)
+      }
       />
     </SafeAreaView>
   );

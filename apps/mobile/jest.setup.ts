@@ -121,3 +121,24 @@ jest.mock('react-native-reanimated', () => {
     Easing: { inOut: () => ({}), ease: 'ease', linear: 'linear' },
   };
 });
+
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: jest.fn(async () => true),
+  getStringAsync: jest.fn(async () => ''),
+}));
+
+jest.mock('react-native-webview', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const MockWebView = React.forwardRef((props: any, ref: any) => {
+    React.useImperativeHandle(ref, () => ({
+      injectJavaScript: jest.fn(),
+    }));
+    return React.createElement(View, { testID: 'mock-aven-webview', ...props });
+  });
+  return {
+    __esModule: true,
+    WebView: MockWebView,
+    default: MockWebView,
+  };
+});

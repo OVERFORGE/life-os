@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { apiClient } from './apiClient';
 
-// Automatically attempt to resolve the local Next.js instance IP if running locally via Expo Go
+// Resolve API base URL for Expo Go, emulators, and production builds
 export function getBaseUrl(): string {
   const expoHost =
     Constants.expoConfig?.hostUri?.split(':')[0] ||
@@ -11,18 +11,19 @@ export function getBaseUrl(): string {
 
   const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
 
-  if (
-    typeof __DEV__ !== 'undefined' &&
-    __DEV__ &&
-    expoHost &&
-    (!envUrl || envUrl.includes('vercel.app') || envUrl.includes('localhost') || envUrl.includes('127.0.0.1'))
-  ) {
-    return `http://${expoHost}:3000/api`;
-  }
-
   if (envUrl) {
     let url = envUrl;
-    if (Platform.OS === 'android' && (url.includes('localhost') || url.includes('127.0.0.1'))) {
+    if (
+      typeof __DEV__ !== 'undefined' &&
+      __DEV__ &&
+      expoHost &&
+      (url.includes('localhost') || url.includes('127.0.0.1'))
+    ) {
+      url = url.replace(/localhost|127\.0\.0\.1/, expoHost);
+    } else if (
+      Platform.OS === 'android' &&
+      (url.includes('localhost') || url.includes('127.0.0.1'))
+    ) {
       url = url.replace(/localhost|127\.0\.0\.1/, '10.0.2.2');
     }
     if (url.endsWith('/')) url = url.slice(0, -1);
@@ -31,7 +32,7 @@ export function getBaseUrl(): string {
   }
 
   if (expoHost) {
-    return `http://${expoHost}:3000/api`;
+    return `http://${expoHost}:3456/api`;
   }
 
   if (Platform.OS === 'android') {

@@ -1,22 +1,24 @@
 // CACHE BUST 
 import React, { useState, useCallback } from 'react';
-import { View, Text, ScrollView, FlatList, TouchableOpacity, Image, ActivityIndicator, Modal, TextInput, SafeAreaView, Alert } from 'react-native';
+import { View, Text, ScrollView, FlatList, TouchableOpacity, Image, ActivityIndicator, Modal, TextInput, Alert } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, Plus, Dna, Layers, Leaf, Camera, Edit2, Trash2, X, Check, Coffee, Sun, Moon, Apple, Clock } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { getFoodId } from '../../../utils/nutritionMath';
 
 const C = {
-  bg: darkTheme.colors.background.base,
-  card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
+  bg: '#111113',
+  card: '#17171A',
+  border: '#23242A',
+  text: '#F5E6C8',
+  subtext: '#A1A1AA',
+  muted: '#71717A',
+  primary: '#D98B2B',
   primaryBg: 'rgba(217,139,43,0.12)',
 };
 
@@ -112,6 +114,7 @@ export default function FoodLibraryScreen() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to update template');
+      void invalidateHealthAndGym();
       toast.success('Template Updated!', `"${editName.trim()}" saved successfully.`);
       closeEditTemplate();
       loadLibrary();
@@ -128,6 +131,7 @@ export default function FoodLibraryScreen() {
       const res = await fetchWithAuth(`/nutrition/library/${id}`, { method: 'DELETE' });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        void invalidateHealthAndGym();
         setFoods(prev => prev.filter(f => getFoodId(f) !== id));
         toast.success('Food Deleted', `"${name}" removed from your library.`);
       } else {
@@ -153,6 +157,7 @@ export default function FoodLibraryScreen() {
       const res = await fetchWithAuth(`/nutrition/templates/${id}`, { method: 'DELETE' });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        void invalidateHealthAndGym();
         setTemplates(prev => prev.filter(t => getFoodId(t) !== id));
         toast.success('Template Deleted', `"${name}" has been removed.`);
       } else {
@@ -276,7 +281,7 @@ export default function FoodLibraryScreen() {
                 <Plus color={C.muted} size={18} style={{ marginRight: 8 }} />
                 <Text style={{ color: C.muted, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>Create Another Template</Text>
               </TouchableOpacity>
-            ) : null
+            ) : undefined
           }
           renderItem={({ item }: { item: any }) => {
             if (activeTab === 'foods') {

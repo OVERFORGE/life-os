@@ -144,8 +144,8 @@ export class CompleteTaskAdapter implements IKernelActionAdapter {
       const existingTask = await taskCollection.findOne(taskQuery);
 
       await chronicleCollection.updateMany(
-        { userId: { $in: [userId, userObjId] }, endedAtMs: 0 },
-        { $set: { endedAtMs: Date.now() } }
+        { userId: { $in: [userId, userObjId] }, $or: [{ endedAtMs: 0 }, { isPaused: true }] },
+        { $set: { endedAtMs: Date.now(), isPaused: false } }
       );
 
       await occCollection.updateMany(

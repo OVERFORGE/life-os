@@ -2,24 +2,26 @@
 import React, { useState, useCallback, useRef } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, ScrollView,
-  ActivityIndicator, Modal, Animated, Dimensions, SafeAreaView, Alert
+  ActivityIndicator, Modal, Animated, Dimensions, Alert
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { darkTheme, palette } from '@life-os/design-system';
 import { X, Check, Plus, Minus, Layers, Coffee, Sun, Moon, Apple } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { getFoodId, parseSafeInt, scaledMacros } from '../../../utils/nutritionMath';
 
 const C = {
-  bg: darkTheme.colors.background.base,
-  card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
+  bg: '#111113',
+  card: '#17171A',
+  border: '#23242A',
+  text: '#F5E6C8',
+  subtext: '#A1A1AA',
+  muted: '#71717A',
+  primary: '#D98B2B',
   primaryBg: 'rgba(217,139,43,0.12)',
 };
 
@@ -122,6 +124,7 @@ export default function CreateTemplateScreen() {
         body: JSON.stringify({ name: name.trim(), meals }),
       });
       if (!res.ok) throw new Error('Failed to save template');
+      void invalidateHealthAndGym();
       toast.success('Template Saved!', `"${name}" is ready to use.`);
       router.back();
     } catch (e: any) {

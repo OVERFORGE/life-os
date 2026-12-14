@@ -75,6 +75,36 @@ object CanonicalQueueStore {
     }
 
     @Synchronized
+    fun commitReplayResult(
+        context: Context,
+        removeIdempotencyKeys: Set<String>,
+        releaseIdempotencyKeys: Set<String>
+    ) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_CANONICAL_QUEUE, "[]") ?: "[]"
+        val current = parseOrRecover(context, raw)
+        val next = JSONArray()
+
+        for (i in 0 until current.length()) {
+            val item = current.optJSONObject(i) ?: continue
+            val key = item.optString("idempotencyKey", "")
+            if (key in removeIdempotencyKeys) {
+                continue
+            }
+            if (key in releaseIdempotencyKeys) {
+                item.put("status", "PENDING")
+                item.put("leaseExpiresAtMs", 0L)
+            }
+            next.put(item)
+        }
+
+        prefs.edit()
+            .putString(KEY_CANONICAL_QUEUE_SHADOW, raw)
+            .putString(KEY_CANONICAL_QUEUE, next.toString())
+            .commit()
+    }
+
+    @Synchronized
     fun count(context: Context): Int {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_CANONICAL_QUEUE, "[]") ?: "[]"

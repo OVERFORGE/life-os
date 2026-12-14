@@ -1,104 +1,35 @@
-// CACHE BUST 
-import { router, Tabs } from 'expo-router';
+import React, { useEffect } from 'react';
+import { Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { FloatingTabBar } from '../../components/navigation/FloatingTabBar';
-import { useEffect } from 'react';
 import { fetchWithAuth } from '../../utils/api';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
-import * as Notifications from 'expo-notifications';
 
 export default function DashboardLayout() {
   useEffect(() => {
-    // Sync local timezone to backend on boot
     const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (localTimezone) {
       fetchWithAuth('/user', {
         method: 'PATCH',
         body: JSON.stringify({ settings: { timezone: localTimezone } }),
-      }).catch(e => console.log('Timezone sync failed', e));
+      }).catch((e) => console.log('Timezone sync failed', e));
     }
 
-    // Re-schedule all task reminders on app boot
-    scheduleAllTaskReminders().catch(e => console.log('Task reminder sync failed', e));
+    scheduleAllTaskReminders().catch((e) => console.log('Task reminder sync failed', e));
 
     import('../../services/ActiveExecutionNotificationManager')
       .then(({ ActiveExecutionNotificationManager }) => ActiveExecutionNotificationManager.getInstance().start())
-      .catch(e => console.warn('Active execution manager setup skipped:', e));
-
-    let sub2: { remove: () => void } | null = null;
-
-    try {
-      // Route explicitly to target screen carried in notification data (with safe fallback)
-      sub2 = Notifications.addNotificationResponseReceivedListener((response) => {
-        const targetRoute = response?.notification?.request?.content?.data?.route;
-        if (typeof targetRoute === 'string' && targetRoute.startsWith('/')) {
-          router.push(targetRoute as any);
-          return;
-        }
-        router.push('/(modals)/aven' as any);
-      });
-    } catch (err) {
-      console.warn('Failed to attach notification listeners:', err);
-    }
-
-    return () => {
-      sub2?.remove();
-    };
+      .catch((e) => console.warn('Active execution manager setup skipped:', e));
   }, []);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#0f1115' }} edges={['top']}>
-      <Tabs
-        tabBar={(props) => <FloatingTabBar {...(props as any)} />}
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113' }} edges={['top']}>
+      <Stack
         screenOptions={{
           headerShown: false,
+          contentStyle: { backgroundColor: '#111113' },
+          animation: 'fade_from_bottom',
         }}
-      >
-        <Tabs.Screen
-          name="index"
-          options={{
-            title: 'Dashboard',
-          }}
-        />
-        <Tabs.Screen
-          name="tools"
-          options={{
-            title: 'Tools',
-          }}
-        />
-        <Tabs.Screen
-          name="brain"
-          options={{
-            title: 'Brain',
-          }}
-        />
-        <Tabs.Screen
-          name="trajectory"
-          options={{ href: null, title: 'Life Trajectory' }}
-        />
-        <Tabs.Screen
-          name="era/index"
-          options={{ href: null, title: 'Life Eras' }}
-        />
-        <Tabs.Screen
-          name="era/[id]"
-          options={{ href: null, title: 'Era Details' }}
-        />
-        <Tabs.Screen
-          name="phase/[id]"
-          options={{ href: null, title: 'Phase Detail' }}
-        />
-        {/* Hidden tabs — still navigable but not shown in bar */}
-        <Tabs.Screen name="calendar" options={{ href: null, title: 'Calendar' }} />
-        <Tabs.Screen name="health" options={{ href: null, title: 'Health Hub' }} />
-        <Tabs.Screen name="gym" options={{ href: null, title: 'Gym Session' }} />
-        <Tabs.Screen name="nutrition" options={{ href: null, title: 'Nutrition Tracker' }} />
-        <Tabs.Screen name="personalization" options={{ href: null, title: 'Personalization' }} />
-        <Tabs.Screen name="notifications" options={{ href: null, title: 'Notifications' }} />
-        <Tabs.Screen name="profile" options={{ href: null, title: 'Profile' }} />
-        <Tabs.Screen name="settings" options={{ href: null, title: 'Settings' }} />
-        <Tabs.Screen name="voice-call" options={{ href: null, title: 'Voice Call' }} />
-      </Tabs>
+      />
     </SafeAreaView>
   );
 }

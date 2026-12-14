@@ -239,8 +239,9 @@ export class MobileWakeWordService {
   }
 
   public async stopListening(): Promise<void> {
-    if (!this.isRunning) return;
-    await this.engine.stopListening();
+    if (this.isRunning) {
+      await this.engine.stopListening();
+    }
 
     if (Platform.OS === 'android' && NativeModules.AvenWakeWordBridge?.stopWakeWordService) {
       try {
@@ -284,9 +285,15 @@ export class MobileWakeWordService {
       Vibration.vibrate(80);
     } catch { /* vibration unavailable */ }
 
-    // 2. Launch canonical conversational entry surface
-    Linking.openURL('mobile://chat-modal').catch((err: unknown) => {
-      console.warn('[MobileWakeWordService] Failed to open Aven modal:', err);
-    });
+    // 2. Launch canonical voice conversational entry surface
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { router } = require('expo-router');
+      router.push('/(modals)/aven-voice');
+    } catch {
+      Linking.openURL('mobile://(modals)/aven-voice').catch((err: unknown) => {
+        console.warn('[MobileWakeWordService] Failed to open Aven voice modal:', err);
+      });
+    }
   }
 }

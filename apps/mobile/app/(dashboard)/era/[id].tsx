@@ -1,24 +1,25 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
-import { ArrowLeft, TrendingUp, TrendingDown, Minus, Zap } from 'lucide-react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ArrowLeft, Zap } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../utils/api';
 
 const THEME_COLORS: Record<string, string> = {
-  Growth: '#E8414A', Overextension: '#B42129', Contraction: '#F3767D',
-  Entropy: '#F9A8AC', Restoration: '#ECE7E3',
+  Growth: '#6B8E7B', Overextension: '#E05A5A', Contraction: '#D98B2B',
+  Entropy: '#E05A5A', Restoration: '#F5E6C8',
 };
 const PHASE_COLORS: Record<string, string> = {
-  grind: '#E8414A', burnout: '#B42129', recovery: '#ECE7E3',
-  slump: '#F9A8AC', balanced: '#FFFDFC',
+  grind: '#D98B2B', burnout: '#E05A5A', recovery: '#6B8E7B',
+  slump: '#A1A1AA', balanced: '#F5E6C8',
 };
 
 function MetricBox({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
   return (
-    <View style={{ flex: 1, backgroundColor: '#161618', borderRadius: 10, padding: 12, alignItems: 'center' }}>
-      <Text style={{ color: accent ? '#E8414A' : '#FFFDFC', fontSize: 17, fontWeight: '800' }}>{value}</Text>
-      <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 10, marginTop: 3, textTransform: 'uppercase', letterSpacing: 0.8 }}>{label}</Text>
+    <View style={{ flex: 1, backgroundColor: '#1E1F24', borderRadius: 10, padding: 12, alignItems: 'center' }}>
+      <Text style={{ color: accent ? '#D98B2B' : '#F5E6C8', fontSize: 17, fontWeight: '800' }}>{value}</Text>
+      <Text style={{ color: '#71717A', fontSize: 10, marginTop: 3, textTransform: 'uppercase', letterSpacing: 0.8 }}>{label}</Text>
     </View>
   );
 }
@@ -53,49 +54,49 @@ export default function EraDetailScreen() {
 
   useFocusCallback(useCallback(() => { load(); }, [load]));
 
-  const themeColor = era ? (THEME_COLORS[era.narrative?.theme] || '#E8414A') : '#E8414A';
+  const themeColor = era ? (THEME_COLORS[era.narrative?.theme] || '#D98B2B') : '#D98B2B';
   const totalDays = era?.phases?.reduce((a: number, p: any) => a + (p.durationDays || 0), 0) || 0;
 
   const sectionLabel = (text: string) => (
-    <Text style={{ color: 'rgba(236,231,227,0.4)', fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase', marginBottom: 12 }}>
+    <Text style={{ color: '#71717A', fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase', marginBottom: 12 }}>
       {text}
     </Text>
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#161618' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113' }} edges={['top']}>
       {/* Header */}
-      <View style={{ paddingTop: 60, paddingBottom: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: '#2A2B2F', flexDirection: 'row', alignItems: 'center' }}>
+      <View style={{ paddingTop: 12, paddingBottom: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: '#23242A', flexDirection: 'row', alignItems: 'center' }}>
         <TouchableOpacity
           onPress={() => router.back()}
-          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', alignItems: 'center', justifyContent: 'center', marginRight: 14 }}
+          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', alignItems: 'center', justifyContent: 'center', marginRight: 14 }}
         >
-          <ArrowLeft color="rgba(236,231,227,0.7)" size={17} />
+          <ArrowLeft color="#A1A1AA" size={17} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
-          <Text style={{ color: '#FFFDFC', fontWeight: '800', fontSize: 16 }} numberOfLines={1}>
+          <Text style={{ color: '#F5E6C8', fontWeight: '800', fontSize: 16 }} numberOfLines={1}>
             {era?.narrative?.title || 'Era Detail'}
           </Text>
-          <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 10, fontWeight: '700', letterSpacing: 1.5, textTransform: 'uppercase', marginTop: 2 }}>Life Chapter</Text>
+          <Text style={{ color: '#71717A', fontSize: 10, fontWeight: '700', letterSpacing: 1.5, textTransform: 'uppercase', marginTop: 2 }}>Life Chapter</Text>
         </View>
       </View>
 
       {loading ? (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-          <ActivityIndicator color="#E8414A" size="large" />
+          <ActivityIndicator color="#D98B2B" size="large" />
         </View>
       ) : !era ? (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40 }}>
-          <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 14, textAlign: 'center' }}>Era not found.</Text>
+          <Text style={{ color: '#71717A', fontSize: 14, textAlign: 'center' }}>Era not found.</Text>
           <TouchableOpacity onPress={() => router.back()} style={{ marginTop: 16 }}>
-            <Text style={{ color: '#E8414A', fontSize: 14 }}>← Go back</Text>
+            <Text style={{ color: '#D98B2B', fontSize: 14 }}>← Go back</Text>
           </TouchableOpacity>
         </View>
       ) : (
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 80 }}>
 
           {/* Hero */}
-          <View style={{ backgroundColor: '#1F2023', borderRadius: 16, borderWidth: 1, borderColor: '#2A2B2F', padding: 20, marginBottom: 14 }}>
+          <View style={{ backgroundColor: '#17171A', borderRadius: 16, borderWidth: 1, borderColor: '#23242A', padding: 20, marginBottom: 14 }}>
             <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
               {era.narrative?.theme && (
                 <View style={{ backgroundColor: themeColor + '18', borderWidth: 1, borderColor: themeColor + '35', borderRadius: 99, paddingHorizontal: 10, paddingVertical: 3 }}>
@@ -103,22 +104,22 @@ export default function EraDetailScreen() {
                 </View>
               )}
               {era._isCurrent && (
-                <View style={{ backgroundColor: 'rgba(232,65,74,0.12)', borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', borderRadius: 99, paddingHorizontal: 8, paddingVertical: 3 }}>
-                  <Text style={{ color: '#E8414A', fontSize: 10, fontWeight: '700' }}>ACTIVE</Text>
+                <View style={{ backgroundColor: 'rgba(217,139,43,0.12)', borderWidth: 1, borderColor: 'rgba(217,139,43,0.3)', borderRadius: 99, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  <Text style={{ color: '#D98B2B', fontSize: 10, fontWeight: '700' }}>ACTIVE</Text>
                 </View>
               )}
             </View>
-            <Text style={{ color: '#FFFDFC', fontSize: 22, fontWeight: '900', marginBottom: 6 }}>{era.narrative?.title || 'Untitled Era'}</Text>
+            <Text style={{ color: '#F5E6C8', fontSize: 22, fontWeight: '900', marginBottom: 6 }}>{era.narrative?.title || 'Untitled Era'}</Text>
             {era.narrative?.subtitle && (
-              <Text style={{ color: 'rgba(236,231,227,0.6)', fontSize: 14, lineHeight: 20, marginBottom: 10 }}>{era.narrative.subtitle}</Text>
+              <Text style={{ color: '#A1A1AA', fontSize: 14, lineHeight: 20, marginBottom: 10 }}>{era.narrative.subtitle}</Text>
             )}
-            <Text style={{ color: 'rgba(236,231,227,0.35)', fontSize: 12 }}>
+            <Text style={{ color: '#71717A', fontSize: 12 }}>
               {formatMonth(era.from)} → {era._isCurrent ? 'Present' : formatMonth(era.to)}
             </Text>
           </View>
 
           {/* Metrics */}
-          <View style={{ backgroundColor: '#1F2023', borderRadius: 16, borderWidth: 1, borderColor: '#2A2B2F', padding: 18, marginBottom: 14 }}>
+          <View style={{ backgroundColor: '#17171A', borderRadius: 16, borderWidth: 1, borderColor: '#23242A', padding: 18, marginBottom: 14 }}>
             {sectionLabel('Era Metrics')}
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
               <MetricBox label="Days" value={String(totalDays)} />
@@ -134,29 +135,29 @@ export default function EraDetailScreen() {
 
           {/* Story */}
           {era.narrative?.story && (
-            <View style={{ backgroundColor: '#1F2023', borderRadius: 16, borderWidth: 1, borderColor: '#2A2B2F', padding: 18, marginBottom: 14 }}>
+            <View style={{ backgroundColor: '#17171A', borderRadius: 16, borderWidth: 1, borderColor: '#23242A', padding: 18, marginBottom: 14 }}>
               {sectionLabel('Story')}
-              <Text style={{ color: 'rgba(236,231,227,0.7)', fontSize: 14, lineHeight: 22 }}>{era.narrative.story}</Text>
+              <Text style={{ color: '#F5E6C8', fontSize: 14, lineHeight: 22, opacity: 0.85 }}>{era.narrative.story}</Text>
             </View>
           )}
 
           {/* AI Intelligence */}
           {era.explanation && (
-            <View style={{ backgroundColor: '#1F2023', borderRadius: 16, borderWidth: 1, borderColor: 'rgba(232,65,74,0.2)', padding: 18, marginBottom: 14 }}>
+            <View style={{ backgroundColor: '#17171A', borderRadius: 16, borderWidth: 1, borderColor: 'rgba(217,139,43,0.28)', padding: 18, marginBottom: 14 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 }}>
-                <Zap size={13} color="#E8414A" />
+                <Zap size={13} color="#D98B2B" />
                 {sectionLabel('Aven Intelligence')}
               </View>
               {era.explanation.summary && (
-                <Text style={{ color: 'rgba(236,231,227,0.7)', fontSize: 13, lineHeight: 20, marginBottom: 10 }}>{era.explanation.summary}</Text>
+                <Text style={{ color: '#A1A1AA', fontSize: 13, lineHeight: 20, marginBottom: 10 }}>{era.explanation.summary}</Text>
               )}
               {era.explanation.keyPatterns?.length > 0 && (
                 <>
-                  <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 10, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 8 }}>Key Patterns</Text>
+                  <Text style={{ color: '#71717A', fontSize: 10, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 8 }}>Key Patterns</Text>
                   {era.explanation.keyPatterns.map((p: string, i: number) => (
                     <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: 5 }}>
-                      <Text style={{ color: '#E8414A', marginRight: 8, marginTop: 1 }}>→</Text>
-                      <Text style={{ color: 'rgba(236,231,227,0.65)', fontSize: 12, flex: 1, lineHeight: 18 }}>{p}</Text>
+                      <Text style={{ color: '#D98B2B', marginRight: 8, marginTop: 1 }}>→</Text>
+                      <Text style={{ color: '#A1A1AA', fontSize: 12, flex: 1, lineHeight: 18 }}>{p}</Text>
                     </View>
                   ))}
                 </>
@@ -166,14 +167,14 @@ export default function EraDetailScreen() {
 
           {/* Phase Timeline */}
           {era.phases?.length > 0 && (
-            <View style={{ backgroundColor: '#1F2023', borderRadius: 16, borderWidth: 1, borderColor: '#2A2B2F', padding: 18 }}>
+            <View style={{ backgroundColor: '#17171A', borderRadius: 16, borderWidth: 1, borderColor: '#23242A', padding: 18 }}>
               {sectionLabel('Phase Timeline')}
               {era.phases.map((phase: any, i: number) => {
-                const pColor = PHASE_COLORS[phase.phase] || '#ECE7E3';
+                const pColor = PHASE_COLORS[phase.phase] || '#F5E6C8';
                 return (
                   <View key={i} style={{
                     borderBottomWidth: i < era.phases.length - 1 ? 1 : 0,
-                    borderBottomColor: '#2A2B2F',
+                    borderBottomColor: '#23242A',
                     paddingVertical: 12,
                     flexDirection: 'row',
                     alignItems: 'flex-start',
@@ -184,13 +185,13 @@ export default function EraDetailScreen() {
                         <Text style={{ color: pColor, fontSize: 13, fontWeight: '700', textTransform: 'capitalize' }}>
                           {phase.phase?.replace(/_/g, ' ')}
                         </Text>
-                        <Text style={{ color: 'rgba(236,231,227,0.35)', fontSize: 11 }}>{phase.durationDays || 0}d</Text>
+                        <Text style={{ color: '#71717A', fontSize: 11 }}>{phase.durationDays || 0}d</Text>
                       </View>
-                      <Text style={{ color: 'rgba(236,231,227,0.35)', fontSize: 11 }}>
+                      <Text style={{ color: '#71717A', fontSize: 11 }}>
                         {phase.startDate} → {phase.endDate || 'Present'}
                       </Text>
                       {phase.reason && (
-                        <Text style={{ color: 'rgba(236,231,227,0.5)', fontSize: 12, marginTop: 4 }} numberOfLines={2}>{phase.reason}</Text>
+                        <Text style={{ color: '#A1A1AA', fontSize: 12, marginTop: 4 }} numberOfLines={2}>{phase.reason}</Text>
                       )}
                     </View>
                   </View>
@@ -200,6 +201,6 @@ export default function EraDetailScreen() {
           )}
         </ScrollView>
       )}
-    </View>
+    </SafeAreaView>
   );
 }

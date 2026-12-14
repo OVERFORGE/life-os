@@ -6,6 +6,33 @@ import type { File as ExpoFsFile } from 'expo-file-system';
 import { fetchWithAuth } from './api';
 import { getSecureSession } from './secureSession';
 import { stripThinkTags } from './thinkFilter';
+import { MobileVoiceModelManager } from '../services/localVoice/MobileVoiceModelManager';
+import { resolveKokoroVoice } from '../services/localVoice/voiceModelRegistry';
+
+/**
+ * Splits a streaming assistant response buffer into complete sentences ready for TTS
+ * and any trailing incomplete fragment.
+ */
+export function splitIntoSpeechSentences(buffer: string): {
+  ready: string[];
+  remainder: string;
+} {
+  const ready: string[] = [];
+  let cursor = 0;
+  const regex = /([^.!?]+[.!?]+)(?:\s+|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(buffer)) !== null) {
+    const sentence = match[1].trim();
+    if (sentence.length > 0) {
+      ready.push(sentence);
+    }
+    cursor = regex.lastIndex;
+  }
+  return {
+    ready,
+    remainder: buffer.slice(cursor),
+  };
+}
 
 let activePlayer: AudioPlayer | null = null;
 let activeSubscription: { remove: () => void } | null = null;
@@ -67,7 +94,7 @@ export function isAudioSpeaking(): boolean {
  * Streams studio-grade neural voice synthesis from the LifeOS backend via expo-audio.
  * Falls back to expo-speech if offline or network unreachable.
  */
-export async function speakAndListen(text: string, onFinish: () => void, voice: string = 'en-GB-RyanNeural') {
+export async function speakAndListen(text: string, onFinish: () => void, voice?: string) {
   try {
     // 1. Configure audio mode for high-fidelity playback while allowing microphone capture (full-duplex)
     await setAudioModeAsync({
@@ -85,6 +112,49 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
     // 2. Stop and release any existing sound
     await stopSpeaking();
     const myGeneration = ++playbackGeneration;
+
+    const snap = await MobileVoiceModelManager.initialize().catch(() => MobileVoiceModelManager.getSnapshot());
+    const resolvedVoice = resolveKokoroVoice(voice || snap.localVoice);
+    const cloudVoice = voice && !voice.startsWith('bm_') && !voice.startsWith('af_') ? voice : resolvedVoice.edgeVoice;
+
+    // 2B. Try on-device Kokoro-82M Int8 TTS first if installed and preferred
+    try {
+      const { synthesizeLocalSpeech } = await import('../services/localVoice/MobileLocalVoiceRuntime');
+      const localSynth = await synthesizeLocalSpeech(cleanText, resolvedVoice.id);
+      if (myGeneration !== playbackGeneration) return;
+      if (localSynth?.uri) {
+        const player = createAudioPlayer(localSynth.uri);
+        activePlayer = player;
+        let localFinished = false;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+        const finishLocal = () => {
+          if (localFinished) return;
+          localFinished = true;
+          if (safetyTimer) clearTimeout(safetyTimer);
+          if (activeSubscription) {
+            activeSubscription.remove();
+            activeSubscription = null;
+          }
+          if (activePlayer === player) {
+            try {
+              player.remove();
+            } catch (_) {}
+            activePlayer = null;
+          }
+          setTimeout(onFinish, 220);
+        };
+        safetyTimer = setTimeout(finishLocal, Math.max(15000, cleanText.length * 140));
+        activeSubscription = player.addListener('playbackStatusUpdate', (status) => {
+          if (status.didJustFinish || status.playbackState === 'finished') {
+            finishLocal();
+          }
+        });
+        player.play();
+        return;
+      }
+    } catch {
+      // Fall back to cloud TTS
+    }
 
     // 3. Read personalization metadata for POST body (never URL query parameters)
     let userName: string | undefined;
@@ -108,7 +178,8 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
           signal: controller?.signal,
           body: JSON.stringify({
             text: cleanText,
-            voice,
+            voice: cloudVoice,
+            localVoice: resolvedVoice.id,
             ...(userName ? { userName } : {}),
             ...(phoneticName ? { phoneticName } : {}),
           }),
@@ -135,10 +206,12 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
         throw new Error('TTS returned empty audio payload');
       }
 
+      const contentType = response.headers.get('content-type') || '';
+      const ext = contentType.includes('wav') ? 'wav' : 'mp3';
       const { File, Paths } = await import('expo-file-system');
       const tempFile = new File(
         Paths.cache,
-        `tts_priv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp3`
+        `tts_priv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
       );
       tempFile.create({ intermediates: true, overwrite: true });
       tempFile.write(bytes);
@@ -155,9 +228,11 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
       activePlayer = player;
 
       let finished = false;
+      let playbackFailsafe: ReturnType<typeof setTimeout> | null = null;
       const finishOnce = () => {
         if (finished) return;
         finished = true;
+        if (playbackFailsafe) clearTimeout(playbackFailsafe);
         if (activeSubscription) {
           activeSubscription.remove();
           activeSubscription = null;
@@ -169,9 +244,10 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
           activePlayer = null;
         }
         cleanupActiveTempFile();
-        setTimeout(onFinish, 350);
+        setTimeout(onFinish, 250);
       };
 
+      playbackFailsafe = setTimeout(finishOnce, Math.max(15000, cleanText.length * 140));
       activeSubscription = player.addListener('playbackStatusUpdate', (status) => {
         if (status.didJustFinish || status.playbackState === 'finished') {
           finishOnce();
@@ -205,13 +281,20 @@ export async function speakAndListen(text: string, onFinish: () => void, voice: 
         rate: 1.0,
         pitch: 0.9,
         onDone: () => {
-          setTimeout(onFinish, 350);
+          if (myGeneration === playbackGeneration) {
+            setTimeout(onFinish, 250);
+          }
         },
         onError: () => {
-          onFinish();
+          if (myGeneration === playbackGeneration) {
+            onFinish();
+          }
         },
         onStopped: () => {
-          onFinish();
+          // Only fire onFinish if not explicitly stopped by barge-in/stopSpeaking()
+          if (myGeneration === playbackGeneration) {
+            onFinish();
+          }
         },
       });
     }

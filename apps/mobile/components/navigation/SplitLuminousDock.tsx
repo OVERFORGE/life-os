@@ -3,8 +3,9 @@ import { Keyboard, Platform, StyleSheet, Text, TouchableOpacity, View } from 're
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
-import { Calendar, Compass, LayoutGrid, Sparkles } from 'lucide-react-native';
+import { Calendar, Compass, LayoutGrid } from 'lucide-react-native';
 import { darkTheme } from '@life-os/design-system';
+import { AvenOrb } from '../aven/AvenOrb';
 
 export interface SplitLuminousDockProps {
   state: {
@@ -12,12 +13,22 @@ export interface SplitLuminousDockProps {
     routes: Array<{ key: string; name: string }>;
   };
   descriptors: Record<string, { options?: unknown }>;
-  navigation: {
+  navigation?: {
     emit: (event: { type: 'tabPress'; target: string; canPreventDefault: true }) => {
       defaultPrevented: boolean;
     };
     navigate: (name: string) => void;
   };
+  emitter?: {
+    emit: (options: {
+      type: 'tabPress';
+      target: string;
+      canPreventDefault: true;
+    }) => {
+      defaultPrevented: boolean;
+    };
+  };
+  navigateToTab?: (routeKey: string) => void;
 }
 
 interface TabMeta {
@@ -40,7 +51,13 @@ const TAB_CONFIG: Record<string, TabMeta> = {
   },
 };
 
-export function SplitLuminousDock({ state, descriptors, navigation }: SplitLuminousDockProps) {
+export function SplitLuminousDock({
+  state,
+  descriptors,
+  navigation,
+  emitter,
+  navigateToTab,
+}: SplitLuminousDockProps) {
   const router = useRouter();
   const insets = useContext(SafeAreaInsetsContext) ?? { top: 0, bottom: 0, left: 0, right: 0 };
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -91,14 +108,24 @@ export function SplitLuminousDock({ state, descriptors, navigation }: SplitLumin
             if (!meta) return null;
 
             const onPress = () => {
-              const event = navigation.emit({
-                type: 'tabPress',
-                target: route.key,
-                canPreventDefault: true,
-              });
-              if (!isFocused && !event.defaultPrevented) {
+              const event = emitter
+                ? emitter.emit({
+                    type: 'tabPress',
+                    target: route.key,
+                    canPreventDefault: true,
+                  })
+                : navigation?.emit({
+                    type: 'tabPress',
+                    target: route.key,
+                    canPreventDefault: true,
+                  });
+              if (!isFocused && !event?.defaultPrevented) {
                 void Haptics.selectionAsync();
-                navigation.navigate(route.name);
+                if (navigateToTab) {
+                  navigateToTab(route.key);
+                } else {
+                  navigation?.navigate(route.name);
+                }
               }
             };
 
@@ -137,9 +164,7 @@ export function SplitLuminousDock({ state, descriptors, navigation }: SplitLumin
           activeOpacity={0.85}
           style={styles.avenMedallion}
         >
-          <View style={styles.avenInnerHalo}>
-            <Sparkles size={20} color={darkTheme.colors.brand.lighter} />
-          </View>
+          <AvenOrb state="IDLE" size={50} variant="mini" />
         </TouchableOpacity>
       </View>
     </View>
@@ -203,9 +228,10 @@ const styles = StyleSheet.create({
     width: 54,
     height: 54,
     borderRadius: 27,
-    backgroundColor: '#0E0E11',
-    borderWidth: 1.2,
-    borderColor: 'rgba(217, 139, 43, 0.45)',
+    overflow: 'hidden',
+    backgroundColor: '#111113',
+    borderWidth: 1,
+    borderColor: 'rgba(217, 139, 43, 0.35)',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: darkTheme.colors.brand.primary,
@@ -213,13 +239,5 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 12,
     elevation: 14,
-  },
-  avenInnerHalo: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(217, 139, 43, 0.14)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

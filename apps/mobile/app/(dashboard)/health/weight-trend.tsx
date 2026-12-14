@@ -2,12 +2,12 @@ import React, { useMemo } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
-  SafeAreaView,
   ScrollView,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { darkTheme, palette } from '@life-os/design-system';
 import { ArrowLeft, Flame, Scale } from 'lucide-react-native';
@@ -18,13 +18,13 @@ import { useFocusQuery } from '../../../utils/useFocusQuery';
 const { width: SCREEN_W } = Dimensions.get('window');
 
 const C = {
-  bg: darkTheme.colors.background.base,
-  card: darkTheme.colors.background.card,
-  border: palette.neutral[700],
-  text: darkTheme.colors.text.primary,
-  subtext: darkTheme.colors.text.secondary,
-  muted: darkTheme.colors.text.muted,
-  primary: darkTheme.colors.brand.primary,
+  bg: '#111113',
+  card: '#17171A',
+  border: '#23242A',
+  text: '#F5E6C8',
+  subtext: '#A1A1AA',
+  muted: '#71717A',
+  primary: '#D98B2B',
 };
 
 function LineChart({

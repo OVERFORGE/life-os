@@ -66,12 +66,31 @@ export function canonicalJsonStringify(obj: any): string {
   return "{" + pairs.join(",") + "}";
 }
 
+const VOLATILE_FINGERPRINT_KEYS = new Set([
+  "timestampMs",
+  "startedAtMs",
+  "pausedAtMs",
+  "completedAtMs",
+]);
+
+function stripVolatileFingerprintFields(obj: any): any {
+  if (obj === null || obj === undefined || typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) return obj.map(stripVolatileFingerprintFields);
+  const out: Record<string, any> = {};
+  for (const k of Object.keys(obj)) {
+    if (!VOLATILE_FINGERPRINT_KEYS.has(k)) {
+      out[k] = stripVolatileFingerprintFields(obj[k]);
+    }
+  }
+  return out;
+}
+
 /**
  * Computes canonical SHA-256 request fingerprint:
  * FP = SHA256(userId + ":" + actionType + ":" + canonicalJSON(payload))
  */
 export function computeRequestFingerprint(userId: string, actionType: string, payload: any): string {
-  const canonicalPayload = canonicalJsonStringify(payload);
+  const canonicalPayload = canonicalJsonStringify(stripVolatileFingerprintFields(payload));
   return crypto
     .createHash("sha256")
     .update(`${userId}:${actionType}:${canonicalPayload}`)

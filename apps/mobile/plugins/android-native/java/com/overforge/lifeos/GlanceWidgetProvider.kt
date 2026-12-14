@@ -159,7 +159,10 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(R.id.widget_active_subtitle, "Tap Resume to continue")
                         views.setTextViewText(R.id.txt_action_start, "Resume")
 
-                        val baseTime = if (activeStartedAtMs > 0) {
+                        val activeElapsedSecs = prefs.getInt(LifeOsWidgetBridgeModule.KEY_ACTIVE_ELAPSED_SECS, 0)
+                        val baseTime = if (activeElapsedSecs > 0) {
+                            SystemClock.elapsedRealtime() - (activeElapsedSecs * 1000L)
+                        } else if (activeStartedAtMs > 0) {
                             SystemClock.elapsedRealtime() - (nowMs - activeStartedAtMs)
                         } else {
                             SystemClock.elapsedRealtime()
@@ -282,7 +285,7 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
-                "PROPOSAL" -> {
+                "PROPOSAL", "ATTENTION" -> {
                     views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
                     views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#D98B2B"))
                     views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_active)
@@ -297,8 +300,8 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
                 else -> {
-                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_gray)
-                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#88888E"))
+                    views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_sage)
+                    views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#6B8E7B"))
                     views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_muted)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)

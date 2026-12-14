@@ -2,7 +2,12 @@ import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View, Modal, ScrollView } from 'react-native';
 import { darkTheme, palette } from '@life-os/design-system';
 import { CheckCircle2, Clock, X } from 'lucide-react-native';
-import { TimelineBlock, WeekDayItem, formatHourLabel, formatMinutes } from './types';
+import { TimelineBlock, WeekDayItem, formatMinutes } from './types';
+import {
+  CustomDatePickerField,
+  CustomDurationPickerField,
+  CustomTimePickerField,
+} from './CustomPickers';
 
 interface CalendarModalsProps {
   // Schedule Modal
@@ -13,7 +18,9 @@ interface CalendarModalsProps {
   scheduleDate: string;
   onChangeScheduleDate: (val: string) => void;
   scheduleHour: number;
+  scheduleMinute?: number;
   onChangeScheduleHour: (h: number) => void;
+  onChangeScheduleTime?: (h: number, m: number) => void;
   scheduleDuration: number;
   onChangeScheduleDuration: (dur: number) => void;
   weekDays: WeekDayItem[];
@@ -46,10 +53,11 @@ export function CalendarModals({
   scheduleDate,
   onChangeScheduleDate,
   scheduleHour,
+  scheduleMinute = 0,
   onChangeScheduleHour,
+  onChangeScheduleTime,
   scheduleDuration,
   onChangeScheduleDuration,
-  weekDays,
   onConfirmSchedule,
   selectedBlock,
   onCloseSelectedBlock,
@@ -82,66 +90,42 @@ export function CalendarModals({
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.inputLabel}>Title</Text>
-            <TextInput
-              style={styles.textInput}
-              placeholder="e.g. Deep work, Design review"
-              placeholderTextColor={darkTheme.colors.text.muted}
-              value={scheduleTitle}
-              onChangeText={onChangeScheduleTitle}
-            />
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={{ maxHeight: 460 }}
+            >
+              <Text style={styles.inputLabel}>Title</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="e.g. Deep work, Design review"
+                placeholderTextColor={darkTheme.colors.text.muted}
+                value={scheduleTitle}
+                onChangeText={onChangeScheduleTitle}
+              />
 
-            <Text style={styles.inputLabel}>Date</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.timeChipsScroll}>
-              {weekDays.map((d) => (
-                <TouchableOpacity
-                  key={`pick-d-${d.dateStr}`}
-                  style={[styles.timeChip, scheduleDate === d.dateStr && styles.timeChipActive]}
-                  onPress={() => onChangeScheduleDate(d.dateStr)}
-                >
-                  <Text
-                    style={[styles.timeChipText, scheduleDate === d.dateStr && styles.timeChipTextActive]}
-                  >
-                    {d.name} {d.dayNum}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              <CustomDatePickerField
+                label="Date"
+                value={scheduleDate}
+                onChange={onChangeScheduleDate}
+              />
+
+              <CustomTimePickerField
+                label="Start Time"
+                hour={scheduleHour}
+                minute={scheduleMinute}
+                onChange={(h, m) => {
+                  if (onChangeScheduleTime) onChangeScheduleTime(h, m);
+                  else onChangeScheduleHour(h);
+                }}
+              />
+
+              <CustomDurationPickerField
+                label="Duration"
+                durationMinutes={scheduleDuration}
+                onChange={onChangeScheduleDuration}
+              />
             </ScrollView>
-
-            <Text style={styles.inputLabel}>Start Hour</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.timeChipsScroll}>
-              {Array.from({ length: 24 }).map((_, h) => (
-                <TouchableOpacity
-                  key={`pick-h-${h}`}
-                  style={[styles.timeChip, scheduleHour === h && styles.timeChipActive]}
-                  onPress={() => onChangeScheduleHour(h)}
-                >
-                  <Text style={[styles.timeChipText, scheduleHour === h && styles.timeChipTextActive]}>
-                    {formatHourLabel(h)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            <Text style={styles.inputLabel}>Duration</Text>
-            <View style={styles.durationsRow}>
-              {[30, 45, 60, 90, 120].map((dur) => (
-                <TouchableOpacity
-                  key={`dur-${dur}`}
-                  style={[styles.durationBtn, scheduleDuration === dur && styles.durationBtnActive]}
-                  onPress={() => onChangeScheduleDuration(dur)}
-                >
-                  <Text
-                    style={[
-                      styles.durationBtnText,
-                      scheduleDuration === dur && styles.durationBtnTextActive,
-                    ]}
-                  >
-                    {dur}m
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
 
             <TouchableOpacity
               style={styles.primaryModalBtn}

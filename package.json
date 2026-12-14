@@ -54,7 +54,7 @@
     "wake:validate": "node tools/aven-wake-detector/training/validate_dataset.mjs"
   },
   "devDependencies": {
-    "babel-preset-expo": "~13.0.0",
+    "babel-preset-expo": "~58.0.30",
     "mongodb-memory-server": "^11.4.0",
     "turbo": "^2.0.0"
   }

@@ -1,9 +1,11 @@
 // CACHE BUST 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useFocusCallback } from '../../../../utils/useFocusQuery';
 import { fetchWithAuth } from '../../../../utils/api';
+import { invalidateGoals } from '../../../../utils/queryClient';
 import { ArrowLeft, Plus } from 'lucide-react-native';
 
 export default function GoalsListScreen() {
@@ -71,49 +73,50 @@ export default function GoalsListScreen() {
   async function bootstrap() {
     setBootstrapping(true);
     await fetchWithAuth('/goals/bootstrap', { method: 'POST' });
+    void invalidateGoals();
     await loadGoals();
     setBootstrapping(false);
   }
 
   if (loading) return (
-    <View style={{ flex: 1, backgroundColor: '#161618', justifyContent: 'center', alignItems: 'center' }}>
-      <ActivityIndicator size="large" color="#E8414A" />
-    </View>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113', justifyContent: 'center', alignItems: 'center' }} edges={['top']}>
+      <ActivityIndicator size="large" color="#D98B2B" />
+    </SafeAreaView>
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#161618' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113' }} edges={['top']}>
       {/* Header */}
-      <View style={{ paddingTop: 60, paddingBottom: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: '#2A2B2F', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <View style={{ paddingTop: 12, paddingBottom: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: '#23242A', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <TouchableOpacity
             onPress={() => router.back()}
-            style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', alignItems: 'center', justifyContent: 'center', marginRight: 14 }}
+            style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', alignItems: 'center', justifyContent: 'center', marginRight: 14 }}
           >
-            <ArrowLeft color="rgba(236,231,227,0.7)" size={17} />
+            <ArrowLeft color="#A1A1AA" size={17} />
           </TouchableOpacity>
-          <Text style={{ color: '#FFFDFC', fontWeight: '800', fontSize: 17 }}>Global Goals</Text>
+          <Text style={{ color: '#F5E6C8', fontWeight: '800', fontSize: 17 }}>Global Goals</Text>
         </View>
         <TouchableOpacity 
           onPress={() => router.push('/(dashboard)/tools/goals/new')}
-          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(232,65,74,0.1)', borderWidth: 1, borderColor: 'rgba(232,65,74,0.25)', alignItems: 'center', justifyContent: 'center' }}
+          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(217,139,43,0.12)', borderWidth: 1, borderColor: 'rgba(217,139,43,0.3)', alignItems: 'center', justifyContent: 'center' }}
         >
-          <Plus size={18} color="#E8414A" />
+          <Plus size={18} color="#D98B2B" />
         </TouchableOpacity>
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 100 }}>
         {goals.length === 0 ? (
-          <View style={{ backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 16, padding: 30, alignItems: 'center', marginTop: 40 }}>
-            <Text style={{ color: 'rgba(236,231,227,0.6)', textAlign: 'center', marginBottom: 24, fontSize: 14 }}>
+          <View style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 16, padding: 30, alignItems: 'center', marginTop: 40 }}>
+            <Text style={{ color: '#A1A1AA', textAlign: 'center', marginBottom: 24, fontSize: 14 }}>
               You don&apos;t have any goals yet.
             </Text>
             <TouchableOpacity 
               onPress={bootstrap} 
               disabled={bootstrapping}
-              style={{ backgroundColor: '#E8414A', paddingHorizontal: 24, paddingVertical: 14, borderRadius: 12 }}
+              style={{ backgroundColor: '#D98B2B', paddingHorizontal: 24, paddingVertical: 14, borderRadius: 12 }}
             >
-              <Text style={{ color: '#FFFDFC', fontWeight: '800' }}>{bootstrapping ? 'Creating...' : 'Create Starter Goals'}</Text>
+              <Text style={{ color: '#111113', fontWeight: '800' }}>{bootstrapping ? 'Creating...' : 'Create Starter Goals'}</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -126,13 +129,13 @@ export default function GoalsListScreen() {
                 key={g._id}
                 activeOpacity={0.8}
                 onPress={() => router.push(`/(dashboard)/tools/goals/${g._id}`)}
-                style={{ backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 16, padding: 20, marginBottom: 12 }}
+                style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 16, padding: 20, marginBottom: 12 }}
               >
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
                   <View style={{ flex: 1, marginRight: 16 }}>
-                    <Text style={{ color: '#FFFDFC', fontWeight: '700', fontSize: 16, marginBottom: 4 }}>{g.title}</Text>
+                    <Text style={{ color: '#F5E6C8', fontWeight: '700', fontSize: 16, marginBottom: 4 }}>{g.title}</Text>
                     {g.pressure?.status && g.pressure.status !== 'aligned' && (
-                      <Text style={{ color: '#E8414A', fontSize: 11, fontWeight: '600', textTransform: 'capitalize' }}>{g.pressure.status} Load</Text>
+                      <Text style={{ color: '#D98B2B', fontSize: 11, fontWeight: '600', textTransform: 'capitalize' }}>{g.pressure.status} Load</Text>
                     )}
                   </View>
                   <StateBadge state={state} />
@@ -140,11 +143,11 @@ export default function GoalsListScreen() {
 
                 <View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
-                    <Text style={{ color: 'rgba(236,231,227,0.4)', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Progress</Text>
-                    <Text style={{ color: '#FFFDFC', fontSize: 12, fontWeight: '800' }}>{score}%</Text>
+                    <Text style={{ color: '#71717A', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Progress</Text>
+                    <Text style={{ color: '#F5E6C8', fontSize: 12, fontWeight: '800' }}>{score}%</Text>
                   </View>
-                  <View style={{ height: 6, backgroundColor: '#161618', borderRadius: 3, overflow: 'hidden' }}>
-                    <View style={{ height: '100%', backgroundColor: score > 70 ? '#E8414A' : '#ECE7E3', width: `${score}%`, borderRadius: 3 }} />
+                  <View style={{ height: 6, backgroundColor: '#1E1F24', borderRadius: 3, overflow: 'hidden' }}>
+                    <View style={{ height: '100%', backgroundColor: score > 70 ? '#6B8E7B' : '#D98B2B', width: `${score}%`, borderRadius: 3 }} />
                   </View>
                 </View>
               </TouchableOpacity>
@@ -152,18 +155,18 @@ export default function GoalsListScreen() {
           })
         )}
       </ScrollView>
-    </View>
+    </SafeAreaView>
   );
 }
 
 function StateBadge({ state }: { state: string }) {
   const map: any = {
-    on_track: { bg: 'rgba(232,65,74,0.1)', text: '#E8414A', border: 'rgba(232,65,74,0.3)' }, // Using red for positive too since it's the brand accent
-    slow: { bg: 'rgba(249,168,172,0.1)', text: '#F9A8AC', border: 'rgba(249,168,172,0.3)' },
-    drifting: { bg: 'rgba(180,33,41,0.1)', text: '#B42129', border: 'rgba(180,33,41,0.3)' },
-    stalled: { bg: 'rgba(236,231,227,0.05)', text: 'rgba(236,231,227,0.5)', border: 'rgba(236,231,227,0.15)' },
-    recovering: { bg: 'rgba(255,253,252,0.08)', text: '#FFFDFC', border: 'rgba(255,253,252,0.2)' },
-    unknown: { bg: 'rgba(236,231,227,0.05)', text: 'rgba(236,231,227,0.3)', border: 'rgba(236,231,227,0.1)' },
+    on_track: { bg: 'rgba(107,142,123,0.12)', text: '#6B8E7B', border: 'rgba(107,142,123,0.3)' },
+    slow: { bg: 'rgba(217,139,43,0.12)', text: '#D98B2B', border: 'rgba(217,139,43,0.3)' },
+    drifting: { bg: 'rgba(224,90,90,0.12)', text: '#E05A5A', border: 'rgba(224,90,90,0.3)' },
+    stalled: { bg: 'rgba(161,161,170,0.08)', text: '#A1A1AA', border: 'rgba(161,161,170,0.2)' },
+    recovering: { bg: 'rgba(245,230,200,0.08)', text: '#F5E6C8', border: 'rgba(245,230,200,0.2)' },
+    unknown: { bg: 'rgba(161,161,170,0.06)', text: '#71717A', border: '#23242A' },
   };
 
   const style = map[state] || map.unknown;

@@ -1,5 +1,5 @@
-import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Inbox } from 'lucide-react-native';
 import { darkTheme, palette } from '@life-os/design-system';
@@ -13,6 +13,8 @@ export interface GlobalHeaderProps {
   hasUnreadActivity?: boolean;
   userName?: string;
   userEmail?: string;
+  userAvatar?: string | null;
+  flushHorizontal?: boolean;
 }
 
 export function computeUserInitials(name?: string | null, email?: string | null): string {
@@ -54,21 +56,30 @@ export function GlobalHeader({
   hasUnreadActivity = false,
   userName,
   userEmail,
+  userAvatar,
+  flushHorizontal = false,
 }: GlobalHeaderProps) {
   const router = useRouter();
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
-  const { data: userData } = useFocusQuery<{ name?: string; email?: string }>({
+  const { data: userData } = useFocusQuery<{ name?: string; email?: string; avatar?: string | null }>({
     queryKey: QUERY_KEYS.userProfile(),
-    queryFn: () => apiClient.get<{ name?: string; email?: string }>('/user'),
+    queryFn: () => apiClient.get<{ name?: string; email?: string; avatar?: string | null }>('/user'),
     staleTime: STALE_TIMES.userProfile,
     enabled: !userName && !userEmail,
   });
+
+  const resolvedAvatar = userAvatar !== undefined ? userAvatar : userData?.avatar;
+  const showAvatarImage =
+    !avatarFailed &&
+    typeof resolvedAvatar === 'string' &&
+    (resolvedAvatar.startsWith('https://') || resolvedAvatar.startsWith('http://'));
 
   const initials = computeUserInitials(userName ?? userData?.name, userEmail ?? userData?.email);
   const dateBadge = formatHeaderDate();
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, flushHorizontal && styles.containerFlush]}>
       <View style={styles.left}>
         {title ? (
           <Text style={styles.screenTitle}>{title}</Text>
@@ -97,7 +108,15 @@ export function GlobalHeader({
           style={styles.avatarPill}
           activeOpacity={0.8}
         >
-          <Text style={styles.avatarText}>{initials}</Text>
+          {showAvatarImage ? (
+            <Image
+              source={{ uri: resolvedAvatar! }}
+              style={styles.avatarImage}
+              onError={() => setAvatarFailed(true)}
+            />
+          ) : (
+            <Text style={styles.avatarText}>{initials}</Text>
+          )}
           <View style={styles.sageDot} />
         </TouchableOpacity>
       </View>
@@ -114,6 +133,9 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 10,
     backgroundColor: darkTheme.colors.background.base,
+  },
+  containerFlush: {
+    paddingHorizontal: 0,
   },
   left: {
     flex: 1,
@@ -169,6 +191,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: darkTheme.colors.text.primary,
     letterSpacing: 0.6,
+  },
+  avatarImage: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
   },
   sageDot: {
     position: 'absolute',

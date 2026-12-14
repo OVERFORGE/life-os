@@ -69,7 +69,7 @@ class LifeOsQueueReplayWorker(
             return Result.failure()
         }
 
-        val (rawQueue, queue) = CanonicalQueueStore.readQueueRawAndArray(context)
+        val (_, queue) = CanonicalQueueStore.readQueueRawAndArray(context)
         if (queue.length() == 0) {
             return Result.success()
         }
@@ -83,8 +83,10 @@ class LifeOsQueueReplayWorker(
         val dispatchUrl = if (baseUrl.endsWith("/api")) "$baseUrl/kernel/dispatch" else "$baseUrl/api/kernel/dispatch"
 
         val now = System.currentTimeMillis()
-        val remainingItems = JSONArray()
+        val removeKeys = mutableSetOf<String>()
+        val releaseKeys = mutableSetOf<String>()
         var hasNetworkFailure = false
+        var authExpired = false
         var latestReprojectionJson: String? = null
 
         var i = 0
@@ -98,12 +100,12 @@ class LifeOsQueueReplayWorker(
 
             // Enforce active user isolation on queued envelopes
             if (envelopeUserId.isNotEmpty() && envelopeUserId != session.userId) {
+                removeKeys.add(idempotencyKey)
                 i++
                 continue
             }
 
             if (status == "DISPATCHING" && leaseExpiresAtMs > now) {
-                remainingItems.put(item)
                 i++
                 continue
             }
@@ -122,14 +124,17 @@ class LifeOsQueueReplayWorker(
                     if (!response.reprojectionJson.isNullOrEmpty()) {
                         latestReprojectionJson = response.reprojectionJson
                     }
+                    removeKeys.add(idempotencyKey)
                     if (BuildConfig.DEBUG) {
                         Log.d(TAG, "Replayed $idempotencyKey -> ${response.outcome}")
                     }
                 } else if (response.httpCode == 401 || response.httpCode == 403) {
-                    Log.w(TAG, "Auth expired during replay (HTTP ${response.httpCode}); preserving remaining queue.")
+                    Log.w(TAG, "Auth expired during replay (HTTP ${response.httpCode}); clearing session.")
+                    authExpired = true
                     haltAndPreserveTail = true
                 } else if (response.httpCode in 400..499 && response.httpCode != 408 && response.httpCode != 429) {
                     Log.w(TAG, "Dropping terminal client-rejected queued item HTTP ${response.httpCode}")
+                    removeKeys.add(idempotencyKey)
                 } else {
                     Log.w(TAG, "Transient HTTP ${response.httpCode}; preserving queue for retry.")
                     hasNetworkFailure = true
@@ -144,9 +149,7 @@ class LifeOsQueueReplayWorker(
             if (haltAndPreserveTail) {
                 for (j in i until queue.length()) {
                     val tailItem = queue.getJSONObject(j)
-                    tailItem.put("status", "PENDING")
-                    tailItem.put("leaseExpiresAtMs", 0L)
-                    remainingItems.put(tailItem)
+                    releaseKeys.add(tailItem.optString("idempotencyKey"))
                 }
                 break
             }
@@ -154,7 +157,18 @@ class LifeOsQueueReplayWorker(
             i++
         }
 
-        CanonicalQueueStore.writeQueue(context, remainingItems, rawQueue)
+        if (authExpired) {
+            LifeOsSecureVault.clearSession(context)
+            CanonicalQueueStore.clearAll(context)
+            prefs.edit()
+                .remove("auth_token")
+                .remove("auth_user_id")
+                .remove("auth_expires_at_ms")
+                .commit()
+            return Result.failure()
+        }
+
+        CanonicalQueueStore.commitReplayResult(context, removeKeys, releaseKeys)
 
         if (!latestReprojectionJson.isNullOrEmpty()) {
             WidgetActionReceiver.applyReprojectionOrClear(context, latestReprojectionJson)

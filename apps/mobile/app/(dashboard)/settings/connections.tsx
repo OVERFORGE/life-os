@@ -1,44 +1,51 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
   ActivityIndicator,
   Alert,
-  SafeAreaView,
   Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import {
-  ChevronLeft,
-  Plug,
+  ArrowLeft,
   Calendar,
-  Music,
   FolderGit2,
-  Mail,
-  HardDrive,
   Globe,
-  Check,
+  HardDrive,
+  Mail,
+  Music,
+  Plug,
   X,
-  AlertCircle,
 } from 'lucide-react-native';
+import { darkTheme } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../utils/api';
 
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 const C = {
-  bg: '#161618',
-  card: '#1F2023',
-  border: '#2A2B2F',
-  text: '#FFFDFC',
-  subtext: 'rgba(236,231,227,0.7)',
-  muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A',
-  primaryBg: 'rgba(232,65,74,0.12)',
-  primaryBdr: 'rgba(232,65,74,0.3)',
-  emerald: '#10B981',
-  emeraldBg: 'rgba(16,185,129,0.12)',
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: '#23242A',
+  text: '#F7F5F0',
+  subtext: '#B5B1A8',
+  muted: '#85827A',
+  amber: darkTheme.colors.brand.primary,
+  amberBg: 'rgba(217,139,43,0.12)',
+  amberBorder: 'rgba(217,139,43,0.34)',
+  sage: '#6B8E7B',
+  sageBg: 'rgba(107,142,123,0.14)',
 };
 
 interface ConnectedItem {
@@ -83,8 +90,7 @@ export default function ConnectionsSettingsScreen() {
       } else {
         Alert.alert('Error', 'Failed to load connections');
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
       Alert.alert('Error', 'Network request failed');
     } finally {
       setLoading(false);
@@ -117,13 +123,11 @@ export default function ConnectionsSettingsScreen() {
               await loadConnections();
               return;
             }
-            if (authResult.type === 'cancel') {
-              return;
-            }
+            if (authResult.type === 'cancel') return;
           }
         } else {
           const errPayload = await authInitRes.json().catch(() => ({}));
-          Alert.alert('OAuth Unavailable', errPayload.error || `Configure ${displayName} OAuth client credentials on the server.`);
+          Alert.alert('OAuth Unavailable', errPayload.error || `Could not start ${displayName} OAuth.`);
           return;
         }
       }
@@ -135,11 +139,10 @@ export default function ConnectionsSettingsScreen() {
       });
 
       if (res.ok) {
-        Alert.alert('Connected', `${displayName} is now connected. Aven can interact with this service.`);
         await loadConnections();
       } else {
         const errPayload = await res.json().catch(() => ({}));
-        Alert.alert('Error', errPayload.error || `Couldn't connect ${displayName}. Please try again.`);
+        Alert.alert('Error', errPayload.error || `Could not connect ${displayName}.`);
       }
     } catch {
       Alert.alert('Error', 'Connection failed');
@@ -148,8 +151,8 @@ export default function ConnectionsSettingsScreen() {
     }
   };
 
-  const handleDisconnect = async (providerId: string) => {
-    Alert.alert('Disconnect Service', 'Are you sure you want to disconnect this service from Aven?', [
+  const handleDisconnect = (providerId: string, displayName: string) => {
+    Alert.alert(`Disconnect ${displayName}?`, 'Aven will stop syncing data from this service.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Disconnect',
@@ -166,7 +169,7 @@ export default function ConnectionsSettingsScreen() {
             } else {
               Alert.alert('Error', 'Failed to disconnect');
             }
-          } catch (e) {
+          } catch {
             Alert.alert('Error', 'Network request failed');
           } finally {
             setActionLoading(null);
@@ -176,401 +179,284 @@ export default function ConnectionsSettingsScreen() {
     ]);
   };
 
-  const renderIcon = (iconName: string, size = 20, color = C.text) => {
+  const renderIcon = (iconName: string, color: string) => {
     switch (iconName) {
       case 'Calendar':
-        return <Calendar size={size} color={color} />;
+        return <Calendar size={18} color={color} />;
       case 'Music':
-        return <Music size={size} color={color} />;
+        return <Music size={18} color={color} />;
       case 'FolderGit2':
-        return <FolderGit2 size={size} color={color} />;
+        return <FolderGit2 size={18} color={color} />;
       case 'Mail':
-        return <Mail size={size} color={color} />;
+        return <Mail size={18} color={color} />;
       case 'HardDrive':
-        return <HardDrive size={size} color={color} />;
+        return <HardDrive size={18} color={color} />;
       case 'Globe':
-        return <Globe size={size} color={color} />;
+        return <Globe size={18} color={color} />;
       default:
-        return <Plug size={size} color={color} />;
+        return <Plug size={18} color={color} />;
     }
   };
 
-  if (loading) {
-    return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator color={C.primary} />
-      </SafeAreaView>
-    );
-  }
+  // Unified grid: connected providers sorted to the top, followed by available providers
+  const unifiedItems: Array<
+    ({ isConnected: true } & ConnectedItem) | ({ isConnected: false } & AvailableItem)
+  > = [
+    ...connected.map((c) => ({ ...c, isConnected: true as const })),
+    ...available
+      .filter((a) => !connected.some((c) => c.providerId === a.providerId))
+      .map((a) => ({ ...a, isConnected: false as const })),
+  ];
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
-      {/* Header */}
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingHorizontal: 20,
-          paddingTop: 16,
-          paddingBottom: 16,
-          borderBottomWidth: 1,
-          borderBottomColor: C.border,
-        }}
-      >
+    <SafeAreaView style={styles.root} edges={['top']}>
+      <View style={styles.header}>
         <TouchableOpacity
-          onPress={() => router.back()}
-          style={{
-            width: 40,
-            height: 40,
-            borderRadius: 12,
-            backgroundColor: C.card,
-            borderWidth: 1,
-            borderColor: C.border,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(stack)/settings' as any)
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={styles.backBtn}
         >
-          <ChevronLeft size={20} color={C.text} />
+          <ArrowLeft size={20} color={C.text} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 18, fontWeight: '800', color: C.text }}>Connections</Text>
-        <View style={{ width: 40 }} />
+        <Text style={styles.headerTitle}>Connected Apps</Text>
+        <Text style={styles.countBadge}>{connected.length} active</Text>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 20, paddingBottom: 120 }}>
-        <Text style={{ color: C.subtext, fontSize: 13, marginBottom: 24, lineHeight: 18 }}>
-          Connect the services Aven can use on your behalf.
-        </Text>
+      {loading ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator color={C.amber} />
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <Text style={styles.subtitle}>
+            Connect services so Aven can sync your calendar, tasks, walks, and context.
+          </Text>
 
-        {/* SECTION 1: CONNECTED */}
-        <Text
-          style={{
-            color: C.muted,
-            fontSize: 10,
-            fontWeight: '900',
-            textTransform: 'uppercase',
-            letterSpacing: 1.5,
-            marginBottom: 12,
-            marginLeft: 4,
-          }}
-        >
-          Connected ({connected.length})
-        </Text>
-
-        {connected.length === 0 ? (
-          <View
-            style={{
-              backgroundColor: C.card,
-              borderWidth: 1,
-              borderColor: C.border,
-              borderRadius: 20,
-              padding: 24,
-              alignItems: 'center',
-              marginBottom: 24,
-            }}
-          >
-            <Plug size={28} color={C.muted} style={{ marginBottom: 8 }} />
-            <Text style={{ color: C.text, fontWeight: '700', fontSize: 14 }}>No connected services</Text>
-            <Text style={{ color: C.muted, fontSize: 12, textAlign: 'center', marginTop: 4 }}>
-              Connect services below so Aven can access your calendar or media.
-            </Text>
-          </View>
-        ) : (
-          connected.map((item) => (
-            <View
-              key={item.providerId}
-              style={{
-                backgroundColor: C.card,
-                borderWidth: 1,
-                borderColor: C.border,
-                borderRadius: 20,
-                padding: 16,
-                marginBottom: 12,
-              }}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <View
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 12,
-                      backgroundColor: C.border,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginRight: 12,
-                    }}
-                  >
-                    {renderIcon(item.iconName, 20, C.text)}
-                  </View>
-                  <View>
-                    <Text style={{ color: C.text, fontWeight: '800', fontSize: 15 }}>{item.displayName}</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
-                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.emerald, marginRight: 6 }} />
-                      <Text style={{ color: C.emerald, fontSize: 11, fontWeight: '700' }}>Connected</Text>
-                    </View>
-                  </View>
-                </View>
-
+          <View style={styles.grid}>
+            {unifiedItems.map((item) => {
+              const busy = actionLoading === item.providerId;
+              return (
                 <TouchableOpacity
-                  onPress={() => setSelectedItem(item)}
-                  style={{
-                    backgroundColor: C.border,
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 10,
+                  key={item.providerId}
+                  activeOpacity={0.82}
+                  onPress={() => {
+                    if (item.isConnected) setSelectedItem(item);
                   }}
+                  style={[styles.gridCard, item.isConnected && styles.gridCardConnected]}
                 >
-                  <Text style={{ color: C.text, fontSize: 11, fontWeight: '700' }}>Manage</Text>
-                </TouchableOpacity>
-              </View>
+                  <View style={styles.cardTopRow}>
+                    <View
+                      style={[
+                        styles.iconBox,
+                        { backgroundColor: item.isConnected ? C.sageBg : '#1E1F25' },
+                      ]}
+                    >
+                      {renderIcon(item.iconName, item.isConnected ? C.sage : C.subtext)}
+                    </View>
+                    <View
+                      style={[
+                        styles.statusDot,
+                        { backgroundColor: item.isConnected ? C.sage : '#3A3B45' },
+                      ]}
+                    />
+                  </View>
 
-              <Text style={{ color: C.subtext, fontSize: 12, lineHeight: 16, marginBottom: 8 }}>
-                {item.description}
-              </Text>
-
-              <View
-                style={{
-                  backgroundColor: '#161618',
-                  borderRadius: 10,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                }}
-              >
-                <Text style={{ color: C.muted, fontSize: 10 }}>Account: {item.connectedAccount}</Text>
-              </View>
-            </View>
-          ))
-        )}
-
-        {/* SECTION 2: AVAILABLE */}
-        <Text
-          style={{
-            color: C.muted,
-            fontSize: 10,
-            fontWeight: '900',
-            textTransform: 'uppercase',
-            letterSpacing: 1.5,
-            marginTop: 16,
-            marginBottom: 12,
-            marginLeft: 4,
-          }}
-        >
-          Available ({available.length})
-        </Text>
-
-        {available.map((item) => (
-          <View
-            key={item.providerId}
-            style={{
-              backgroundColor: C.card,
-              borderWidth: 1,
-              borderColor: C.border,
-              borderRadius: 20,
-              padding: 16,
-              marginBottom: 12,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <View
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 12,
-                    backgroundColor: C.border,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    marginRight: 12,
-                  }}
-                >
-                  {renderIcon(item.iconName, 20, C.muted)}
-                </View>
-                <View>
-                  <Text style={{ color: C.text, fontWeight: '800', fontSize: 15 }}>{item.displayName}</Text>
-                  <Text style={{ color: C.muted, fontSize: 10, textTransform: 'uppercase', fontWeight: '700' }}>
-                    {item.category}
+                  <Text style={styles.cardTitle} numberOfLines={1}>
+                    {item.displayName}
                   </Text>
-                </View>
-              </View>
+                  <Text style={styles.cardStatus} numberOfLines={1}>
+                    {item.isConnected
+                      ? item.connectedAccount || 'Connected'
+                      : 'Not connected'}
+                  </Text>
 
-              <TouchableOpacity
-                onPress={() => handleConnect(item.providerId, item.displayName)}
-                disabled={actionLoading === item.providerId}
-                style={{
-                  backgroundColor: C.primaryBg,
-                  borderWidth: 1,
-                  borderColor: C.primaryBdr,
-                  paddingHorizontal: 14,
-                  paddingVertical: 8,
-                  borderRadius: 12,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                }}
-              >
-                {actionLoading === item.providerId ? (
-                  <ActivityIndicator size="small" color={C.primary} />
-                ) : (
-                  <>
-                    <Plug size={12} color={C.primary} style={{ marginRight: 4 }} />
-                    <Text style={{ color: C.primary, fontSize: 11, fontWeight: '800' }}>Connect</Text>
-                  </>
-                )}
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={() =>
+                      item.isConnected
+                        ? handleDisconnect(item.providerId, item.displayName)
+                        : void handleConnect(item.providerId, item.displayName)
+                    }
+                    style={[
+                      styles.actionBtn,
+                      item.isConnected ? styles.disconnectBtn : styles.connectBtn,
+                    ]}
+                  >
+                    {busy ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={item.isConnected ? C.subtext : C.amber}
+                      />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.actionBtnText,
+                          item.isConnected ? styles.disconnectText : styles.connectText,
+                        ]}
+                      >
+                        {item.isConnected ? 'Disconnect' : 'Connect'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ScrollView>
+      )}
+
+      {/* Details Modal for Connected Services */}
+      <Modal visible={Boolean(selectedItem)} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{selectedItem?.displayName}</Text>
+              <TouchableOpacity onPress={() => setSelectedItem(null)}>
+                <X size={20} color={C.muted} />
               </TouchableOpacity>
             </View>
-
-            <Text style={{ color: C.subtext, fontSize: 12, lineHeight: 16 }}>{item.description}</Text>
-          </View>
-        ))}
-      </ScrollView>
-
-      {/* MANAGE MODAL */}
-      {selectedItem && (
-        <Modal visible transparent animationType="fade">
-          <View
-            style={{
-              flex: 1,
-              backgroundColor: 'rgba(0,0,0,0.75)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 20,
-            }}
-          >
-            <View
-              style={{
-                backgroundColor: C.card,
-                borderWidth: 1,
-                borderColor: C.border,
-                borderRadius: 24,
-                padding: 20,
-                width: '100%',
-                maxWidth: 400,
+            <Text style={styles.modalAccount}>
+              {selectedItem?.connectedAccount || 'Connected account'}
+            </Text>
+            {selectedItem?.description ? (
+              <Text style={styles.modalDesc}>{selectedItem.description}</Text>
+            ) : null}
+            <TouchableOpacity
+              onPress={() => {
+                if (selectedItem) {
+                  handleDisconnect(selectedItem.providerId, selectedItem.displayName);
+                }
               }}
+              style={styles.modalDisconnectBtn}
             >
-              {/* Modal Header */}
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <View
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 14,
-                      backgroundColor: C.border,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginRight: 12,
-                    }}
-                  >
-                    {renderIcon(selectedItem.iconName, 22, C.text)}
-                  </View>
-                  <View>
-                    <Text style={{ color: C.text, fontWeight: '800', fontSize: 16 }}>{selectedItem.displayName}</Text>
-                    <Text style={{ color: C.emerald, fontSize: 11, fontWeight: '700' }}>Connected</Text>
-                  </View>
-                </View>
-                <TouchableOpacity
-                  onPress={() => setSelectedItem(null)}
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 16,
-                    backgroundColor: C.border,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <X size={16} color={C.subtext} />
-                </TouchableOpacity>
-              </View>
-
-              {/* Permissions list */}
-              <Text
-                style={{
-                  color: C.muted,
-                  fontSize: 10,
-                  fontWeight: '800',
-                  textTransform: 'uppercase',
-                  letterSpacing: 1,
-                  marginBottom: 8,
-                }}
-              >
-                Aven can:
-              </Text>
-              <View
-                style={{
-                  backgroundColor: '#161618',
-                  borderRadius: 14,
-                  padding: 12,
-                  marginBottom: 16,
-                }}
-              >
-                {selectedItem.humanPermissions.map((perm, idx) => (
-                  <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
-                    <Check size={14} color={C.emerald} style={{ marginRight: 8 }} />
-                    <Text style={{ color: C.text, fontSize: 12 }}>{perm}</Text>
-                  </View>
-                ))}
-              </View>
-
-              {/* Connected Account */}
-              <Text
-                style={{
-                  color: C.muted,
-                  fontSize: 10,
-                  fontWeight: '800',
-                  textTransform: 'uppercase',
-                  letterSpacing: 1,
-                  marginBottom: 6,
-                }}
-              >
-                Connected Account
-              </Text>
-              <View
-                style={{
-                  backgroundColor: '#161618',
-                  borderRadius: 12,
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                  marginBottom: 20,
-                }}
-              >
-                <Text style={{ color: C.text, fontSize: 12, fontFamily: 'monospace' }}>
-                  {selectedItem.connectedAccount}
-                </Text>
-              </View>
-
-              {/* Actions */}
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <TouchableOpacity
-                  onPress={() => handleDisconnect(selectedItem.providerId)}
-                  style={{
-                    backgroundColor: 'rgba(239,68,68,0.1)',
-                    borderWidth: 1,
-                    borderColor: 'rgba(239,68,68,0.2)',
-                    paddingHorizontal: 14,
-                    paddingVertical: 10,
-                    borderRadius: 12,
-                  }}
-                >
-                  <Text style={{ color: '#ef4444', fontWeight: '800', fontSize: 12 }}>Disconnect</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  onPress={() => setSelectedItem(null)}
-                  style={{
-                    backgroundColor: C.border,
-                    paddingHorizontal: 18,
-                    paddingVertical: 10,
-                    borderRadius: 12,
-                  }}
-                >
-                  <Text style={{ color: C.text, fontWeight: '700', fontSize: 12 }}>Done</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
+              <Text style={styles.modalDisconnectText}>Disconnect Service</Text>
+            </TouchableOpacity>
           </View>
-        </Modal>
-      )}
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  headerTitle: { flex: 1, color: C.text, fontSize: 19, fontWeight: '700', letterSpacing: -0.3 },
+  countBadge: {
+    color: C.sage,
+    fontSize: 12,
+    fontFamily: MONO_FONT,
+    fontWeight: '600',
+  },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 110 },
+  subtitle: { color: C.muted, fontSize: 13, lineHeight: 18, marginBottom: 16 },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  gridCard: {
+    width: '48.4%',
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    padding: 14,
+  },
+  gridCardConnected: {
+    borderColor: 'rgba(107,142,123,0.38)',
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  iconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  cardTitle: { color: C.text, fontSize: 14.5, fontWeight: '700' },
+  cardStatus: { color: C.muted, fontSize: 11.5, marginTop: 2, marginBottom: 12 },
+  actionBtn: {
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  connectBtn: {
+    backgroundColor: C.amberBg,
+    borderColor: C.amberBorder,
+  },
+  disconnectBtn: {
+    backgroundColor: C.bg,
+    borderColor: C.border,
+  },
+  actionBtnText: { fontSize: 12, fontWeight: '700' },
+  connectText: { color: C.amber },
+  disconnectText: { color: C.subtext },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.8)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    width: '100%',
+    backgroundColor: C.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 20,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  modalTitle: { color: C.text, fontSize: 17, fontWeight: '700' },
+  modalAccount: { color: C.sage, fontSize: 12.5, fontFamily: MONO_FONT, marginBottom: 10 },
+  modalDesc: { color: C.subtext, fontSize: 13, lineHeight: 19, marginBottom: 16 },
+  modalDisconnectBtn: {
+    height: 42,
+    borderRadius: 10,
+    backgroundColor: 'rgba(224,90,90,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(224,90,90,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalDisconnectText: { color: '#E05A5A', fontSize: 13.5, fontWeight: '700' },
+});

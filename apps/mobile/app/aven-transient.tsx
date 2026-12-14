@@ -1,45 +1,66 @@
-import React, { useEffect, useState } from 'react';
-import { BackHandler, Platform, StyleSheet, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
+import { BackHandler, DeviceEventEmitter, NativeModules, Platform, StyleSheet, View } from 'react-native';
+import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { darkTheme } from '@life-os/design-system';
 import { AvenVoiceController } from '../components/aven/AvenVoiceController';
 import { AvenWorkspace } from '../components/aven/AvenWorkspace';
+import { queryClient } from '../utils/queryClient';
 
 export type AmbientAvenMode = 'VOICE' | 'TEXT';
 
 interface AvenTransientProps {
-  initialMode?: 'voice' | 'text';
+  initialMode?: 'voice' | 'text' | 'VOICE' | 'TEXT';
+  mode?: 'voice' | 'text' | 'VOICE' | 'TEXT';
+  conversationId?: string;
 }
 
-export default function AvenTransientModal({ initialMode }: AvenTransientProps) {
-  const router = useRouter();
-  const params = useLocalSearchParams<{ mode?: string; conversationId?: string }>();
+function AvenTransientContent({ initialMode, mode: propMode, conversationId }: AvenTransientProps) {
+  const rawInitial = initialMode || propMode || 'voice';
   const resolvedInitial: AmbientAvenMode =
-    (initialMode || params.mode || 'voice').toLowerCase() === 'text' ? 'TEXT' : 'VOICE';
+    String(rawInitial).toLowerCase() === 'text' ? 'TEXT' : 'VOICE';
 
   const [mode, setMode] = useState<AmbientAvenMode>(resolvedInitial);
-  const [convId, setConvId] = useState<string | undefined>(params.conversationId);
+  const [convId, setConvId] = useState<string | undefined>(conversationId);
 
-  const handleDismiss = () => {
+  const handleDismiss = useCallback(() => {
     if (Platform.OS === 'android') {
       try {
-        const { NativeModules } = require('react-native');
-        if (NativeModules?.AvenActivityModule?.finishTask) {
-          NativeModules.AvenActivityModule.finishTask();
+        if (NativeModules?.LifeOsWidgetBridge?.dismissAvenSurface) {
+          NativeModules.LifeOsWidgetBridge.dismissAvenSurface();
           return;
         }
       } catch {
         // Fallback cleanly to app navigation
       }
     }
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace('/(tabs)/cockpit' as any);
+    try {
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(tabs)/cockpit' as any);
+      }
+    } catch {
+      // Standalone AvenActivity without expo-router container
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const modeSub = DeviceEventEmitter.addListener(
+      'AvenSurfaceModeChanged',
+      (payload?: { mode?: string; conversationId?: string }) => {
+        if (payload?.mode) {
+          setMode(String(payload.mode).toLowerCase() === 'text' ? 'TEXT' : 'VOICE');
+        }
+        if (payload?.conversationId) {
+          setConvId(payload.conversationId);
+        }
+      }
+    );
+    return () => modeSub.remove();
+  }, []);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -47,7 +68,7 @@ export default function AvenTransientModal({ initialMode }: AvenTransientProps) 
       return true;
     });
     return () => sub.remove();
-  });
+  }, [handleDismiss]);
 
   return (
     <SafeAreaView style={styles.root}>
@@ -76,6 +97,16 @@ export default function AvenTransientModal({ initialMode }: AvenTransientProps) 
         )}
       </View>
     </SafeAreaView>
+  );
+}
+
+export default function AvenTransientModal(props: AvenTransientProps) {
+  return (
+    <SafeAreaProvider>
+      <QueryClientProvider client={queryClient}>
+        <AvenTransientContent {...props} />
+      </QueryClientProvider>
+    </SafeAreaProvider>
   );
 }
 

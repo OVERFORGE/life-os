@@ -1,16 +1,9 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, {
-  Easing,
-  interpolate,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withSpring,
-  withTiming,
-} from 'react-native-reanimated';
-import { darkTheme, palette } from '@life-os/design-system';
+import * as Haptics from 'expo-haptics';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { darkTheme } from '@life-os/design-system';
+import { buildAvenBlobHtml, type AvenBlobVariant } from './avenBlobHtml';
 
 export type OrbVisualState =
   | 'IDLE'
@@ -23,139 +16,133 @@ export type OrbVisualState =
   | 'PAUSED'
   | 'ERROR';
 
+export type AvenOrbVariant = AvenBlobVariant;
+
 export interface AvenOrbProps {
   state: OrbVisualState;
   volume?: number;
   size?: number;
+  variant?: AvenOrbVariant;
+  interactive?: boolean;
+  onTap?: () => void;
+  onLongPress?: () => void;
+  backgroundColor?: string;
 }
 
-export function AvenOrb({ state, volume = 0, size = 180 }: AvenOrbProps) {
-  const pulse = useSharedValue(1);
-  const glow = useSharedValue(0.25);
-  const breathe = useSharedValue(0);
+export function AvenOrb({
+  state,
+  volume = 0,
+  size,
+  variant = 'voice',
+  interactive = false,
+  onTap,
+  onLongPress,
+  backgroundColor,
+}: AvenOrbProps) {
+  const webViewRef = useRef<React.ComponentRef<typeof WebView>>(null);
+  const bgColor = backgroundColor ?? darkTheme.colors.background.base;
+
+  const frameSize = useMemo(() => {
+    if (variant === 'mini') return size ?? 50;
+    if (variant === 'hero') return size ?? 196;
+    return (size ?? 180) + 36;
+  }, [variant, size]);
+
+  const htmlSource = useMemo(
+    () => ({
+      html: buildAvenBlobHtml({
+        variant,
+        interactive,
+        backgroundColor: bgColor,
+      }),
+    }),
+    [variant, interactive, bgColor]
+  );
 
   useEffect(() => {
-    breathe.value = withRepeat(
-      withTiming(1, { duration: 2800, easing: Easing.inOut(Easing.ease) }),
-      -1,
-      true
+    const payload = JSON.stringify({ state, volume });
+    webViewRef.current?.injectJavaScript(
+      `window.__setAvenState && window.__setAvenState(${payload}); true;`
     );
-  }, [breathe]);
+  }, [state, volume]);
 
-  useEffect(() => {
-    if (state === 'SPEAKING') {
-      pulse.value = withRepeat(
-        withSequence(withTiming(1.09, { duration: 360 }), withTiming(0.98, { duration: 360 })),
-        -1,
-        true
-      );
-      glow.value = withTiming(1, { duration: 280 });
-    } else if (state === 'LISTENING') {
-      const targetScale = 1 + Math.min(0.14, volume * 0.14);
-      pulse.value = withSpring(targetScale);
-      glow.value = withTiming(volume > 0.12 ? 0.85 : 0.48, { duration: 180 });
-    } else if (state === 'THINKING' || state === 'TRANSCRIBING') {
-      pulse.value = withRepeat(
-        withSequence(withTiming(1.04, { duration: 520 }), withTiming(0.96, { duration: 520 })),
-        -1,
-        true
-      );
-      glow.value = withTiming(0.65, { duration: 300 });
-    } else {
-      pulse.value = withSpring(1);
-      glow.value = withTiming(0.22, { duration: 400 });
+  const handleMessage = (event: WebViewMessageEvent) => {
+    try {
+      const parsed = JSON.parse(event.nativeEvent.data) as { type?: string };
+      if (parsed.type === 'tap') {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        onTap?.();
+      } else if (parsed.type === 'longPress') {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        onLongPress?.();
+      }
+    } catch {
+      // Ignore malformed messages from WebView
     }
-  }, [state, volume, pulse, glow]);
+  };
 
-  const orbAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pulse.value }],
-  }));
-
-  const auraAnimStyle = useAnimatedStyle(() => {
-    const breathScale = interpolate(breathe.value, [0, 1], [1.0, 1.14]);
-    return {
-      opacity: interpolate(glow.value, [0, 1], [0.22, 0.72]),
-      transform: [{ scale: breathScale }],
-    };
-  });
-
-  const ringColor =
-    state === 'ERROR' || state === 'PERMISSION_DENIED'
-      ? darkTheme.colors.status.error
-      : state === 'SPEAKING'
-        ? darkTheme.colors.brand.lighter
-        : state === 'LISTENING' && volume > 0.12
-          ? palette.status.success
-          : darkTheme.colors.brand.primary;
+  const webViewElement = (
+    <WebView
+      ref={webViewRef}
+      source={htmlSource}
+      originWhitelist={['*']}
+      javaScriptEnabled
+      scrollEnabled={false}
+      bounces={false}
+      overScrollMode="never"
+      showsHorizontalScrollIndicator={false}
+      showsVerticalScrollIndicator={false}
+      nestedScrollEnabled={false}
+      scalesPageToFit={false}
+      automaticallyAdjustContentInsets={false}
+      setBuiltInZoomControls={false}
+      setDisplayZoomControls={false}
+      androidLayerType="hardware"
+      onMessage={interactive ? handleMessage : undefined}
+      containerStyle={{
+        width: frameSize,
+        height: frameSize,
+        flex: 0,
+        backgroundColor: bgColor,
+      }}
+      style={{
+        width: frameSize,
+        height: frameSize,
+        flex: 0,
+        backgroundColor: bgColor,
+        opacity: 0.99,
+      }}
+    />
+  );
 
   return (
-    <View style={[styles.container, { width: size + 44, height: size + 44 }]}>
-      <Animated.View
-        style={[
-          styles.outerAura,
-          auraAnimStyle,
-          {
-            width: size + 40,
-            height: size + 40,
-            borderRadius: (size + 40) / 2,
-            borderColor: ringColor,
-          },
-        ]}
-      />
-      <Animated.View
-        style={[
-          styles.torusShell,
-          orbAnimStyle,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            borderColor: ringColor,
-          },
-        ]}
+    <View
+      testID={`aven-orb-${variant}`}
+      style={[
+        styles.container,
+        {
+          width: frameSize,
+          height: frameSize,
+          backgroundColor: bgColor,
+        },
+        variant === 'mini' && {
+          borderRadius: frameSize / 2,
+          overflow: 'hidden',
+        },
+      ]}
+    >
+      <View
+        pointerEvents={interactive ? 'auto' : 'none'}
+        style={{ width: frameSize, height: frameSize }}
       >
-        <View
-          style={[
-            styles.innerCore,
-            {
-              width: size * 0.42,
-              height: size * 0.42,
-              borderRadius: (size * 0.42) / 2,
-              backgroundColor:
-                state === 'LISTENING' && volume > 0.12
-                  ? 'rgba(107, 142, 123, 0.28)'
-                  : 'rgba(217, 139, 43, 0.22)',
-            },
-          ]}
-        />
-      </Animated.View>
+        {webViewElement}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  outerAura: {
-    position: 'absolute',
-    borderWidth: 1,
-    backgroundColor: 'rgba(217, 139, 43, 0.05)',
-  },
-  torusShell: {
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: darkTheme.colors.brand.primary,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.35,
-    shadowRadius: 24,
-    elevation: 16,
-  },
-  innerCore: {
-    borderWidth: 1,
-    borderColor: 'rgba(245, 230, 200, 0.28)',
+    overflow: 'hidden',
   },
 });

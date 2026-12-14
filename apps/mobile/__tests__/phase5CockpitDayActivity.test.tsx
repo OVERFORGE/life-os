@@ -1,4 +1,5 @@
 import React from 'react';
+import * as expoRouter from 'expo-router';
 import { render, fireEvent, waitFor } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -13,6 +14,15 @@ import { ShortcutsSheet } from '../components/cockpit/ShortcutsSheet';
 import { TasksFocusView } from '../components/day/TasksFocusView';
 import { computeWeekDays, isBlockCompleted } from '../components/day/types';
 import ActivityInboxScreen from '../app/(stack)/activity';
+import CockpitScreen from '../app/(tabs)/cockpit';
+import LoginScreen from '../app/login';
+import { SplitLuminousDock } from '../components/navigation/SplitLuminousDock';
+import { AvenOrb } from '../components/aven/AvenOrb';
+import { buildAvenBlobHtml } from '../components/aven/avenBlobHtml';
+import { GoalsStrip } from '../components/day/GoalsStrip';
+import { CockpitGoalLoadCard } from '../components/cockpit/CockpitGoalLoadCard';
+import { CockpitEnergyCard } from '../components/cockpit/CockpitEnergyCard';
+import { ContinuousStreamCard } from '../components/cockpit/ContinuousStreamCard';
 import NewTaskScreen from '../app/(dashboard)/tools/tasks/new';
 import EditTaskScreen from '../app/(dashboard)/tools/tasks/[id]';
 import CalendarScreen from '../app/(dashboard)/calendar';
@@ -70,6 +80,7 @@ jest.mock('../utils/apiClient', () => ({
 const mockFetchWithAuth = jest.fn();
 jest.mock('../utils/api', () => ({
   fetchWithAuth: (...args: any[]) => mockFetchWithAuth(...args),
+  getBaseUrl: () => 'https://life-os-gamma-ten.vercel.app/api',
 }));
 
 jest.mock('@react-native-community/datetimepicker', () => {
@@ -376,7 +387,351 @@ describe('Phase 5: Cockpit V3, Unified Day, Tasks & Activity', () => {
     });
     const emptyInbox = await render(withQuery(<ActivityInboxScreen />));
     await waitFor(() => {
-      expect(emptyInbox.getByText('All clear. Nothing needs you right now')).toBeTruthy();
+      expect(emptyInbox.getByText('All clear — nothing needs your input')).toBeTruthy();
     });
+  });
+
+  test('Cockpit V3 matches Image 5 layout with Goal Load between Energy and Focus and zero clutter', async () => {
+    const router = expoRouter.useRouter();
+    (router.push as jest.Mock).mockClear();
+
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path === '/user') {
+        return {
+          name: 'Daksh Kumar',
+          email: 'daksh@example.com',
+          preferences: { mobileShortcuts: ['gym', 'nutrition', 'tasks', 'memory'] },
+        };
+      }
+      if (path === '/dashboard') {
+        return {
+          lifeState: { state: 'FocusedExecution', confidence: 0.84 },
+        };
+      }
+      if (path === '/insights/system') {
+        return { insight: { phase: 'FocusedExecution', confidence: 0.84 } };
+      }
+      if (path.startsWith('/calendar/timeline')) {
+        const nowRef = new Date();
+        const nowMin = nowRef.getHours() * 60 + nowRef.getMinutes();
+        const activeStart = Math.max(0, nowMin - 30);
+        const activeEnd = Math.min(1435, activeStart + 90);
+        const nextStart = Math.min(1430, activeEnd + 60);
+        const nextEnd = Math.min(1439, nextStart + 90);
+        return {
+          blocks: [
+            {
+              blockId: 'b1',
+              title: 'Architecture Spec',
+              kind: 'FOCUS',
+              status: 'PLANNED',
+              planned: { startMinute: activeStart, endMinute: activeEnd, durationMinutes: 90 },
+            },
+            {
+              blockId: 'b2',
+              title: 'Gym — Push Day',
+              kind: 'WORKOUT',
+              status: 'PLANNED',
+              planned: { startMinute: nextStart, endMinute: nextEnd, durationMinutes: 120 },
+            },
+          ],
+        };
+      }
+      if (path.startsWith('/telemetry/energy-history')) {
+        return {
+          range: '1d',
+          points: [
+            { label: '09:00', minuteOfDay: 540, energyPct: 68, xRatio: 0.1 },
+            { label: '16:30', minuteOfDay: 990, energyPct: 78, xRatio: 0.65 },
+          ],
+          peakPoint: { label: '16:30', minuteOfDay: 990, energyPct: 78 },
+          window: { startLabel: '08:30', endLabel: '23:30' },
+          summary: { currentEnergyPct: 78, clarityPct: 84 },
+        };
+      }
+      if (path === '/dashboard/goal-load') {
+        return {
+          goalLoad: {
+            perGoal: [
+              { id: 'g1', pressureScore: 0.45, status: 'aligned' },
+              { id: 'g2', pressureScore: 0.55, status: 'strained' },
+            ],
+          },
+        };
+      }
+      if (path.startsWith('/tasks/list')) {
+        return {
+          inProgress: [],
+          today: [
+            {
+              _id: 't1',
+              title: 'Review PR #412',
+              status: 'pending',
+              dueTime: '15:45',
+              metadata: { estimatedDuration: 30 },
+            },
+            {
+              _id: 't2',
+              title: 'Book phone screen repair',
+              status: 'pending',
+            },
+          ],
+          overdue: [],
+          completed: [
+            {
+              _id: 't0',
+              title: 'Finalize mobile IA spec',
+              status: 'completed',
+            },
+          ],
+        };
+      }
+      if (path === '/notifications') return { notifications: [] };
+      if (path === '/tray/pending') return { visible: false, prompts: [] };
+      return {};
+    });
+
+    const screen = await render(withQuery(<CockpitScreen />));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Good (morning|afternoon|evening|night)/)).toBeTruthy();
+      expect(screen.getByText(/Daksh\./)).toBeTruthy();
+      expect(screen.getByText('CADENCE STATE')).toBeTruthy();
+      expect(screen.getByText('Focused Execution')).toBeTruthy();
+      expect(screen.getByText('84% clarity')).toBeTruthy();
+      expect(screen.getByText('SHIELDED TIME')).toBeTruthy();
+      expect(screen.getByText('3.5h')).toBeTruthy();
+      expect(screen.getByText('uninterrupted')).toBeTruthy();
+      expect(screen.getByText('CONTINUOUS STREAM')).toBeTruthy();
+      expect(screen.getByText('Architecture Spec')).toBeTruthy();
+      expect(screen.getByText('Gym — Push Day')).toBeTruthy();
+      expect(screen.getByTestId('aven-orb-hero')).toBeTruthy();
+      expect(screen.getByText('Ask Aven anything...')).toBeTruthy();
+      expect(screen.getByText('Gym')).toBeTruthy();
+      expect(screen.getByText('Nutrition')).toBeTruthy();
+      expect(screen.getByText('+ Edit')).toBeTruthy();
+      expect(screen.getByText('ENERGY & DAILY RHYTHM')).toBeTruthy();
+      expect(screen.getByText('78% Energy')).toBeTruthy();
+      expect(screen.getByText('14D')).toBeTruthy();
+      expect(screen.getByText('GOAL LOAD')).toBeTruthy();
+      expect(screen.getByText('50% · Balanced')).toBeTruthy();
+      expect(screen.getByText("TODAY'S FOCUS")).toBeTruthy();
+      expect(screen.getByText('1 / 3')).toBeTruthy();
+      expect(screen.getByText('Review PR #412')).toBeTruthy();
+      expect(screen.getAllByText('Anytime').length).toBe(2);
+    });
+
+    // Verify Goal Load is positioned after Energy & Daily Rhythm and before Today's Focus
+    const treeJson = JSON.stringify(screen.toJSON());
+    const energyIdx = treeJson.indexOf('ENERGY & DAILY RHYTHM');
+    const goalIdx = treeJson.indexOf('GOAL LOAD');
+    const focusIdx = treeJson.indexOf("TODAY'S FOCUS");
+    expect(energyIdx).toBeGreaterThan(-1);
+    expect(goalIdx).toBeGreaterThan(energyIdx);
+    expect(focusIdx).toBeGreaterThan(goalIdx);
+
+    // Verify removed legacy clutter is gone
+    expect(screen.queryByText('7-Day Telemetry')).toBeNull();
+    expect(screen.queryByText('Current Streaks')).toBeNull();
+    expect(screen.queryByText('Personal Records')).toBeNull();
+    expect(screen.queryByText('Consistency Matrix')).toBeNull();
+    expect(screen.queryByText('Current Era')).toBeNull();
+    expect(screen.queryByText('Recent Insights')).toBeNull();
+    expect(screen.queryByText(/User is in \[FocusedExecution\] state/i)).toBeNull();
+
+    // Verify tapping Ask Aven opens Aven chat immediately with autoFocus
+    await fireEvent.press(screen.getByLabelText('Ask Aven anything'));
+    expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(modals)/aven',
+      params: { autoFocus: '1' },
+    });
+
+    // Verify SplitLuminousDock uses mini AvenOrb & navigates directly to Aven chat
+    (router.push as jest.Mock).mockClear();
+    const dock = await render(
+      withQuery(
+        <SplitLuminousDock
+          state={{
+            index: 0,
+            routes: [
+              { key: 'cockpit-1', name: 'cockpit' },
+              { key: 'day-1', name: 'day' },
+              { key: 'explore-1', name: 'explore' },
+            ],
+          }}
+          descriptors={{
+            'cockpit-1': { options: { title: 'Cockpit' } },
+            'day-1': { options: { title: 'Day' } },
+            'explore-1': { options: { title: 'Explore' } },
+          }}
+          navigation={{
+            emit: jest.fn(() => ({ defaultPrevented: false })),
+            navigate: jest.fn(),
+          }}
+        />
+      )
+    );
+    expect(dock.getByTestId('aven-orb-mini')).toBeTruthy();
+    await fireEvent.press(dock.getByLabelText('Aven'));
+    expect(router.push).toHaveBeenCalledWith('/(modals)/aven');
+  });
+
+  test('LoginScreen renders Warm Intelligence UI and handles inline errors + sign-in cleanly', async () => {
+    const router = expoRouter.useRouter();
+    (router.replace as jest.Mock).mockClear();
+    const origFetch = globalThis.fetch;
+
+    try {
+      const view = await render(withQuery(<LoginScreen />));
+      expect(view.getByText('Life')).toBeTruthy();
+      expect(view.getByText('OS')).toBeTruthy();
+      expect(view.getByTestId('aven-orb-hero')).toBeTruthy();
+      expect(view.getByPlaceholderText('you@example.com')).toBeTruthy();
+      expect(view.getByLabelText('Show password')).toBeTruthy();
+      expect(view.getByLabelText('Continue with Google')).toBeTruthy();
+      expect(view.queryByText(/Personal Analytics Engine/i)).toBeNull();
+
+      // Inline validation error when submitting empty form
+      await fireEvent.press(view.getByLabelText('Sign In'));
+      await waitFor(() => {
+        expect(view.getByText('Please enter both email and password.')).toBeTruthy();
+      });
+
+      // Toggle password visibility
+      await fireEvent.press(view.getByLabelText('Show password'));
+      expect(view.getByLabelText('Hide password')).toBeTruthy();
+
+      // Network failure renders inline reachable-URL message cleanly
+      globalThis.fetch = jest.fn(async () => {
+        throw new Error('Network request failed');
+      }) as any;
+      await fireEvent.changeText(view.getByPlaceholderText('you@example.com'), 'daksh@example.com');
+      await fireEvent.changeText(view.getByPlaceholderText('••••••••••••'), 'Secret123!');
+      await fireEvent.press(view.getByLabelText('Sign In'));
+      await waitFor(() => {
+        expect(view.getByText(/Could not reach/i)).toBeTruthy();
+      });
+
+      // Successful sign-in navigates to Cockpit
+      globalThis.fetch = jest.fn(async () =>
+        new Response(
+          JSON.stringify({
+            token: 'jwt-token-123',
+            sessionId: 'sess-123',
+            user: { id: 'u1', name: 'Daksh', email: 'daksh@example.com' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      ) as any;
+      await fireEvent.press(view.getByLabelText('Sign In'));
+      await waitFor(() => {
+        expect(router.replace).toHaveBeenCalledWith('/(tabs)/cockpit');
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test('AvenOrb embeds exact desktop WebGL2 shader and forwards interactive tap/longPress events', async () => {
+    const html = buildAvenBlobHtml({ variant: 'hero', interactive: true });
+    expect(html).toContain('#version 300 es');
+    expect(html).toContain('snoise3');
+    expect(html).toContain('uReach');
+    expect(html).toContain('uEcho');
+    expect(html).toContain('innerActivity');
+    expect(html).toContain('#D98B2B');
+    expect(html).toContain('#F5E6C8');
+    expect(html).toContain('#8C5212');
+    expect(html).toContain('window.__setAvenState');
+
+    const onTap = jest.fn();
+    const onLongPress = jest.fn();
+    const orb = await render(
+      <AvenOrb
+        state="IDLE"
+        variant="hero"
+        interactive
+        onTap={onTap}
+        onLongPress={onLongPress}
+      />
+    );
+    const webview = orb.getByTestId('mock-aven-webview');
+    webview.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'tap' }) } });
+    expect(onTap).toHaveBeenCalledTimes(1);
+
+    webview.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'longPress' }) } });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
+  });
+
+  test('Regression: GoalsStrip non-array guard, GoalLoad real distribution, Energy 1D-14D toggle & ContinuousStream 3-block window', async () => {
+    // 1. GoalsStrip must not crash if a non-array payload slips in
+    const strip = await render(
+      withQuery(<GoalsStrip goals={{ perGoal: [] } as any} goalLoad={{ perGoal: [] }} compact />)
+    );
+    expect(strip.queryByText(/Ship/)).toBeNull();
+    const fullStrip = await render(
+      withQuery(<GoalsStrip goals={{ perGoal: [] } as any} goalLoad={{ perGoal: [] }} />)
+    );
+    expect(fullStrip.getByText('No active goals yet')).toBeTruthy();
+
+    // 2. CockpitGoalLoadCard maps backend distribution & pressureStatus accurately
+    const goalLoadCard = await render(
+      <CockpitGoalLoadCard
+        goalLoad={{
+          global: {
+            mode: 'balanced',
+            score: 0.24,
+            distribution: { aligned: 2, strained: 1, conflicting: 0, toxic: 0 },
+          },
+          perGoal: [
+            { goalId: 'g1', pressureScore: 0.2, pressureStatus: 'BALANCED' },
+            { goalId: 'g2', pressureScore: 0.28, pressureStatus: 'BALANCED' },
+            { goalId: 'g3', pressureScore: 0.42, pressureStatus: 'STRAINED' },
+          ],
+        }}
+        onPress={jest.fn()}
+      />
+    );
+    expect(goalLoadCard.getByText('24% · Light')).toBeTruthy();
+    expect(goalLoadCard.getByText('2')).toBeTruthy();
+    expect(goalLoadCard.getByText('1')).toBeTruthy();
+    expect(goalLoadCard.getByText('3 active goals')).toBeTruthy();
+
+    // 3. CockpitEnergyCard supports 1D, 2D, 7D, 14D range switching
+    mockApiGet.mockResolvedValue({
+      points: [{ label: '9:00 AM', minuteOfDay: 540, energyPct: 80, xRatio: 0.2 }],
+      summary: { currentEnergyPct: 80, clarityPct: 85 },
+      window: { startMinuteOfDay: 480, endMinuteOfDay: 1320, startLabel: '8:00 AM', midLabel: '3:00 PM', endLabel: '10:00 PM' },
+    });
+    const energy = await render(withQuery(<CockpitEnergyCard />));
+    await waitFor(() => {
+      expect(energy.getByText('1D')).toBeTruthy();
+      expect(energy.getByText('2D')).toBeTruthy();
+      expect(energy.getByText('7D')).toBeTruthy();
+      expect(energy.getByText('14D')).toBeTruthy();
+    });
+    await fireEvent.press(energy.getByText('14D'));
+    await waitFor(() => {
+      expect(mockApiGet).toHaveBeenCalledWith(expect.stringContaining('/telemetry/energy-history?range=14d'));
+    });
+
+    // 4. ContinuousStreamCard shows 3-block sliding window with Past / Active / Next states
+    const now = new Date(2026, 11, 13, 15, 0, 0);
+    const stream = await render(
+      <ContinuousStreamCard
+        now={now}
+        onPress={jest.fn()}
+        blocks={[
+          { blockId: 'b1', title: 'Morning Sync', planned: { startMinute: 540, endMinute: 600, durationMinutes: 60 } },
+          { blockId: 'b2', title: 'Deep Build', planned: { startMinute: 840, endMinute: 960, durationMinutes: 120 } },
+          { blockId: 'b3', title: 'DDIA Ch. 9', planned: { startMinute: 1275, endMinute: 1365, durationMinutes: 90 } },
+        ]}
+      />
+    );
+    expect(stream.getByText('Morning Sync')).toBeTruthy();
+    expect(stream.getByText('Deep Build')).toBeTruthy();
+    expect(stream.getByText('DDIA Ch. 9')).toBeTruthy();
+    expect(stream.getByText('DONE')).toBeTruthy();
+    expect(stream.getByText('NOW')).toBeTruthy();
   });
 });

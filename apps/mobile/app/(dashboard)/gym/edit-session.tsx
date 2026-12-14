@@ -1,15 +1,17 @@
 // CACHE BUST 
-import { View, Text, TouchableOpacity, ScrollView, TextInput, Alert, ActivityIndicator, SafeAreaView } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, TextInput, Alert, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { ArrowLeft, Check, Dumbbell, Flame } from 'lucide-react-native';
 import { useState, useEffect } from 'react';
 import { fetchWithAuth } from '../../../utils/api';
+import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import React from 'react';
 
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: '#111113', card: '#17171A', border: '#23242A',
+  text: '#F5E6C8', subtext: '#A1A1AA', muted: '#71717A',
+  primary: '#D98B2B', primaryBg: 'rgba(217,139,43,0.12)'
 };
 
 export default function EditSessionWorkout() {
@@ -25,7 +27,7 @@ export default function EditSessionWorkout() {
   const [routines, setRoutines] = useState<any[]>([]);
 
   // Advanced Logs
-  type SetLog = { repsDone: number; weightUsed: number; restSecondsTaken: number; assisted: boolean; assistedAtRep: number; };
+  type SetLog = { repsDone: number; weightUsed: number; weightInput?: string; restSecondsTaken: number; assisted: boolean; assistedAtRep: number; };
   type ExerciseLog = { _id?: string, equipmentName: string; sets: SetLog[] };
   const [exercises, setExercises] = useState<ExerciseLog[]>([]);
 
@@ -82,12 +84,13 @@ export default function EditSessionWorkout() {
           durationSeconds: durationNum * 60,
           exercises: exercises.map(ex => ({
             equipmentName: ex.equipmentName || 'Unnamed Exercise',
-            sets: ex.sets
+            sets: ex.sets.map(({ weightInput: _w, ...s }) => s)
           }))
         })
       });
 
       if (res.ok) {
+        void invalidateHealthAndGym();
         router.back();
       } else {
         const d = await res.json();
@@ -130,7 +133,7 @@ export default function EditSessionWorkout() {
       ) : (
         <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 100 }} showsVerticalScrollIndicator={false}>
           
-          <View style={{ backgroundColor: C.primaryBg, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', padding: 16, borderRadius: 16, marginBottom: 24 }}>
+          <View style={{ backgroundColor: C.primaryBg, borderWidth: 1, borderColor: 'rgba(217,139,43,0.3)', padding: 16, borderRadius: 16, marginBottom: 24 }}>
              <Text style={{ color: C.primary, fontWeight: '900', fontSize: 10, textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 4 }}>Editing Past Session</Text>
              <Text style={{ color: C.text, fontSize: 13, fontWeight: '600' }}>Changes will instantly recalculate your volume metrics.</Text>
           </View>
@@ -239,10 +242,12 @@ export default function EditSessionWorkout() {
                         <View style={{ backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border, width: 64, flexDirection: 'row', alignItems: 'center' }}>
                           <TextInput 
                             keyboardType="decimal-pad"
-                            value={String(set.weightUsed || '')}
+                            value={set.weightInput ?? (set.weightUsed ? String(set.weightUsed) : '')}
                             onChangeText={(v) => {
+                              const cleaned = v.replace(/[^0-9.]/g, '');
                               const n = [...exercises];
-                              n[eIdx].sets[sIdx].weightUsed = Number(v) || 0;
+                              n[eIdx].sets[sIdx].weightInput = cleaned;
+                              n[eIdx].sets[sIdx].weightUsed = parseFloat(cleaned) || 0;
                               setExercises(n);
                             }}
                             style={{ color: C.text, fontWeight: '900', fontSize: 14, width: '100%', textAlign: 'center', paddingVertical: 8 }}
@@ -271,7 +276,7 @@ export default function EditSessionWorkout() {
                     {set.assisted && (
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4 }}>
                         <Text style={{ color: C.primary, fontSize: 10, textTransform: 'uppercase', fontWeight: '900', marginRight: 8 }}>Assisted at rep:</Text>
-                        <View style={{ backgroundColor: C.bg, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', width: 64, flexDirection: 'row', alignItems: 'center' }}>
+                        <View style={{ backgroundColor: C.bg, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(217,139,43,0.3)', width: 64, flexDirection: 'row', alignItems: 'center' }}>
                           <TextInput 
                             keyboardType="decimal-pad"
                             value={String(set.assistedAtRep || '')}
@@ -282,7 +287,7 @@ export default function EditSessionWorkout() {
                             }}
                             style={{ color: C.primary, fontWeight: '900', fontSize: 12, flex: 1, textAlign: 'center', paddingVertical: 4 }}
                             placeholder="0"
-                            placeholderTextColor="rgba(232,65,74,0.4)"
+                            placeholderTextColor="rgba(217,139,43,0.45)"
                           />
                         </View>
                       </View>

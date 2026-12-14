@@ -80,6 +80,18 @@ class AvenWakeWordService : Service() {
 
         if (!experimentalEnabled || !hasMicPerm) {
             Log.w(TAG, "Wake word prerequisites unmet (optIn=$experimentalEnabled, micPerm=$hasMicPerm); stopping.")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    0
+                }
+                try {
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), serviceType)
+                } catch (_: Throwable) {
+                    // Best-effort foreground call before stopSelf to avoid ForegroundServiceDidNotStartInTimeException
+                }
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -127,14 +139,13 @@ class AvenWakeWordService : Service() {
             .build()
     }
 
-    @SuppressLint("WakelockTimeout")
     private fun acquireWakeLock() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (wakeLock?.isHeld != true) {
             wakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
                 "LifeOS:AvenWakeWordLock"
-            ).apply { acquire() }
+            ).apply { acquire(10 * 60 * 1000L) }
         }
     }
 
@@ -286,13 +297,41 @@ class AvenWakeWordService : Service() {
     }
 
     private fun onWakeWordDetected(confidence: Float) {
+        val intent = Intent(this, AvenActivity::class.java).apply {
+            action = "com.overforge.lifeos.ACTION_SUMMON_AVEN"
+            putExtra("mode", "voice")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
         try {
-            val intent = Intent(this, AvenActivity::class.java).apply {
-                action = "com.overforge.lifeos.ACTION_SUMMON_AVEN"
-                putExtra("mode", "voice")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val nm = getSystemService(NotificationManager::class.java)
+                val channelId = "${CHANNEL_ID}_summon"
+                val ch = NotificationChannel(
+                    channelId,
+                    "Aven Wake Summon",
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+                nm.createNotificationChannel(ch)
+                val pi = android.app.PendingIntent.getActivity(
+                    this,
+                    4041,
+                    intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(this, channelId)
+                    .setContentTitle("Aven is ready")
+                    .setContentText("Tap to speak with Aven")
+                    .setSmallIcon(R.drawable.notification_icon)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setFullScreenIntent(pi, true)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(NOTIFICATION_ID + 1, notif)
+            } else {
+                startActivity(intent)
             }
-            startActivity(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch Aven surface", e)
         }

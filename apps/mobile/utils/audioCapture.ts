@@ -11,18 +11,29 @@ import type { AudioRecorder, RecorderState, RecordingOptions } from 'expo-audio'
 export const CLOUD_STT_CONSENT_KEY = '@lifeos_allow_cloud_stt';
 
 
-// Build correct RecordingOptions using the SDK preset as a base,
-// with metering enabled for VAD/visualizer and voice_communication
-// audio source on Android for echo cancellation + AGC.
+// Build 16kHz mono WAV RecordingOptions (zero transcoding for local whisper.rn + server Whisper)
+// with metering enabled for VAD/visualizer and voice_communication on Android.
 const VOICE_RECORDING_OPTIONS: RecordingOptions = {
   ...RecordingPresets.HIGH_QUALITY,
+  extension: '.wav',
+  sampleRate: 16000,
+  numberOfChannels: 1,
+  bitRate: 256000,
   isMeteringEnabled: true,
   android: {
     ...RecordingPresets.HIGH_QUALITY.android,
+    extension: '.wav',
+    sampleRate: 16000,
     audioSource: 'voice_communication' as const,
   },
   ios: {
     ...RecordingPresets.HIGH_QUALITY.ios,
+    extension: '.wav',
+    sampleRate: 16000,
+    outputFormat: 'lpcm' as any,
+    linearPCMBitDepth: 16,
+    linearPCMIsBigEndian: false,
+    linearPCMIsFloat: false,
   },
 };
 
@@ -31,6 +42,7 @@ export interface VoiceRecorderOptions {
   onBargeIn?: () => void;
   onVolume?: (volume: number, db: number) => void;
   onSpeechDetected?: () => void;
+  onIdleTimeout?: () => void;
 }
 
 /**
@@ -56,6 +68,7 @@ export class VoiceRecorder {
   private onBargeInCb: (() => void) | null = null;
   private onVolumeCb: ((volume: number, db: number) => void) | null = null;
   private onSpeechDetectedCb: (() => void) | null = null;
+  private onIdleTimeoutCb: (() => void) | null = null;
   private isBargeInActive = false;
   private hasDetectedSpeech = false;
   private speechStartTime: number | null = null;
@@ -75,6 +88,7 @@ export class VoiceRecorder {
       this.onBargeInCb = options?.onBargeIn || null;
       this.onVolumeCb = options?.onVolume || null;
       this.onSpeechDetectedCb = options?.onSpeechDetected || null;
+      this.onIdleTimeoutCb = options?.onIdleTimeout || null;
       this.isBargeInActive = options?.isBargeIn || false;
       this.hasDetectedSpeech = false;
       this.speechStartTime = null;
@@ -201,7 +215,10 @@ export class VoiceRecorder {
         // Generous 25-second idle ceiling before resetting, so user doesn't get cancelled while preparing to speak
         this.silenceTimer = setTimeout(() => {
           console.log('[MOBILE_VAD] Idle timeout (25s) with no speech. Resetting.');
-          void this.cancelRecording();
+          const cb = this.onIdleTimeoutCb;
+          void this.cancelRecording().then(() => {
+            cb?.();
+          });
         }, 25000);
       }
     }
@@ -270,6 +287,7 @@ export class VoiceRecorder {
 
   async cancelRecording() {
     this.onSilenceCb = null;
+    this.onIdleTimeoutCb = null;
     await this.cleanupRecorder();
     await releaseAudioSessionForPlayback();
   }
@@ -284,11 +302,34 @@ export async function isCloudSttConsented(): Promise<boolean> {
   }
 }
 
+async function deleteTempAudioFile(uri: string): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('expo-file-system/legacy');
+    if (fs?.deleteAsync && uri) {
+      await fs.deleteAsync(uri, { idempotent: true });
+    }
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
 export async function transcribeAudio(
   uri: string,
   options?: { bypassConsentCheck?: boolean }
 ): Promise<{ text?: string; error?: string; consentRequired?: boolean }> {
   try {
+    // 1. Try local on-device Whisper STT first if installed and preferred
+    try {
+      const { transcribeLocalWav } = await import('../services/localVoice/MobileLocalVoiceRuntime');
+      const localResult = await transcribeLocalWav(uri);
+      if (localResult?.text) {
+        return { text: localResult.text };
+      }
+    } catch {
+      // Fall back cleanly to cloud STT
+    }
+
     if (!options?.bypassConsentCheck) {
       const allowed = await isCloudSttConsented();
       if (!allowed) {
@@ -302,18 +343,24 @@ export async function transcribeAudio(
     const { fetchWithAuth } = await import('./api');
 
     const formData = new FormData();
-    const filename = uri.split('/').pop() || 'audio.m4a';
+    const filename = uri.split('/').pop() || 'audio.wav';
+    const mimeType = filename.endsWith('.m4a')
+      ? 'audio/m4a'
+      : filename.endsWith('.webm')
+        ? 'audio/webm'
+        : 'audio/wav';
 
-    const fileResponse = await fetch(uri);
-    const blob = await fileResponse.blob();
-    formData.append('file', blob, filename);
+    formData.append('file', {
+      uri,
+      name: filename,
+      type: mimeType,
+    } as any);
 
     const res = await fetchWithAuth('/voice/transcribe', {
       method: 'POST',
       body: formData,
       headers: {
         Accept: 'application/json',
-        'Content-Type': 'multipart/form-data',
       },
     });
 
@@ -327,5 +374,7 @@ export async function transcribeAudio(
   } catch (error: any) {
     console.error('[Transcribe] Error:', error);
     return { error: error?.message || 'Network error' };
+  } finally {
+    void deleteTempAudioFile(uri);
   }
 }

@@ -409,7 +409,7 @@ export class InteractionSurfaceService {
     pendingIntervention: IPendingInterventionProjection | null,
     upcomingCommitment: IUpcomingCommitmentProjection | null
   ): AmbientInteractionMode {
-    if (activeExecution && activeExecution.status === "ACTIVE") {
+    if (activeExecution && (activeExecution.status === "ACTIVE" || activeExecution.status === "PAUSED")) {
       return "ACTIVE_EXECUTION";
     }
     if (activeExecution && activeExecution.status === "PROPOSAL_PENDING") {

@@ -1,69 +1,74 @@
-import React from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { Alert, Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import {
-  Activity,
-  ArrowLeft,
-  Bell,
-  ChevronRight,
-  Laptop,
-  LogOut,
-  MapPin,
-  Mic,
-  Plug,
-  Sliders,
-  Sparkles,
-} from 'lucide-react-native';
-import { darkTheme, palette } from '@life-os/design-system';
+import { useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, ChevronRight } from 'lucide-react-native';
+import { darkTheme } from '@life-os/design-system';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { computeUserInitials } from '../../../components/navigation/GlobalHeader';
 import { useFocusQuery } from '../../../utils/useFocusQuery';
 import { QUERY_KEYS, STALE_TIMES } from '../../../utils/queryClient';
 import { apiClient } from '../../../utils/apiClient';
+import { getDeviceTimezone } from '../../../utils/timezone';
+import { resolveKokoroVoice } from '../../../services/localVoice/voiceModelRegistry';
 import { performFullSignOut } from '../../../utils/secureSession';
 
 interface UserProfileResponse {
   name?: string;
   email?: string;
+  avatar?: string | null;
+  hasPassword?: boolean;
   preferences?: {
     windingDownTime?: string;
     windDownTime?: string;
     checkinCadenceHours?: number;
     checkinIntervalHours?: number;
-    phoneticName?: string;
+    localVoice?: string;
+    preferLocalVoice?: boolean;
+    voicePreference?: string;
     savedLocations?: Array<unknown>;
   };
 }
 
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 interface StudioRowProps {
   title: string;
-  subtitle: string;
-  icon: React.ReactNode;
+  valueText?: string;
   onPress: () => void;
   showDivider?: boolean;
 }
 
-function StudioRow({ title, subtitle, icon, onPress, showDivider = false }: StudioRowProps) {
+function StudioRow({ title, valueText, onPress, showDivider = false }: StudioRowProps) {
   return (
     <TouchableOpacity
       onPress={onPress}
-      activeOpacity={0.78}
+      activeOpacity={0.76}
       style={[styles.row, showDivider && styles.rowDivider]}
     >
-      <View style={styles.rowIconWrap}>{icon}</View>
-      <View style={{ flex: 1 }}>
-        <Text style={styles.rowTitle}>{title}</Text>
-        <Text style={styles.rowSub} numberOfLines={1}>
-          {subtitle}
-        </Text>
+      <Text style={styles.rowTitle} numberOfLines={2}>
+        {title}
+      </Text>
+      <View style={styles.rowRight}>
+        {valueText ? (
+          <Text style={styles.rowValue} numberOfLines={1}>
+            {valueText}
+          </Text>
+        ) : null}
+        <ChevronRight size={15} color="#66635B" />
       </View>
-      <ChevronRight size={16} color={darkTheme.colors.text.muted} />
     </TouchableOpacity>
   );
 }
 
 export default function SettingsStudioScreen() {
   const router = useRouter();
+  const qc = useQueryClient();
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   const { data: user } = useFocusQuery<UserProfileResponse>({
     queryKey: QUERY_KEYS.userProfile(),
@@ -71,14 +76,85 @@ export default function SettingsStudioScreen() {
     staleTime: STALE_TIMES.userProfile,
   });
 
+  const { data: integrationsData } = useFocusQuery<{ connected?: any[] }>({
+    queryKey: QUERY_KEYS.connections(),
+    queryFn: async () => {
+      const res = await apiClient
+        .get<{ data?: { connected?: any[] }; connected?: any[] }>('/connections')
+        .catch(() => ({ connected: [] }));
+      return (res as { data?: { connected?: any[] }; connected?: any[] })?.data ?? res;
+    },
+    staleTime: STALE_TIMES.insights,
+  });
+
+  const { data: signalsData } = useFocusQuery<{ signals?: any[] }>({
+    queryKey: QUERY_KEYS.insights('settings-signals'),
+    queryFn: () => apiClient.get<{ signals?: any[] }>('/signals').catch(() => ({ signals: [] })),
+    staleTime: STALE_TIMES.insights,
+  });
+
+  const { data: memoryOverview } = useFocusQuery<{ data?: { stats?: { activeCount?: number } }; stats?: { activeCount?: number } }>({
+    queryKey: QUERY_KEYS.memory('overview'),
+    queryFn: () => apiClient.get<any>('/memory/overview').catch(() => ({})),
+    staleTime: STALE_TIMES.memory,
+  });
+
+  const { data: sessionsData } = useFocusQuery<{ sessions?: any[] }>({
+    queryKey: QUERY_KEYS.devices(),
+    queryFn: () =>
+      apiClient.get<{ sessions?: any[] }>('/sessions').catch(() => ({ sessions: [] })),
+    staleTime: STALE_TIMES.surfaceState,
+  });
+
   const displayName = String(user?.name || '').trim() || 'Account';
   const displayEmail = String(user?.email || '').trim() || 'Manage profile & preferences';
   const initials = computeUserInitials(user?.name, user?.email);
+  const avatarUrl = user?.avatar;
+  const showAvatar =
+    !avatarFailed &&
+    typeof avatarUrl === 'string' &&
+    (avatarUrl.startsWith('https://') || avatarUrl.startsWith('http://'));
+
   const windDown = user?.preferences?.windingDownTime || user?.preferences?.windDownTime || '23:00';
-  const cadence = user?.preferences?.checkinCadenceHours ?? user?.preferences?.checkinIntervalHours ?? 3;
+  const cadence = user?.preferences?.checkinCadenceHours ?? user?.preferences?.checkinIntervalHours ?? 2;
   const locationCount = Array.isArray(user?.preferences?.savedLocations)
     ? user!.preferences!.savedLocations!.length
     : 0;
+  const tz = getDeviceTimezone();
+  const rawVoice = user?.preferences?.localVoice || user?.preferences?.voicePreference;
+  const voiceName = rawVoice ? resolveKokoroVoice(rawVoice).name : 'George';
+  const preferLocalLabel = user?.preferences?.preferLocalVoice === false ? 'Cloud preferred' : 'Local preferred';
+
+  const connectedList = Array.isArray(integrationsData?.connected)
+    ? integrationsData!.connected!
+    : [];
+  const connectedSummary =
+    connectedList.length > 0
+      ? connectedList
+          .slice(0, 3)
+          .map((c: any) => String(c.displayName || c.providerId || '').split(' ')[0])
+          .filter(Boolean)
+          .join(' · ')
+      : 'Manage apps';
+
+  const signalCount = Array.isArray(signalsData?.signals) ? signalsData!.signals!.length : 0;
+  const memoryCount =
+    memoryOverview?.data?.stats?.activeCount ?? memoryOverview?.stats?.activeCount ?? 0;
+  const sessionCount = Array.isArray(sessionsData?.sessions) ? sessionsData!.sessions!.length : 1;
+
+  const handleClearCache = () => {
+    Alert.alert('Clear Offline Cache', 'Refresh cached dashboard, timeline, and memory data?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Clear Cache',
+        onPress: () => {
+          void import('../../../utils/queryClient').then(({ clearQueryCacheOnSignOut }) =>
+            clearQueryCacheOnSignOut()
+          );
+        },
+      },
+    ]);
+  };
 
   const handleSignOut = () => {
     Alert.alert('Sign Out', 'Clear local caches and sign out of LifeOS on this device?', [
@@ -96,15 +172,16 @@ export default function SettingsStudioScreen() {
 
   return (
     <ScreenContainer scrollable>
-      {/* Header */}
+      {/* Minimal Header */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => router.back()}
           accessibilityRole="button"
           accessibilityLabel="Back"
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           style={styles.backBtn}
         >
-          <ArrowLeft size={18} color={darkTheme.colors.text.primary} />
+          <ArrowLeft size={20} color="#F7F5F0" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Settings</Text>
       </View>
@@ -116,96 +193,121 @@ export default function SettingsStudioScreen() {
         style={styles.profileCard}
       >
         <View style={styles.profileAvatar}>
-          <Text style={styles.profileInitials}>{initials}</Text>
+          {showAvatar ? (
+            <Image
+              source={{ uri: avatarUrl! }}
+              style={styles.profileAvatarImg}
+              onError={() => setAvatarFailed(true)}
+            />
+          ) : (
+            <Text style={styles.profileInitials}>{initials}</Text>
+          )}
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.profileName}>{displayName}</Text>
+        <View style={{ flex: 1, marginRight: 8 }}>
+          <Text style={styles.profileName} numberOfLines={1}>
+            {displayName}
+          </Text>
           <Text style={styles.profileEmail} numberOfLines={1}>
             {displayEmail}
           </Text>
-          <Text style={styles.profileHint}>Profile & Biometrics</Text>
         </View>
-        <ChevronRight size={18} color={darkTheme.colors.text.muted} />
+        <Text style={styles.profileLink}>Profile & Biometrics →</Text>
       </TouchableOpacity>
 
       {/* Group 1: Personal & Daily Rhythm */}
-      <Text style={styles.sectionLabel}>Personal & Daily Rhythm</Text>
+      <Text style={styles.sectionLabel}>PERSONAL & DAILY RHYTHM</Text>
       <View style={styles.groupCard}>
         <StudioRow
           title="Personalization & Rhythm"
-          subtitle={`Wind-down ${windDown} · Check-ins every ${cadence}h`}
-          icon={<Sparkles size={17} color={darkTheme.colors.brand.lighter} />}
+          valueText={`Wind-down ${windDown} · ${cadence}h`}
           onPress={() => router.push('/(stack)/settings/aven-voice' as any)}
           showDivider
         />
         <StudioRow
-          title="Locations & Geofences"
-          subtitle={locationCount > 0 ? `${locationCount} saved zones` : 'Voice zones & GPS radius'}
-          icon={<MapPin size={17} color={darkTheme.colors.brand.primary} />}
+          title="Locations & Timezone"
+          valueText={`${tz} · ${locationCount} ${locationCount === 1 ? 'zone' : 'zones'}`}
           onPress={() => router.push('/(stack)/settings/locations' as any)}
           showDivider
         />
         <StudioRow
           title="Signals & Categories"
-          subtitle="Custom telemetry tracking schemas"
-          icon={<Activity size={17} color={palette.status.success} />}
+          valueText={signalCount > 0 ? `${signalCount} custom signals` : 'Custom signals'}
           onPress={() => router.push('/(stack)/settings/signals' as any)}
           showDivider
         />
         <StudioRow
           title="Intelligence Weights"
-          subtitle="Tune system forecasting & goal pressure"
-          icon={<Sliders size={17} color={darkTheme.colors.text.secondary} />}
+          valueText="Forecasting"
           onPress={() => router.push('/(stack)/settings/weights' as any)}
         />
       </View>
 
       {/* Group 2: Aven, Voice & Ambient */}
-      <Text style={styles.sectionLabel}>Aven, Voice & Ambient</Text>
+      <Text style={styles.sectionLabel}>AVEN, VOICE & AMBIENT</Text>
       <View style={styles.groupCard}>
         <StudioRow
-          title="Aven & Voice Identity"
-          subtitle="Pronunciation, cadence & cloud transcription consent"
-          icon={<Mic size={17} color={darkTheme.colors.brand.primary} />}
+          title="Aven & Voice"
+          valueText={`${voiceName} · ${preferLocalLabel}`}
           onPress={() => router.push('/(stack)/settings/aven-voice' as any)}
           showDivider
         />
         <StudioRow
           title="Notifications & Ambient"
-          subtitle="Live execution chronometer, widgets & wake word"
-          icon={<Bell size={17} color={darkTheme.colors.brand.lighter} />}
+          valueText="Widgets · Wake Word"
           onPress={() => router.push('/(stack)/settings/ambient' as any)}
         />
       </View>
 
       {/* Group 3: Connected Services */}
-      <Text style={styles.sectionLabel}>Connected Services</Text>
+      <Text style={styles.sectionLabel}>CONNECTED SERVICES</Text>
       <View style={styles.groupCard}>
         <StudioRow
           title="Connected Apps"
-          subtitle="Google Workspace, Fit, Spotify & external connectors"
-          icon={<Plug size={17} color={darkTheme.colors.brand.primary} />}
+          valueText={connectedSummary}
           onPress={() => router.push('/(stack)/settings/connections' as any)}
         />
       </View>
 
-      {/* Group 4: Privacy, Security & Account */}
-      <Text style={styles.sectionLabel}>Account & Security</Text>
+      {/* Group 4: Privacy, Security & Data */}
+      <Text style={styles.sectionLabel}>PRIVACY, SECURITY & DATA</Text>
       <View style={styles.groupCard}>
         <StudioRow
+          title="Password & Security"
+          valueText={user?.hasPassword ? 'Password set' : 'Set password'}
+          onPress={() => router.push('/(stack)/settings/profile' as any)}
+          showDivider
+        />
+        <StudioRow
+          title="Memory Privacy & Export"
+          valueText={memoryCount > 0 ? `${memoryCount} memories` : 'Manage'}
+          onPress={() => router.push('/(stack)/memory' as any)}
+          showDivider
+        />
+        <StudioRow
           title="Devices & Sessions"
-          subtitle="Active sessions & remote revocation"
-          icon={<Laptop size={17} color={darkTheme.colors.text.secondary} />}
+          valueText={`${sessionCount} active`}
           onPress={() => router.push('/(stack)/settings/devices' as any)}
           showDivider
         />
         <StudioRow
-          title="Sign Out & Clear Cache"
-          subtitle="Revoke device token & wipe cached offline state"
-          icon={<LogOut size={17} color={darkTheme.colors.status.error} />}
-          onPress={handleSignOut}
+          title="Data & Offline Storage"
+          valueText="Clear cache"
+          onPress={handleClearCache}
         />
       </View>
+
+      {/* Standalone Sign Out Action */}
+      <TouchableOpacity
+        onPress={handleSignOut}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="Sign Out & Clear Cache"
+        style={styles.signOutBtn}
+      >
+        <Text style={styles.signOutText}>Sign Out & Clear Cache</Text>
+      </TouchableOpacity>
+
+      <Text style={styles.versionFooter}>LifeOS Mobile · v1.0</Text>
     </ScreenContainer>
   );
 }
@@ -215,110 +317,134 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingVertical: 14,
-    marginBottom: 8,
+    paddingTop: 10,
+    paddingBottom: 16,
   },
   backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: darkTheme.colors.background.card,
-    borderWidth: 1,
-    borderColor: palette.neutral[600],
+    padding: 4,
   },
   headerTitle: {
-    color: darkTheme.colors.text.primary,
+    color: '#F7F5F0',
     fontSize: 22,
-    fontWeight: '700',
+    fontWeight: '600',
+    letterSpacing: -0.3,
   },
   profileCard: {
-    backgroundColor: darkTheme.colors.background.card,
-    borderRadius: 18,
+    backgroundColor: '#17171A',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: palette.neutral[600],
-    padding: 16,
+    borderColor: '#23242A',
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    marginBottom: 24,
+    gap: 12,
+    marginBottom: 22,
   },
   profileAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: darkTheme.colors.background.elevated,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#202024',
     borderWidth: 1,
     borderColor: 'rgba(217, 139, 43, 0.35)',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  profileAvatarImg: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
   },
   profileInitials: {
-    color: darkTheme.colors.brand.lighter,
-    fontSize: 16,
+    color: darkTheme.colors.brand.primary,
+    fontSize: 15,
     fontWeight: '700',
   },
   profileName: {
-    color: darkTheme.colors.text.primary,
-    fontSize: 16,
-    fontWeight: '700',
+    color: '#F7F5F0',
+    fontSize: 15.5,
+    fontWeight: '600',
   },
   profileEmail: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 12,
+    color: '#85827A',
+    fontSize: 11.5,
+    fontFamily: MONO_FONT,
     marginTop: 2,
   },
-  profileHint: {
-    color: darkTheme.colors.brand.primary,
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 4,
+  profileLink: {
+    color: '#C5C2BA',
+    fontSize: 11.5,
+    fontWeight: '500',
   },
   sectionLabel: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 11,
-    fontWeight: '700',
+    color: '#85827A',
+    fontSize: 10,
+    fontFamily: MONO_FONT,
+    fontWeight: '600',
     letterSpacing: 1.4,
-    textTransform: 'uppercase',
     marginBottom: 8,
-    marginLeft: 4,
+    marginLeft: 2,
   },
   groupCard: {
-    backgroundColor: darkTheme.colors.background.card,
-    borderRadius: 18,
+    backgroundColor: '#17171A',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: palette.neutral[600],
+    borderColor: '#23242A',
     overflow: 'hidden',
     marginBottom: 20,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 14,
+    justifyContent: 'space-between',
+    paddingHorizontal: 15,
+    paddingVertical: 15,
     gap: 12,
   },
   rowDivider: {
     borderBottomWidth: 1,
-    borderBottomColor: palette.neutral[600],
-  },
-  rowIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: darkTheme.colors.background.elevated,
-    alignItems: 'center',
-    justifyContent: 'center',
+    borderBottomColor: '#23242A',
   },
   rowTitle: {
-    color: darkTheme.colors.text.primary,
+    flex: 1,
+    color: '#F7F5F0',
+    fontSize: 14.5,
+    fontWeight: '500',
+    lineHeight: 20,
+  },
+  rowRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    maxWidth: '54%',
+  },
+  rowValue: {
+    color: '#85827A',
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+  },
+  signOutBtn: {
+    backgroundColor: '#17171A',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#23242A',
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  signOutText: {
+    color: '#E08A7E',
     fontSize: 14,
     fontWeight: '600',
   },
-  rowSub: {
-    color: darkTheme.colors.text.muted,
-    fontSize: 12,
-    marginTop: 2,
+  versionFooter: {
+    color: '#66635B',
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+    textAlign: 'center',
+    marginTop: 16,
+    marginBottom: 24,
   },
 });

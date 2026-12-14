@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Mic, MicOff, MessageSquare, PhoneOff, RotateCcw, ShieldAlert, X } from 'lucide-react-native';
+import { router } from 'expo-router';
+import { Download, Mic, MicOff, MessageSquare, PhoneOff, RotateCcw, ShieldAlert, X } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { darkTheme, palette } from '@life-os/design-system';
 import { AvenOrb, type OrbVisualState } from './AvenOrb';
 import { VoiceRecorder, transcribeAudio } from '../../utils/audioCapture';
-import { speakAndListen, stopSpeaking } from '../../utils/ttsManager';
+import { speakAndListen, splitIntoSpeechSentences, stopSpeaking } from '../../utils/ttsManager';
 import { streamAvenConversation } from '../../services/AvenStreamClient';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
 import { ActiveExecutionNotificationManager } from '../../services/ActiveExecutionNotificationManager';
+import { MobileVoiceModelManager } from '../../services/localVoice/MobileVoiceModelManager';
+import { isNativeLocalVoiceSupported } from '../../services/localVoice/MobileLocalVoiceRuntime';
 
 export interface AvenVoiceControllerProps {
   conversationId?: string;
@@ -44,6 +47,7 @@ export function AvenVoiceController({
   const [assistantTranscript, setAssistantTranscript] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [consentBlocked, setConsentBlocked] = useState(false);
+  const [showModelPrompt, setShowModelPrompt] = useState(false);
 
   const mountedRef = useRef(true);
   const isMutedRef = useRef(false);
@@ -51,9 +55,17 @@ export function AvenVoiceController({
   const recorderRef = useRef(new VoiceRecorder());
   const streamAbortRef = useRef<(() => void) | null>(null);
   const turnSeqRef = useRef(0);
+  const ttsQueueRef = useRef<string[]>([]);
+  const ttsPlayingRef = useRef(false);
+  const streamFinishedRef = useRef(false);
+  const sentenceBufRef = useRef('');
 
   const stopAllAudioAndStreams = useCallback(async () => {
     turnSeqRef.current++;
+    ttsQueueRef.current = [];
+    ttsPlayingRef.current = false;
+    streamFinishedRef.current = true;
+    sentenceBufRef.current = '';
     streamAbortRef.current?.();
     streamAbortRef.current = null;
     await stopSpeaking();
@@ -83,6 +95,12 @@ export function AvenVoiceController({
       return;
     }
 
+    if (stt.error) {
+      setErrorMessage(stt.error);
+      setVoiceState('ERROR');
+      return;
+    }
+
     const spokenText = (stt.text || '').trim();
     if (!spokenText || spokenText.length <= 1 || /^[.\s,!?]+$/.test(spokenText)) {
       if (!isMutedRef.current) {
@@ -97,6 +115,70 @@ export function AvenVoiceController({
     setAssistantTranscript('');
     setVoiceState('THINKING');
 
+    ttsQueueRef.current = [];
+    ttsPlayingRef.current = false;
+    streamFinishedRef.current = false;
+    sentenceBufRef.current = '';
+    let bargeInArmed = false;
+
+    const armBargeIn = () => {
+      if (bargeInArmed || isMutedRef.current || !mountedRef.current || myTurn !== turnSeqRef.current) return;
+      bargeInArmed = true;
+      void recorderRef.current.cancelRecording().then(() => {
+        if (!mountedRef.current || myTurn !== turnSeqRef.current || isMutedRef.current) return;
+        recorderRef.current = new VoiceRecorder();
+        void recorderRef.current.startRecording(
+          (bargeUri) => {
+            if (!mountedRef.current || isMutedRef.current) return;
+            const nextTurn = ++turnSeqRef.current;
+            void processSpeechTurn(bargeUri, nextTurn);
+          },
+          {
+            isBargeIn: true,
+            onBargeIn: () => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              ttsQueueRef.current = [];
+              ttsPlayingRef.current = false;
+              streamFinishedRef.current = true;
+              streamAbortRef.current?.();
+              streamAbortRef.current = null;
+              void stopSpeaking();
+              if (mountedRef.current) setVoiceState('LISTENING');
+            },
+            onVolume: (vol) => {
+              if (mountedRef.current) setVolume(vol);
+            },
+          }
+        );
+      });
+    };
+
+    const pumpTtsQueue = async () => {
+      if (ttsPlayingRef.current) return;
+      ttsPlayingRef.current = true;
+      while (ttsQueueRef.current.length > 0) {
+        if (!mountedRef.current || myTurn !== turnSeqRef.current) {
+          ttsPlayingRef.current = false;
+          return;
+        }
+        const sentence = ttsQueueRef.current.shift();
+        if (!sentence) continue;
+        setVoiceState('SPEAKING');
+        armBargeIn();
+        await new Promise<void>((resolve) => {
+          void speakAndListen(sentence, resolve);
+        });
+      }
+      ttsPlayingRef.current = false;
+      if (streamFinishedRef.current && mountedRef.current && myTurn === turnSeqRef.current) {
+        if (!isMutedRef.current) {
+          void startListeningTurnRef.current();
+        } else {
+          setVoiceState('PAUSED');
+        }
+      }
+    };
+
     const req = streamAvenConversation({
       message: spokenText,
       conversationId: convIdRef.current,
@@ -106,9 +188,15 @@ export function AvenVoiceController({
         convIdRef.current = id;
         onConversationId?.(id);
       },
-      onDelta: (_delta, visible) => {
-        if (mountedRef.current && myTurn === turnSeqRef.current) {
-          setAssistantTranscript(visible);
+      onDelta: (delta, visible) => {
+        if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
+        setAssistantTranscript(visible);
+        sentenceBufRef.current += delta;
+        const { ready, remainder } = splitIntoSpeechSentences(sentenceBufRef.current);
+        sentenceBufRef.current = remainder;
+        if (ready.length > 0) {
+          ttsQueueRef.current.push(...ready);
+          void pumpTtsQueue();
         }
       },
     });
@@ -121,43 +209,30 @@ export function AvenVoiceController({
 
       const reply = result.content.trim() || 'Done.';
       setAssistantTranscript(reply);
-      setVoiceState('SPEAKING');
 
       void scheduleAllTaskReminders().catch(() => {});
       void ActiveExecutionNotificationManager.getInstance().refreshState().catch(() => {});
 
-      // Arm barge-in monitoring cleanly while Aven speaks
-      if (!isMutedRef.current) {
-        void recorderRef.current.startRecording(
-          (bargeUri) => {
-            if (!mountedRef.current || isMutedRef.current) return;
-            const nextTurn = ++turnSeqRef.current;
-            void processSpeechTurn(bargeUri, nextTurn);
-          },
-          {
-            isBargeIn: true,
-            onBargeIn: () => {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              void stopSpeaking();
-              if (mountedRef.current) setVoiceState('LISTENING');
-            },
-            onVolume: (vol) => {
-              if (mountedRef.current) setVolume(vol);
-            },
-          }
-        );
-      }
+      const leftover = sentenceBufRef.current.trim();
+      sentenceBufRef.current = '';
+      streamFinishedRef.current = true;
 
-      await speakAndListen(reply, () => {
-        if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
-        if (!isMutedRef.current) {
+      if (leftover.length > 0) {
+        ttsQueueRef.current.push(leftover);
+        void pumpTtsQueue();
+      } else if (!ttsPlayingRef.current && ttsQueueRef.current.length === 0) {
+        if (!reply || !bargeInArmed) {
+          ttsQueueRef.current.push(reply);
+          void pumpTtsQueue();
+        } else if (!isMutedRef.current) {
           void startListeningTurnRef.current();
         } else {
           setVoiceState('PAUSED');
         }
-      });
+      }
     } catch (err: any) {
       streamAbortRef.current = null;
+      streamFinishedRef.current = true;
       if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
       if (err?.message === 'Request aborted') return;
       setErrorMessage(err?.message || 'Unable to reach Aven');
@@ -185,6 +260,11 @@ export function AvenVoiceController({
         onVolume: (vol) => {
           if (mountedRef.current) setVolume(vol);
         },
+        onIdleTimeout: () => {
+          if (mountedRef.current && myTurn === turnSeqRef.current) {
+            setVoiceState('IDLE');
+          }
+        },
       }
     );
 
@@ -202,6 +282,17 @@ export function AvenVoiceController({
     mountedRef.current = true;
     void startListeningTurn();
 
+    if (isNativeLocalVoiceSupported()) {
+      void Promise.all([
+        MobileVoiceModelManager.initialize(),
+        MobileVoiceModelManager.isVoicePromptDismissed(),
+      ]).then(([snap, dismissed]) => {
+        if (mountedRef.current && !dismissed && snap.sttState !== 'ready' && snap.ttsState !== 'ready') {
+          setShowModelPrompt(true);
+        }
+      });
+    }
+
     const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
       if (nextState === 'background' || nextState === 'inactive') {
         void stopAllAudioAndStreams();
@@ -209,7 +300,25 @@ export function AvenVoiceController({
       }
     });
 
-    return () => {
+    const handleOrbPress = async () => {
+    void Haptics.selectionAsync();
+    if (voiceState === 'LISTENING') {
+      await recorderRef.current.stopRecording();
+      return;
+    }
+    if (voiceState === 'SPEAKING' || voiceState === 'THINKING') {
+      await stopAllAudioAndStreams();
+      await startListeningTurn();
+      return;
+    }
+    if (isMutedRef.current) {
+      await handleToggleMute();
+    } else {
+      await startListeningTurn();
+    }
+  };
+
+  return () => {
       mountedRef.current = false;
       sub.remove();
       void stopAllAudioAndStreams();
@@ -236,6 +345,24 @@ export function AvenVoiceController({
     onClose();
   };
 
+  const handleOrbPress = async () => {
+    void Haptics.selectionAsync();
+    if (voiceState === 'LISTENING') {
+      await recorderRef.current.stopRecording();
+      return;
+    }
+    if (voiceState === 'SPEAKING' || voiceState === 'THINKING') {
+      await stopAllAudioAndStreams();
+      await startListeningTurn();
+      return;
+    }
+    if (isMutedRef.current) {
+      await handleToggleMute();
+    } else {
+      await startListeningTurn();
+    }
+  };
+
   return (
     <View style={styles.root}>
       {/* Top Bar */}
@@ -259,7 +386,14 @@ export function AvenVoiceController({
 
       {/* Center Orb & Transcript */}
       <View style={styles.center}>
-        <AvenOrb state={voiceState} volume={volume} />
+        <TouchableOpacity
+          onPress={() => void handleOrbPress()}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Interact with Aven Orb"
+        >
+          <AvenOrb state={voiceState} volume={volume} />
+        </TouchableOpacity>
 
         <View style={styles.statusPill}>
           <Text style={styles.statusText}>{STATUS_LABELS[voiceState]}</Text>
@@ -293,6 +427,37 @@ export function AvenVoiceController({
                 <Text style={styles.retryLabel}>Retry</Text>
               </TouchableOpacity>
             ) : null}
+          </View>
+        ) : null}
+        {showModelPrompt ? (
+          <View style={styles.promptCard}>
+            <Download size={16} color={darkTheme.colors.brand.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.promptTitle}>On-device voice models</Text>
+              <Text style={styles.promptSub}>Download once for instant offline speech.</Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                setShowModelPrompt(false);
+                void stopAllAudioAndStreams();
+                onClose();
+                try {
+                  router.push('/(stack)/settings/aven-voice' as any);
+                } catch {}
+              }}
+              style={styles.promptBtn}
+            >
+              <Text style={styles.promptBtnText}>Download</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                setShowModelPrompt(false);
+                void MobileVoiceModelManager.dismissVoicePrompt();
+              }}
+              style={styles.promptDismiss}
+            >
+              <Text style={styles.promptDismissText}>Later</Text>
+            </TouchableOpacity>
           </View>
         ) : null}
       </View>
@@ -511,5 +676,47 @@ const styles = StyleSheet.create({
     color: darkTheme.colors.background.base,
     fontSize: 15,
     fontWeight: '700',
+  },
+  promptCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: darkTheme.colors.background.card,
+    borderWidth: 1,
+    borderColor: palette.neutral[700],
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    width: '100%',
+  },
+  promptTitle: {
+    color: darkTheme.colors.text.primary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  promptSub: {
+    color: darkTheme.colors.text.muted,
+    fontSize: 11,
+    marginTop: 1,
+  },
+  promptBtn: {
+    backgroundColor: darkTheme.colors.brand.primary,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  promptBtnText: {
+    color: darkTheme.colors.background.base,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  promptDismiss: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+  },
+  promptDismissText: {
+    color: darkTheme.colors.text.muted,
+    fontSize: 11,
+    fontWeight: '600',
   },
 });

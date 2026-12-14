@@ -140,8 +140,8 @@ describe('Phase 3 Navigation Shell & Settings Studio', () => {
     );
     await waitFor(() => {
       expect(studio.getByText('Rohan Sharma')).toBeTruthy();
-      expect(studio.getByText('Wind-down 23:30 · Check-ins every 2h')).toBeTruthy();
-      expect(studio.getByText('1 saved zones')).toBeTruthy();
+      expect(studio.getByText('Wind-down 23:30 · 2h')).toBeTruthy();
+      expect(studio.getByText(/1 zone/)).toBeTruthy();
       expect(studio.getByText('Notifications & Ambient')).toBeTruthy();
     });
 

@@ -58,6 +58,12 @@ const UserSchema = new Schema(
       ambientSpontaneousVoice: { type: Boolean, default: false },
       wakeWordEnabled: { type: Boolean, default: true },
       hudEnabled: { type: Boolean, default: true },
+      localVoice: {
+        type: String,
+        enum: ["bm_george", "bm_daniel", "bm_lewis", "af_heart", "af_bella"],
+        default: "bm_george",
+      },
+      preferLocalVoice: { type: Boolean, default: true },
     },
     isSynthetic: { type: Boolean, default: false },
     simulationRunId: { type: String, index: { sparse: true } },
@@ -84,7 +90,9 @@ if (
     !models.User.schema.path("preferences.mobileShortcuts") ||
     !models.User.schema.path("preferences.ambientSpontaneousVoice") ||
     !models.User.schema.path("preferences.wakeWordEnabled") ||
-    !models.User.schema.path("preferences.hudEnabled"))
+    !models.User.schema.path("preferences.hudEnabled") ||
+    !models.User.schema.path("preferences.localVoice") ||
+    !models.User.schema.path("preferences.preferLocalVoice"))
 ) {
   try {
     mongoose.deleteModel("User");

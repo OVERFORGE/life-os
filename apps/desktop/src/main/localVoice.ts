@@ -442,6 +442,18 @@ class DesktopLocalVoiceEngine {
     const fileProgress = new Map<string, { loaded: number; total: number }>();
 
     const { KokoroTTS, env } = await dynamicImport("kokoro-js");
+    try {
+      const { env: hfEnv } = await dynamicImport("@huggingface/transformers");
+      if (hfEnv) {
+        hfEnv.cacheDir = cacheDir;
+        hfEnv.allowLocalModels = true;
+        hfEnv.allowRemoteModels = true;
+        hfEnv.useBrowserCache = false;
+        hfEnv.useFSCache = true;
+      }
+    } catch {
+      // Fall back to kokoro-js env wrapper if direct transformers import unavailable
+    }
     env.cacheDir = cacheDir;
     env.allowLocalModels = true;
     env.allowRemoteModels = true;
@@ -783,7 +795,20 @@ class DesktopLocalVoiceEngine {
 
     this.ttsLoadPromise = (async () => {
       const { KokoroTTS, env } = await dynamicImport("kokoro-js");
-      env.cacheDir = getTtsCacheDir();
+      const cacheDir = getTtsCacheDir();
+      try {
+        const { env: hfEnv } = await dynamicImport("@huggingface/transformers");
+        if (hfEnv) {
+          hfEnv.cacheDir = cacheDir;
+          hfEnv.allowLocalModels = true;
+          hfEnv.allowRemoteModels = true;
+          hfEnv.useBrowserCache = false;
+          hfEnv.useFSCache = true;
+        }
+      } catch {
+        // Fall back to kokoro-js env wrapper
+      }
+      env.cacheDir = cacheDir;
       env.allowLocalModels = true;
       // Keep remote fallback enabled so switching to a newly chosen voice .bin caches it on demand
       env.allowRemoteModels = true;

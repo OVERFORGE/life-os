@@ -1,14 +1,40 @@
-// CACHE BUST 
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, SafeAreaView } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Trash2 } from 'lucide-react-native';
+import { ArrowLeft, Plus, Sliders, Trash2, X } from 'lucide-react-native';
+import { darkTheme, palette } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../utils/api';
 
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: '#23242A',
+  text: '#F7F5F0',
+  subtext: '#B5B1A8',
+  muted: '#85827A',
+  amber: darkTheme.colors.brand.primary,
+  amberBg: 'rgba(217,139,43,0.12)',
+  amberBorder: 'rgba(217,139,43,0.34)',
+  sage: '#6B8E7B',
+  error: '#E05A5A',
 };
 
 export default function SignalsScreen() {
@@ -17,8 +43,9 @@ export default function SignalsScreen() {
   const [categories, setCategories] = useState<any[]>([]);
   const [signals, setSignals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [modalVisible, setModalVisible] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  // Form state
   const [form, setForm] = useState({
     key: '',
     label: '',
@@ -27,17 +54,10 @@ export default function SignalsScreen() {
     direction: 'higher_better',
     unit: '',
     target: '',
-    min: '',
-    max: '',
-    step: '',
-    dependsOn: '',
-    showIf: ''
   });
 
-  const [submitting, setSubmitting] = useState(false);
-
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, []);
 
   async function loadAll() {
@@ -45,28 +65,31 @@ export default function SignalsScreen() {
     try {
       const [catRes, sigRes] = await Promise.all([
         fetchWithAuth('/categories'),
-        fetchWithAuth('/signals')
+        fetchWithAuth('/signals'),
       ]);
 
       if (catRes.ok) {
         const d = await catRes.json();
         setCategories(d.categories || []);
-        if (d.categories?.length > 0) setForm(f => ({ ...f, categoryKey: d.categories[0].key }));
+        if (d.categories?.length > 0) {
+          setForm((f) => ({ ...f, categoryKey: f.categoryKey || d.categories[0].key }));
+        }
       }
       if (sigRes.ok) {
         const d = await sigRes.json();
         setSignals(d.signals || []);
       }
-    } catch (e) {
-      console.error(e);
-      Alert.alert("Error", "Failed to load signals data");
+    } catch {
+      Alert.alert('Error', 'Failed to load signals');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }
 
   const addSignal = async () => {
-    if (!form.key || !form.label || !form.categoryKey) {
-      Alert.alert("Error", "Key, Label, and Category are required");
+    const cleanKey = form.key.trim() || form.label.trim().toLowerCase().replace(/\s+/g, '_');
+    if (!cleanKey || !form.label.trim() || !form.categoryKey) {
+      Alert.alert('Required Fields', 'Please enter a label and select a category.');
       return;
     }
 
@@ -76,192 +99,354 @@ export default function SignalsScreen() {
         method: 'POST',
         body: JSON.stringify({
           ...form,
+          key: cleanKey,
+          label: form.label.trim(),
           target: form.target ? Number(form.target) : null,
-          min: form.min ? Number(form.min) : null,
-          max: form.max ? Number(form.max) : null,
-          step: form.step ? Number(form.step) : null,
-          dependsOn: form.dependsOn || null,
-          showIf: form.showIf ? Number(form.showIf) : null,
-        })
+        }),
       });
 
       if (res.ok) {
-        Alert.alert("Success", "Signal added successfully");
+        setModalVisible(false);
         setForm({
-          key: '', label: '', categoryKey: categories[0]?.key || '',
-          inputType: 'number', direction: 'higher_better',
-          unit: '', target: '', min: '', max: '', step: '', dependsOn: '', showIf: ''
+          key: '',
+          label: '',
+          categoryKey: categories[0]?.key || '',
+          inputType: 'number',
+          direction: 'higher_better',
+          unit: '',
+          target: '',
         });
-        loadAll();
+        await loadAll();
       } else {
-        const d = await res.json();
-        Alert.alert("Error", JSON.stringify(d.error));
+        const d = await res.json().catch(() => ({}));
+        Alert.alert('Error', typeof d.error === 'string' ? d.error : 'Could not add signal.');
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      Alert.alert('Error', 'Network request failed.');
+    } finally {
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const removeSignal = (key: string) => {
-    Alert.alert("Delete Signal", `Remove ${key}?`, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Delete", style: "destructive", onPress: async () => {
-          await fetchWithAuth(`/signals?key=${key}`, { method: 'DELETE' });
-          loadAll();
-      }}
+    Alert.alert('Remove Signal', `Delete "${key}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          await fetchWithAuth(`/signals?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+          await loadAll();
+        },
+      },
     ]);
   };
 
-  if (loading && signals.length === 0) {
-    return (
-      <View style={{ flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator color={C.primary} />
-      </View>
-    );
-  }
-
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
-      {/* Header */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: C.border }}>
-        <TouchableOpacity onPress={() => router.back()} style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
-          <ArrowLeft size={20} color={C.subtext} />
+    <SafeAreaView style={styles.root} edges={['top']}>
+      <View style={styles.header}>
+        <TouchableOpacity
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(stack)/settings' as any)
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={styles.backBtn}
+        >
+          <ArrowLeft size={20} color={C.text} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 20, fontWeight: '900', color: C.text, marginLeft: 16 }}>Custom Signals</Text>
+        <Text style={styles.headerTitle}>Signals &amp; Categories</Text>
+        <TouchableOpacity onPress={() => setModalVisible(true)} style={styles.newBtn}>
+          <Plus size={14} color={palette.neutral[950]} />
+          <Text style={styles.newBtnText}>New</Text>
+        </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 150 }} showsVerticalScrollIndicator={false}>
-        
-        <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 24, marginBottom: 32 }}>
-          <Text style={{ color: C.text, fontWeight: '900', fontSize: 18, marginBottom: 4 }}>Create Signal</Text>
-          <Text style={{ color: C.muted, fontSize: 12, fontWeight: '600', marginBottom: 24 }}>Signals are dynamic daily inputs: stress sliders, water intake numbers, journaling fields, etc.</Text>
-          
-          <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Key (Internal ID)</Text>
-          <TextInput
-            style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600', marginBottom: 20 }}
-            placeholder="e.g. water_intake"
-            placeholderTextColor={C.muted}
-            value={form.key}
-            onChangeText={t => setForm({ ...form, key: t })}
-          />
+      {loading && signals.length === 0 ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator color={C.amber} />
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <Text style={styles.subtitle}>
+            Track custom daily inputs like hydration, reading minutes, or mood alongside your core rhythm.
+          </Text>
 
-          <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Label (UI Display)</Text>
-          <TextInput
-            style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600', marginBottom: 20 }}
-            placeholder="e.g. Water (L)"
-            placeholderTextColor={C.muted}
-            value={form.label}
-            onChangeText={t => setForm({ ...form, label: t })}
-          />
-
-          <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Category</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 20 }}>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {categories.map(c => (
-                <TouchableOpacity
-                  key={c.key}
-                  onPress={() => setForm({ ...form, categoryKey: c.key })}
-                  style={{
-                    paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12, borderWidth: 1,
-                    backgroundColor: form.categoryKey === c.key ? C.primaryBg : C.bg,
-                    borderColor: form.categoryKey === c.key ? 'rgba(232,65,74,0.3)' : C.border
-                  }}
+          <Text style={styles.sectionEyebrow}>ACTIVE SIGNALS ({signals.length})</Text>
+          {signals.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Sliders size={22} color={C.muted} />
+              <Text style={styles.emptyTitle}>No custom signals yet</Text>
+              <Text style={styles.emptySub}>
+                Tap New above to create a custom metric to track.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.groupedCard}>
+              {signals.map((sig, idx) => (
+                <View
+                  key={sig.key || idx}
+                  style={[styles.sigRow, idx < signals.length - 1 && styles.sigRowBorder]}
                 >
-                  <Text style={{ color: form.categoryKey === c.key ? C.primary : C.subtext, fontWeight: form.categoryKey === c.key ? '800' : '600', fontSize: 12 }}>{c.label}</Text>
-                </TouchableOpacity>
+                  <View style={{ flex: 1, marginRight: 10 }}>
+                    <Text style={styles.sigLabel}>{sig.label}</Text>
+                    <Text style={styles.sigMeta}>
+                      {sig.categoryKey} · {sig.inputType}
+                      {sig.unit ? ` (${sig.unit})` : ''}
+                      {sig.target ? ` · target ${sig.target}` : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => removeSignal(sig.key)}
+                    style={styles.deleteBtn}
+                  >
+                    <Trash2 size={15} color={C.error} />
+                  </TouchableOpacity>
+                </View>
               ))}
             </View>
-          </ScrollView>
-
-          <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Input Type</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 20 }}>
-            {['checkbox', 'number', 'slider', 'text', 'textarea'].map(t => (
-              <TouchableOpacity
-                key={t}
-                onPress={() => setForm({ ...form, inputType: t })}
-                style={{
-                  paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, borderWidth: 1,
-                  backgroundColor: form.inputType === t ? C.text : C.bg,
-                  borderColor: form.inputType === t ? C.text : C.border
-                }}
-              >
-                <Text style={{ color: form.inputType === t ? C.bg : C.subtext, fontWeight: form.inputType === t ? '900' : '600', fontSize: 12 }}>{t}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Direction</Text>
-          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 20 }}>
-            <TouchableOpacity
-              onPress={() => setForm({ ...form, direction: 'higher_better' })}
-              style={{ flex: 1, padding: 12, borderRadius: 16, alignItems: 'center', borderWidth: 1, backgroundColor: form.direction === 'higher_better' ? 'rgba(16,185,129,0.1)' : C.bg, borderColor: form.direction === 'higher_better' ? 'rgba(16,185,129,0.3)' : C.border }}
-            >
-              <Text style={{ color: form.direction === 'higher_better' ? '#10b981' : C.subtext, fontSize: 12, fontWeight: form.direction === 'higher_better' ? '800' : '600' }}>Higher = Better</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setForm({ ...form, direction: 'lower_better' })}
-              style={{ flex: 1, padding: 12, borderRadius: 16, alignItems: 'center', borderWidth: 1, backgroundColor: form.direction === 'lower_better' ? 'rgba(59,130,246,0.1)' : C.bg, borderColor: form.direction === 'lower_better' ? 'rgba(59,130,246,0.3)' : C.border }}
-            >
-              <Text style={{ color: form.direction === 'lower_better' ? '#3b82f6' : C.subtext, fontSize: 12, fontWeight: form.direction === 'lower_better' ? '800' : '600' }}>Lower = Better</Text>
-            </TouchableOpacity>
-          </View>
-
-          {form.inputType === 'number' && (
-            <View style={{ flexDirection: 'row', gap: 12, marginBottom: 20 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Unit</Text>
-                <TextInput style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600' }} value={form.unit} onChangeText={t => setForm({ ...form, unit: t })} placeholderTextColor={C.muted} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Target</Text>
-                <TextInput keyboardType="numeric" style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600' }} value={form.target} onChangeText={t => setForm({ ...form, target: t })} placeholderTextColor={C.muted} />
-              </View>
-            </View>
           )}
+        </ScrollView>
+      )}
 
-          {form.inputType === 'slider' && (
-            <View style={{ flexDirection: 'row', gap: 12, marginBottom: 20 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Min</Text>
-                <TextInput keyboardType="numeric" style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600' }} value={form.min} onChangeText={t => setForm({ ...form, min: t })} placeholderTextColor={C.muted} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Max</Text>
-                <TextInput keyboardType="numeric" style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600' }} value={form.max} onChangeText={t => setForm({ ...form, max: t })} placeholderTextColor={C.muted} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: C.subtext, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1.5, marginBottom: 8, marginLeft: 4 }}>Step</Text>
-                <TextInput keyboardType="numeric" style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 16, paddingHorizontal: 16, height: 56, color: C.text, fontSize: 14, fontWeight: '600' }} value={form.step} onChangeText={t => setForm({ ...form, step: t })} placeholderTextColor={C.muted} />
-              </View>
-            </View>
-          )}
-
-          <TouchableOpacity
-            onPress={addSignal}
-            disabled={submitting}
-            style={{ marginTop: 8, height: 56, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: submitting ? C.border : C.text }}
-          >
-            <Text style={{ color: submitting ? C.muted : C.bg, fontWeight: '900', fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>{submitting ? 'Creating...' : '+ Create Signal'}</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View>
-          <Text style={{ color: C.text, fontWeight: '900', fontSize: 18, marginBottom: 16, marginLeft: 4 }}>Active Signals</Text>
-          {signals.map(s => (
-            <View key={s.key} style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16, padding: 16, marginBottom: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: C.text, fontWeight: '800', fontSize: 15, marginBottom: 4 }}>{s.label}</Text>
-                <Text style={{ color: C.subtext, fontSize: 12, fontWeight: '600' }}>{s.key} • <Text style={{ color: C.muted }}>{s.inputType}</Text> • <Text style={{ color: C.muted }}>{s.categoryKey}</Text></Text>
-              </View>
-              <TouchableOpacity onPress={() => removeSignal(s.key)} style={{ padding: 10, backgroundColor: C.bg, borderRadius: 12, borderWidth: 1, borderColor: C.border, marginLeft: 16 }}>
-                <Trash2 size={16} color="#ef4444" />
+      {/* Create Signal Modal */}
+      <Modal visible={modalVisible} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>New Signal</Text>
+              <TouchableOpacity onPress={() => setModalVisible(false)}>
+                <X size={20} color={C.muted} />
               </TouchableOpacity>
             </View>
-          ))}
-        </View>
 
-      </ScrollView>
+            <ScrollView style={{ maxHeight: 440 }} showsVerticalScrollIndicator={false}>
+              <Text style={styles.fieldLabel}>Label</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g. Reading Minutes"
+                placeholderTextColor={C.muted}
+                value={form.label}
+                onChangeText={(t) => setForm({ ...form, label: t })}
+              />
+
+              <Text style={styles.fieldLabel}>Key (optional)</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g. reading_minutes"
+                placeholderTextColor={C.muted}
+                value={form.key}
+                onChangeText={(t) => setForm({ ...form, key: t })}
+              />
+
+              <Text style={styles.fieldLabel}>Category</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {categories.map((c) => {
+                    const active = form.categoryKey === c.key;
+                    return (
+                      <TouchableOpacity
+                        key={c.key}
+                        onPress={() => setForm({ ...form, categoryKey: c.key })}
+                        style={[styles.chip, active && styles.chipActive]}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                          {c.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+
+              <Text style={styles.fieldLabel}>Input Type</Text>
+              <View style={styles.wrapRow}>
+                {['number', 'checkbox', 'slider', 'text'].map((t) => {
+                  const active = form.inputType === t;
+                  return (
+                    <TouchableOpacity
+                      key={t}
+                      onPress={() => setForm({ ...form, inputType: t })}
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>{t}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {form.inputType === 'number' ? (
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLabel}>Unit</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="min"
+                      placeholderTextColor={C.muted}
+                      value={form.unit}
+                      onChangeText={(t) => setForm({ ...form, unit: t })}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLabel}>Target</Text>
+                    <TextInput
+                      keyboardType="numeric"
+                      style={styles.input}
+                      placeholder="30"
+                      placeholderTextColor={C.muted}
+                      value={form.target}
+                      onChangeText={(t) => setForm({ ...form, target: t })}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </ScrollView>
+
+            <TouchableOpacity
+              onPress={() => void addSignal()}
+              disabled={submitting}
+              style={styles.saveBtn}
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color={palette.neutral[950]} />
+              ) : (
+                <Text style={styles.saveBtnText}>Create Signal</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  headerTitle: { flex: 1, color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3 },
+  newBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: C.amber,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  newBtnText: { color: palette.neutral[950], fontSize: 12, fontWeight: '700' },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 110 },
+  subtitle: { color: C.muted, fontSize: 13, lineHeight: 18, marginBottom: 18 },
+  sectionEyebrow: {
+    color: C.muted,
+    fontSize: 10.5,
+    fontFamily: MONO_FONT,
+    letterSpacing: 1.4,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  groupedCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  sigRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 15,
+  },
+  sigRowBorder: { borderBottomWidth: 1, borderBottomColor: C.border },
+  sigLabel: { color: C.text, fontSize: 14.5, fontWeight: '600' },
+  sigMeta: { color: C.muted, fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 2 },
+  deleteBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: 'rgba(224,90,90,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyCard: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    padding: 26,
+    alignItems: 'center',
+  },
+  emptyTitle: { color: C.text, fontSize: 15, fontWeight: '700', marginTop: 10 },
+  emptySub: { color: C.muted, fontSize: 12.5, textAlign: 'center', marginTop: 5 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.8)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    backgroundColor: C.card,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 18,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalTitle: { color: C.text, fontSize: 16.5, fontWeight: '700' },
+  fieldLabel: { color: C.subtext, fontSize: 12, fontWeight: '600', marginBottom: 6 },
+  input: {
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    height: 42,
+    color: C.text,
+    fontSize: 14,
+    marginBottom: 12,
+  },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
+  chip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  chipActive: { backgroundColor: C.amberBg, borderColor: C.amberBorder },
+  chipText: { color: C.muted, fontSize: 12, fontWeight: '600' },
+  chipTextActive: { color: C.amber, fontWeight: '700' },
+  saveBtn: {
+    marginTop: 8,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: C.amber,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBtnText: { color: palette.neutral[950], fontSize: 14, fontWeight: '700' },
+});

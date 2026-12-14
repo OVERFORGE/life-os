@@ -131,6 +131,13 @@ export class InteractionEventTransport {
       this.xhr.open('GET', url, true);
       this.xhr.setRequestHeader('Accept', 'text/event-stream');
       this.xhr.setRequestHeader('Cache-Control', 'no-cache');
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { getDeviceTimezone } = require('../utils/timezone');
+        this.xhr.setRequestHeader('x-timezone', getDeviceTimezone());
+      } catch {
+        // Fallback if timezone helper unavailable
+      }
 
       const { getSecureToken } = await import('../utils/secureSession');
       const token = await getSecureToken();

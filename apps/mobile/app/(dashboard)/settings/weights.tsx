@@ -1,19 +1,42 @@
-// CACHE BUST 
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, SafeAreaView } from 'react-native';
-import { Settings as SettingsIcon, Save, RefreshCw, ArrowLeft } from 'lucide-react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ArrowLeft, RefreshCw, Save } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
+import { darkTheme, palette } from '@life-os/design-system';
 import { fetchWithAuth } from '../../../utils/api';
 
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
 const C = {
-  bg: '#161618', card: '#1F2023', border: '#2A2B2F',
-  text: '#FFFDFC', subtext: 'rgba(236,231,227,0.7)', muted: 'rgba(236,231,227,0.4)',
-  primary: '#E8414A', primaryBg: 'rgba(232,65,74,0.1)'
+  bg: darkTheme.colors.background.base,
+  card: darkTheme.colors.background.card,
+  border: '#23242A',
+  text: '#F7F5F0',
+  subtext: '#B5B1A8',
+  muted: '#85827A',
+  amber: darkTheme.colors.brand.primary,
+  amberBg: 'rgba(217,139,43,0.12)',
+  amberBorder: 'rgba(217,139,43,0.34)',
+  sage: '#6B8E7B',
 };
 
 export default function WeightsScreen() {
   const router = useRouter();
-  
   const [data, setData] = useState<any>(null);
   const [derived, setDerived] = useState<any>(null);
   const [overrides, setOverrides] = useState<any>({});
@@ -21,7 +44,7 @@ export default function WeightsScreen() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    loadSettings();
+    void loadSettings();
   }, []);
 
   const loadSettings = async () => {
@@ -29,7 +52,7 @@ export default function WeightsScreen() {
     try {
       const [resData, resDerived] = await Promise.all([
         fetchWithAuth('/settings'),
-        fetchWithAuth('/settings/derived')
+        fetchWithAuth('/settings/derived'),
       ]);
 
       if (resData.ok) {
@@ -37,14 +60,12 @@ export default function WeightsScreen() {
         setData(d);
         setOverrides(d.overrides || {});
       }
-      
       if (resDerived.ok) {
         const d = await resDerived.json();
         setDerived(d.derived || null);
       }
-    } catch (e) {
-      console.error(e);
-      Alert.alert('Error', 'Failed to load algorithm settings');
+    } catch {
+      Alert.alert('Error', 'Failed to load weights.');
     } finally {
       setLoading(false);
     }
@@ -59,30 +80,34 @@ export default function WeightsScreen() {
         body: JSON.stringify(overrides),
       });
       if (res.ok) {
-        Alert.alert('Success', 'Settings Overrides Saved.');
-        loadSettings();
+        Alert.alert('Saved', 'Weights updated.');
+        await loadSettings();
       } else {
-        Alert.alert('Error', 'Failed to save overrides');
+        Alert.alert('Error', 'Failed to save weights.');
       }
-    } catch (e) {
-      Alert.alert('Error', 'Network request failed');
+    } catch {
+      Alert.alert('Error', 'Network request failed.');
     } finally {
       setSaving(false);
     }
   };
 
-  const resetDefaults = async () => {
-    Alert.alert('Reset System Overrides?', 'This will clear your manual tuning and revert to LifeOS defaults.', [
+  const resetDefaults = () => {
+    Alert.alert('Reset Defaults?', 'Clear manual tuning and restore default weights.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Reset', style: 'destructive', onPress: async () => {
+      {
+        text: 'Reset',
+        style: 'destructive',
+        onPress: async () => {
           setSaving(true);
           try {
             await fetchWithAuth('/settings', { method: 'DELETE' });
-            loadSettings();
+            await loadSettings();
           } finally {
             setSaving(false);
           }
-      }}
+        },
+      },
     ]);
   };
 
@@ -94,7 +119,7 @@ export default function WeightsScreen() {
 
   const setVal = (path: string[], value: number) => {
     setOverrides((prev: any) => {
-      const copy = JSON.parse(JSON.stringify(prev));
+      const copy = JSON.parse(JSON.stringify(prev || {}));
       let ref = copy;
       for (let i = 0; i < path.length - 1; i++) {
         ref[path[i]] ||= {};
@@ -107,8 +132,8 @@ export default function WeightsScreen() {
 
   if (loading && !data) {
     return (
-      <View style={{ flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator color={C.primary} />
+      <View style={styles.loadingWrap}>
+        <ActivityIndicator color={C.amber} />
       </View>
     );
   }
@@ -119,54 +144,63 @@ export default function WeightsScreen() {
   const goalWeights = effective?.goals?.pressureWeights || {};
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
-      {/* Header */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: C.border }}>
-        <TouchableOpacity onPress={() => router.back()} style={{ backgroundColor: C.card, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: C.border }}>
-          <ArrowLeft size={20} color={C.subtext} />
+    <SafeAreaView style={styles.root} edges={['top']}>
+      <View style={styles.header}>
+        <TouchableOpacity
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(stack)/settings' as any)
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={styles.backBtn}
+        >
+          <ArrowLeft size={20} color={C.text} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 20, fontWeight: '900', color: C.text, marginLeft: 16 }}>Algorithm Weights</Text>
+        <Text style={styles.headerTitle}>Intelligence Weights</Text>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 150 }} showsVerticalScrollIndicator={false}>
-        
-        {/* V2 - SYSTEM LEARNED OPTIMIZATION */}
-        {derived && typeof derived === 'object' && Object.keys(derived).length > 0 && (
-          <View style={{ backgroundColor: C.primaryBg, borderWidth: 1, borderColor: 'rgba(232,65,74,0.2)', borderRadius: 24, padding: 24, marginBottom: 24 }}>
-            <Text style={{ color: C.primary, fontWeight: '900', fontSize: 16, marginBottom: 4 }}>System-Learned Optimization (V2)</Text>
-            <Text style={{ color: 'rgba(232,65,74,0.7)', fontSize: 12, fontWeight: '600', marginBottom: 20 }}>These values are automatically calibrated by LifeOS from your behavior.</Text>
-            {Object.entries(derived).map(([key, metric]: any, index, arr) => (
-              <View key={key} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, borderBottomWidth: index === arr.length - 1 ? 0 : 1, borderBottomColor: 'rgba(232,65,74,0.1)' }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: C.text, textTransform: 'capitalize', fontSize: 14, fontWeight: '700', marginBottom: 2 }}>{key}</Text>
-                  <Text style={{ color: 'rgba(232,65,74,0.6)', fontSize: 10, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '800' }}>{metric.reason || 'Learned adjustment'}</Text>
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {derived && typeof derived === 'object' && Object.keys(derived).length > 0 ? (
+          <>
+            <Text style={styles.sectionEyebrow}>LEARNED BASELINES</Text>
+            <View style={styles.card}>
+              {Object.entries(derived).map(([key, metric]: any, index, arr) => (
+                <View
+                  key={key}
+                  style={[styles.metricRow, index < arr.length - 1 && styles.rowBorder]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowTitle}>{key}</Text>
+                    <Text style={styles.rowSub}>{metric.reason || 'Calibrated automatically'}</Text>
+                  </View>
+                  <Text style={styles.monoAmber}>
+                    {typeof metric.value === 'number' ? metric.value.toFixed(2) : '—'}
+                  </Text>
                 </View>
-                <Text style={{ color: C.text, fontWeight: '900', fontSize: 16 }}>{typeof metric.value === 'number' ? metric.value.toFixed(2) : '—'}</Text>
-              </View>
-            ))}
-          </View>
-        )}
+              ))}
+            </View>
+          </>
+        ) : null}
 
-        {/* PHASE THRESHOLDS */}
-        <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 24, marginBottom: 24 }}>
-          <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 4 }}>Phase Detection Thresholds</Text>
-          <Text style={{ color: C.muted, fontSize: 12, fontWeight: '600', marginBottom: 24 }}>Rules that trigger phase transitions</Text>
-          {Object.entries(phaseThresholds).map(([phase, values]: any) => (
-            <View key={phase} style={{ marginBottom: 20 }}>
-              <View style={{ backgroundColor: C.border, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 8, alignSelf: 'flex-start', marginBottom: 12 }}>
-                <Text style={{ color: C.subtext, fontWeight: '900', textTransform: 'capitalize', fontSize: 12 }}>{phase}</Text>
-              </View>
+        <Text style={styles.sectionEyebrow}>PHASE THRESHOLDS</Text>
+        <View style={styles.card}>
+          {Object.entries(phaseThresholds).map(([phase, values]: any, pIdx, pArr) => (
+            <View
+              key={phase}
+              style={pIdx < pArr.length - 1 ? styles.groupSpacer : undefined}
+            >
+              <Text style={styles.groupPill}>{phase}</Text>
               {Object.entries(values || {}).map(([key, val]: any) => (
-                <View key={key} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <Text style={{ color: C.subtext, fontSize: 14, textTransform: 'capitalize', fontWeight: '600' }}>{key}</Text>
+                <View key={key} style={styles.inputRow}>
+                  <Text style={styles.rowLabel}>{key}</Text>
                   <TextInput
                     keyboardType="decimal-pad"
                     value={String(getVal(['phases', 'thresholds', phase, key], val))}
                     onChangeText={(v) => {
                       const num = parseFloat(v);
-                      if (!isNaN(num)) setVal(['phases', 'thresholds', phase, key], num);
+                      if (!Number.isNaN(num)) setVal(['phases', 'thresholds', phase, key], num);
                     }}
-                    style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, color: C.text, fontWeight: '700', textAlign: 'center', width: 80 }}
+                    style={styles.numInput}
                   />
                 </View>
               ))}
@@ -174,67 +208,163 @@ export default function WeightsScreen() {
           ))}
         </View>
 
-        {/* PHASE SIGNAL WEIGHTS */}
-        <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 24, marginBottom: 24 }}>
-          <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 4 }}>Phase Signal Weights</Text>
-          <Text style={{ color: C.muted, fontSize: 12, fontWeight: '600', marginBottom: 24 }}>How strongly each signal affects phase scoring.</Text>
+        <Text style={styles.sectionEyebrow}>PHASE SIGNAL WEIGHTS</Text>
+        <View style={styles.card}>
           {Object.entries(phaseWeights).map(([key, val]: any) => (
-            <View key={key} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <Text style={{ color: C.subtext, fontSize: 14, textTransform: 'capitalize', fontWeight: '600' }}>{key}</Text>
+            <View key={key} style={styles.inputRow}>
+              <Text style={styles.rowLabel}>{key}</Text>
               <TextInput
                 keyboardType="decimal-pad"
                 value={String(getVal(['phases', 'weights', key], val))}
                 onChangeText={(v) => {
                   const num = parseFloat(v);
-                  if (!isNaN(num)) setVal(['phases', 'weights', key], num);
+                  if (!Number.isNaN(num)) setVal(['phases', 'weights', key], num);
                 }}
-                style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, color: C.text, fontWeight: '700', textAlign: 'center', width: 80 }}
+                style={styles.numInput}
               />
             </View>
           ))}
         </View>
 
-        {/* GOAL PRESSURE WEIGHTS */}
-        <View style={{ backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 24, padding: 24, marginBottom: 32 }}>
-          <Text style={{ color: C.text, fontWeight: '900', fontSize: 16, marginBottom: 4 }}>Goal Load Pressure Weights</Text>
-          <Text style={{ color: C.muted, fontSize: 12, fontWeight: '600', marginBottom: 24 }}>How goal cadence, ambition, and conflicts contribute to pressure.</Text>
+        <Text style={styles.sectionEyebrow}>GOAL PRESSURE WEIGHTS</Text>
+        <View style={styles.card}>
           {Object.entries(goalWeights).map(([key, val]: any) => (
-            <View key={key} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <Text style={{ color: C.subtext, fontSize: 14, textTransform: 'capitalize', fontWeight: '600' }}>{key}</Text>
+            <View key={key} style={styles.inputRow}>
+              <Text style={styles.rowLabel}>{key}</Text>
               <TextInput
                 keyboardType="decimal-pad"
                 value={String(getVal(['goals', 'pressureWeights', key], val))}
                 onChangeText={(v) => {
                   const num = parseFloat(v);
-                  if (!isNaN(num)) setVal(['goals', 'pressureWeights', key], num);
+                  if (!Number.isNaN(num)) setVal(['goals', 'pressureWeights', key], num);
                 }}
-                style={{ backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, color: C.text, fontWeight: '700', textAlign: 'center', width: 80 }}
+                style={styles.numInput}
               />
             </View>
           ))}
         </View>
 
-        {/* Actions */}
-        <View style={{ flexDirection: 'row', gap: 12, marginBottom: 24 }}>
-          <TouchableOpacity
-            onPress={resetDefaults}
-            disabled={saving}
-            style={{ flex: 1, backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16, alignItems: 'center', justifyContent: 'center', paddingVertical: 16, flexDirection: 'row' }}
-          >
-            <RefreshCw size={16} color={C.subtext} />
-            <Text style={{ color: C.subtext, fontWeight: '900', marginLeft: 8, fontSize: 12, textTransform: 'uppercase', letterSpacing: 1 }}>Reset</Text>
+        <View style={styles.actionsRow}>
+          <TouchableOpacity onPress={resetDefaults} disabled={saving} style={styles.resetBtn}>
+            <RefreshCw size={15} color={C.subtext} />
+            <Text style={styles.resetBtnText}>Reset</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            onPress={saveOverrides}
-            disabled={saving}
-            style={{ flex: 2, backgroundColor: C.text, borderRadius: 16, alignItems: 'center', justifyContent: 'center', paddingVertical: 16, flexDirection: 'row' }}
-          >
-            {saving ? <ActivityIndicator color={C.bg} style={{ marginRight: 8 }} /> : <Save size={16} color={C.bg} style={{ marginRight: 8 }} />}
-            <Text style={{ color: C.bg, fontWeight: '900', fontSize: 12, textTransform: 'uppercase', letterSpacing: 1 }}>Save Changes</Text>
+          <TouchableOpacity onPress={() => void saveOverrides()} disabled={saving} style={styles.saveBtn}>
+            {saving ? (
+              <ActivityIndicator color={palette.neutral[950]} size="small" />
+            ) : (
+              <>
+                <Save size={15} color={palette.neutral[950]} />
+                <Text style={styles.saveBtnText}>Save Weights</Text>
+              </>
+            )}
           </TouchableOpacity>
         </View>
-
       </ScrollView>
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  loadingWrap: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  headerTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3 },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 18, paddingBottom: 110 },
+  sectionEyebrow: {
+    color: C.muted,
+    fontSize: 10.5,
+    fontFamily: MONO_FONT,
+    letterSpacing: 1.4,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  card: {
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 16,
+    padding: 15,
+    marginBottom: 20,
+  },
+  metricRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+  },
+  rowBorder: { borderBottomWidth: 1, borderBottomColor: C.border },
+  rowTitle: { color: C.text, fontSize: 14, fontWeight: '600', textTransform: 'capitalize' },
+  rowSub: { color: C.muted, fontSize: 11.5, marginTop: 2 },
+  monoAmber: { color: C.amber, fontSize: 14, fontFamily: MONO_FONT, fontWeight: '700' },
+  groupSpacer: { marginBottom: 14 },
+  groupPill: {
+    color: C.amber,
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: 8,
+  },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  rowLabel: { color: C.subtext, fontSize: 13.5, textTransform: 'capitalize' },
+  numInput: {
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    width: 78,
+    height: 38,
+    color: C.text,
+    fontFamily: MONO_FONT,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  actionsRow: { flexDirection: 'row', gap: 10 },
+  resetBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  resetBtnText: { color: C.subtext, fontSize: 13.5, fontWeight: '600' },
+  saveBtn: {
+    flex: 2,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: C.amber,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  saveBtnText: { color: palette.neutral[950], fontSize: 14, fontWeight: '700' },
+});

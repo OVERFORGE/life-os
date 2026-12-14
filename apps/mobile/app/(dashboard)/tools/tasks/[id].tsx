@@ -3,8 +3,10 @@ import {
   View, Text, TextInput, TouchableOpacity, ScrollView,
   ActivityIndicator, Platform, Alert, KeyboardAvoidingView
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
+import { invalidateTasksAndTimeline } from '../../../../utils/queryClient';
 import { ArrowLeft, Calendar, Clock, Repeat, Zap, Timer, X, Plus, Bell } from 'lucide-react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { fetchWithAuth } from '../../../../utils/api';
@@ -12,9 +14,9 @@ import { formatLocalDateOnly } from '../../../../utils/timezone';
 import { scheduleTaskReminders } from '../../../../utils/notifications';
 
 const PRIORITIES = [
-  { key: 'low',    label: 'Low',    color: 'rgba(236,231,227,0.7)',  border: 'rgba(236,231,227,0.2)',  activeBg: 'rgba(236,231,227,0.08)' },
-  { key: 'medium', label: 'Medium', color: '#F9A8AC',                border: 'rgba(249,168,172,0.35)', activeBg: 'rgba(249,168,172,0.08)' },
-  { key: 'high',   label: 'High',   color: '#E8414A',                border: 'rgba(232,65,74,0.4)',    activeBg: 'rgba(232,65,74,0.1)'    },
+  { key: 'low',    label: 'Low',    color: '#A1A1AA', border: 'rgba(161,161,170,0.25)', activeBg: 'rgba(161,161,170,0.08)' },
+  { key: 'medium', label: 'Medium', color: '#D98B2B', border: 'rgba(217,139,43,0.4)',  activeBg: 'rgba(217,139,43,0.12)'  },
+  { key: 'high',   label: 'High',   color: '#E05A5A', border: 'rgba(224,90,90,0.45)',  activeBg: 'rgba(224,90,90,0.12)'   },
 ];
 
 export default function EditTaskScreen() {
@@ -135,7 +137,7 @@ export default function EditTaskScreen() {
         const resData = await res.json();
         if (resData.task) scheduleTaskReminders(resData.task).catch(() => {});
         else scheduleTaskReminders({ _id: String(id), title, reminders: payload.reminders }).catch(() => {});
-        void qc.invalidateQueries({ queryKey: ['tasks'] });
+        void invalidateTasksAndTimeline(qc);
         router.back();
       } else Alert.alert('Error', 'Failed to update task.');
     } catch (e) {
@@ -153,23 +155,24 @@ export default function EditTaskScreen() {
 
   if (loading) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#161618', alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator color="#E8414A" size="large" />
-      </View>
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#111113', alignItems: 'center', justifyContent: 'center' }} edges={['top']}>
+        <ActivityIndicator color="#D98B2B" size="large" />
+      </SafeAreaView>
     );
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: '#161618' }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113' }} edges={['top']}>
+      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: '#111113' }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {/* Header */}
-      <View style={{ paddingTop: 60, paddingBottom: 16, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#2A2B2F' }}>
+      <View style={{ paddingTop: 12, paddingBottom: 16, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#23242A' }}>
         <TouchableOpacity
           onPress={() => router.back()}
-          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', alignItems: 'center', justifyContent: 'center' }}
+          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', alignItems: 'center', justifyContent: 'center' }}
         >
           <ArrowLeft color="rgba(236,231,227,0.7)" size={17} />
         </TouchableOpacity>
-        <Text style={{ color: '#FFFDFC', fontWeight: '700', fontSize: 16 }}>Edit Task</Text>
+        <Text style={{ color: '#F5E6C8', fontWeight: '700', fontSize: 16 }}>Edit Task</Text>
         <View style={{ width: 38 }} />
       </View>
 
@@ -179,14 +182,14 @@ export default function EditTaskScreen() {
         <View style={{ marginBottom: 22 }}>
           {sectionLabel("What needs to be done?")}
           <TextInput
-            style={{ backgroundColor: '#1F2023', color: '#FFFDFC', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14, fontSize: 15, fontWeight: '600', marginBottom: 10 }}
+            style={{ backgroundColor: '#17171A', color: '#F5E6C8', borderWidth: 1, borderColor: '#23242A', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14, fontSize: 15, fontWeight: '600', marginBottom: 10 }}
             placeholder="Task title..."
             placeholderTextColor="rgba(236,231,227,0.3)"
             value={title}
             onChangeText={setTitle}
           />
           <TextInput
-            style={{ backgroundColor: '#1F2023', color: '#FFFDFC', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14, fontSize: 14, minHeight: 80, textAlignVertical: 'top' }}
+            style={{ backgroundColor: '#17171A', color: '#F5E6C8', borderWidth: 1, borderColor: '#23242A', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14, fontSize: 14, minHeight: 80, textAlignVertical: 'top' }}
             placeholder="Add context or notes... (optional)"
             placeholderTextColor="rgba(236,231,227,0.3)"
             multiline
@@ -201,17 +204,17 @@ export default function EditTaskScreen() {
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <TouchableOpacity
               onPress={() => setShowDatePicker(true)}
-              style={{ flex: 1, backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              style={{ flex: 1, backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}
             >
-              <Calendar size={15} color="#E8414A" />
-              <Text style={{ color: '#ECE7E3', fontSize: 13, fontWeight: '500' }}>{dueDate.toLocaleDateString()}</Text>
+              <Calendar size={15} color="#D98B2B" />
+              <Text style={{ color: '#F5E6C8', fontSize: 13, fontWeight: '500' }}>{dueDate.toLocaleDateString()}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => setShowTimePicker(true)}
-              style={{ flex: 1, backgroundColor: '#1F2023', borderWidth: 1, borderColor: dueTime ? 'rgba(232,65,74,0.4)' : '#2A2B2F', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              style={{ flex: 1, backgroundColor: '#17171A', borderWidth: 1, borderColor: dueTime ? 'rgba(217,139,43,0.4)' : '#23242A', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}
             >
-              <Clock size={15} color={dueTime ? '#E8414A' : 'rgba(236,231,227,0.4)'} />
-              <Text style={{ color: dueTime ? '#E8414A' : 'rgba(236,231,227,0.4)', fontSize: 13, fontWeight: '500' }}>
+              <Clock size={15} color={dueTime ? '#D98B2B' : 'rgba(236,231,227,0.4)'} />
+              <Text style={{ color: dueTime ? '#D98B2B' : 'rgba(236,231,227,0.4)', fontSize: 13, fontWeight: '500' }}>
                 {dueTime ? dueTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Anytime'}
               </Text>
             </TouchableOpacity>
@@ -235,9 +238,9 @@ export default function EditTaskScreen() {
                 onPress={() => setPriority(p.key as any)}
                 style={{
                   flex: 1, paddingVertical: 13, borderRadius: 14, alignItems: 'center',
-                  backgroundColor: priority === p.key ? p.activeBg : '#1F2023',
+                  backgroundColor: priority === p.key ? p.activeBg : '#17171A',
                   borderWidth: 1.5,
-                  borderColor: priority === p.key ? p.border : '#2A2B2F'
+                  borderColor: priority === p.key ? p.border : '#23242A'
                 }}
               >
                 <Text style={{ color: priority === p.key ? p.color : 'rgba(236,231,227,0.4)', fontWeight: '700', fontSize: 13 }}>{p.label}</Text>
@@ -250,7 +253,7 @@ export default function EditTaskScreen() {
         <View style={{ marginBottom: 22 }}>
           {sectionLabel(`Subtasks (${subtasks.length})`)}
           {subtasks.map((s, idx) => (
-            <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#1F2023', borderRadius: 12, borderWidth: 1, borderColor: '#2A2B2F', paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 }}>
+            <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#17171A', borderRadius: 12, borderWidth: 1, borderColor: '#23242A', paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 }}>
               <TouchableOpacity
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: Boolean(typeof s === 'string' ? false : s.done) }}
@@ -280,7 +283,7 @@ export default function EditTaskScreen() {
           ))}
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <TextInput
-              style={{ flex: 1, backgroundColor: '#1F2023', color: '#FFFDFC', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14 }}
+              style={{ flex: 1, backgroundColor: '#17171A', color: '#F5E6C8', borderWidth: 1, borderColor: '#23242A', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14 }}
               placeholder="Add a subtask..."
               placeholderTextColor="rgba(236,231,227,0.3)"
               value={newSubtask}
@@ -288,8 +291,8 @@ export default function EditTaskScreen() {
               onSubmitEditing={addSubtask}
               returnKeyType="done"
             />
-            <TouchableOpacity onPress={addSubtask} style={{ width: 46, backgroundColor: 'rgba(232,65,74,0.12)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(232,65,74,0.3)', alignItems: 'center', justifyContent: 'center' }}>
-              <Plus size={19} color="#E8414A" />
+            <TouchableOpacity onPress={addSubtask} style={{ width: 46, backgroundColor: 'rgba(217,139,43,0.12)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(217,139,43,0.3)', alignItems: 'center', justifyContent: 'center' }}>
+              <Plus size={19} color="#D98B2B" />
             </TouchableOpacity>
           </View>
         </View>
@@ -302,17 +305,17 @@ export default function EditTaskScreen() {
               <TouchableOpacity
                 key={rt}
                 onPress={() => setRecurringType(rt)}
-                style={{ marginRight: 8, paddingHorizontal: 16, paddingVertical: 9, borderRadius: 99, backgroundColor: recurringType === rt ? 'rgba(232,65,74,0.12)' : '#1F2023', borderWidth: 1, borderColor: recurringType === rt ? 'rgba(232,65,74,0.4)' : '#2A2B2F' }}
+                style={{ marginRight: 8, paddingHorizontal: 16, paddingVertical: 9, borderRadius: 99, backgroundColor: recurringType === rt ? 'rgba(217,139,43,0.12)' : '#17171A', borderWidth: 1, borderColor: recurringType === rt ? 'rgba(217,139,43,0.4)' : '#23242A' }}
               >
-                <Text style={{ color: recurringType === rt ? '#E8414A' : 'rgba(236,231,227,0.5)', fontWeight: recurringType === rt ? '700' : '400', fontSize: 13, textTransform: 'capitalize' }}>{rt}</Text>
+                <Text style={{ color: recurringType === rt ? '#D98B2B' : 'rgba(236,231,227,0.5)', fontWeight: recurringType === rt ? '700' : '400', fontSize: 13, textTransform: 'capitalize' }}>{rt}</Text>
               </TouchableOpacity>
             ))}
           </ScrollView>
           {recurringType === 'custom' && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 10, backgroundColor: '#1F2023', borderRadius: 12, borderWidth: 1, borderColor: '#2A2B2F', paddingHorizontal: 16, paddingVertical: 10, gap: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 10, backgroundColor: '#17171A', borderRadius: 12, borderWidth: 1, borderColor: '#23242A', paddingHorizontal: 16, paddingVertical: 10, gap: 12 }}>
               <Text style={{ color: 'rgba(236,231,227,0.5)', fontSize: 13 }}>Every</Text>
               <TextInput
-                style={{ color: '#FFFDFC', fontWeight: '700', fontSize: 15, backgroundColor: '#2A2B2F', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, minWidth: 48, textAlign: 'center' }}
+                style={{ color: '#F5E6C8', fontWeight: '700', fontSize: 15, backgroundColor: '#23242A', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, minWidth: 48, textAlign: 'center' }}
                 keyboardType="numeric"
                 value={recurringInterval}
                 onChangeText={setRecurringInterval}
@@ -329,19 +332,23 @@ export default function EditTaskScreen() {
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <TouchableOpacity
                 onPress={() => setGoalId(null)}
-                style={{ marginRight: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 99, backgroundColor: goalId === null ? '#2A2B2F' : '#1F2023', borderWidth: 1, borderColor: goalId === null ? 'rgba(236,231,227,0.2)' : '#2A2B2F' }}
+                style={{ marginRight: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 99, backgroundColor: goalId === null ? '#23242A' : '#17171A', borderWidth: 1, borderColor: goalId === null ? 'rgba(236,231,227,0.2)' : '#23242A' }}
               >
-                <Text style={{ color: goalId === null ? '#ECE7E3' : 'rgba(236,231,227,0.4)', fontSize: 13 }}>None</Text>
+                <Text style={{ color: goalId === null ? '#F5E6C8' : 'rgba(236,231,227,0.4)', fontSize: 13 }}>None</Text>
               </TouchableOpacity>
-              {goals.map(g => (
-                <TouchableOpacity
-                  key={g.id}
-                  onPress={() => setGoalId(g.id)}
-                  style={{ marginRight: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 99, backgroundColor: goalId === g.id ? 'rgba(232,65,74,0.12)' : '#1F2023', borderWidth: 1, borderColor: goalId === g.id ? 'rgba(232,65,74,0.4)' : '#2A2B2F' }}
-                >
-                  <Text style={{ color: goalId === g.id ? '#E8414A' : 'rgba(236,231,227,0.5)', fontWeight: goalId === g.id ? '700' : '400', fontSize: 13 }}>{g.title}</Text>
-                </TouchableOpacity>
-              ))}
+              {goals.map(g => {
+                const gid = g._id || g.id;
+                const selected = goalId === gid;
+                return (
+                  <TouchableOpacity
+                    key={gid}
+                    onPress={() => setGoalId(gid)}
+                    style={{ marginRight: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 99, backgroundColor: selected ? 'rgba(217,139,43,0.12)' : '#17171A', borderWidth: 1, borderColor: selected ? 'rgba(217,139,43,0.45)' : '#23242A' }}
+                  >
+                    <Text style={{ color: selected ? '#D98B2B' : '#A1A1AA', fontWeight: selected ? '700' : '400', fontSize: 13 }}>{g.title}</Text>
+                  </TouchableOpacity>
+                );
+              })}
             </ScrollView>
           </View>
         )}
@@ -349,15 +356,15 @@ export default function EditTaskScreen() {
         {/* Energy cost */}
         <View style={{ marginBottom: 28 }}>
           {sectionLabel(`Energy Cost — ${energyCost}/5`)}
-          <View style={{ backgroundColor: '#1F2023', borderRadius: 14, borderWidth: 1, borderColor: '#2A2B2F', padding: 16 }}>
+          <View style={{ backgroundColor: '#17171A', borderRadius: 14, borderWidth: 1, borderColor: '#23242A', padding: 16 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
               {[1, 2, 3, 4, 5].map(v => (
                 <TouchableOpacity
                   key={v}
                   onPress={() => setEnergyCost(v)}
-                  style={{ flex: 1, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: energyCost >= v ? 'rgba(232,65,74,0.18)' : '#2A2B2F', borderWidth: 1, borderColor: energyCost >= v ? 'rgba(232,65,74,0.45)' : 'transparent' }}
+                  style={{ flex: 1, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: energyCost >= v ? 'rgba(217,139,43,0.18)' : '#23242A', borderWidth: 1, borderColor: energyCost >= v ? 'rgba(217,139,43,0.45)' : 'transparent' }}
                 >
-                  <Text style={{ color: energyCost >= v ? '#E8414A' : 'rgba(236,231,227,0.45)', fontWeight: '700', fontSize: 13 }}>{v}</Text>
+                  <Text style={{ color: energyCost >= v ? '#D98B2B' : 'rgba(236,231,227,0.45)', fontWeight: '700', fontSize: 13 }}>{v}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -372,8 +379,8 @@ export default function EditTaskScreen() {
         <View style={{ marginBottom: 28 }}>
           {sectionLabel(`Reminders (${reminders.length})`)}
           {reminders.map((r, idx) => (
-            <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#1F2023', borderRadius: 12, borderWidth: 1, borderColor: '#2A2B2F', paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 }}>
-              <Bell size={13} color="#E8414A" style={{ marginRight: 10 }} />
+            <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#17171A', borderRadius: 12, borderWidth: 1, borderColor: '#23242A', paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 }}>
+              <Bell size={13} color="#D98B2B" style={{ marginRight: 10 }} />
               <Text style={{ flex: 1, color: 'rgba(236,231,227,0.7)', fontSize: 13 }}>
                 {r.toLocaleDateString([], { month: 'short', day: 'numeric' })} at {r.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </Text>
@@ -384,10 +391,10 @@ export default function EditTaskScreen() {
           ))}
           <TouchableOpacity
             onPress={() => { setPendingReminder(new Date()); setPickerMode('date'); setShowReminderPicker(true); }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(232,65,74,0.08)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(232,65,74,0.25)', paddingHorizontal: 14, paddingVertical: 12 }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(217,139,43,0.08)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(217,139,43,0.25)', paddingHorizontal: 14, paddingVertical: 12 }}
           >
-            <Plus size={15} color="#E8414A" />
-            <Text style={{ color: '#E8414A', fontSize: 13, fontWeight: '600' }}>Add Reminder</Text>
+            <Plus size={15} color="#D98B2B" />
+            <Text style={{ color: '#D98B2B', fontSize: 13, fontWeight: '600' }}>Add Reminder</Text>
           </TouchableOpacity>
           {showReminderPicker && (
             <DateTimePicker
@@ -412,10 +419,10 @@ export default function EditTaskScreen() {
         {/* Estimated duration */}
         <View style={{ marginBottom: 32 }}>
           {sectionLabel("Estimated Duration")}
-          <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#1F2023', borderWidth: 1, borderColor: '#2A2B2F', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, gap: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, gap: 12 }}>
             <Timer size={15} color="rgba(236,231,227,0.4)" />
             <TextInput
-              style={{ flex: 1, color: '#FFFDFC', fontSize: 14 }}
+              style={{ flex: 1, color: '#F5E6C8', fontSize: 14 }}
               placeholder="Minutes (e.g. 45)"
               placeholderTextColor="rgba(236,231,227,0.3)"
               keyboardType="numeric"
@@ -430,14 +437,15 @@ export default function EditTaskScreen() {
         <TouchableOpacity
           onPress={handleUpdate}
           disabled={saving || !title.trim()}
-          style={{ borderRadius: 16, paddingVertical: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: !title.trim() ? '#1F2023' : '#E8414A', borderWidth: 1, borderColor: !title.trim() ? '#2A2B2F' : '#D62C35' }}
+          style={{ borderRadius: 16, paddingVertical: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: !title.trim() ? '#17171A' : '#D98B2B', borderWidth: 1, borderColor: !title.trim() ? '#23242A' : '#D98B2B' }}
         >
           {saving
-            ? <ActivityIndicator color="#FFFDFC" />
-            : <Text style={{ color: !title.trim() ? 'rgba(236,231,227,0.3)' : '#FFFDFC', fontWeight: '700', fontSize: 15 }}>Save Changes</Text>
+            ? <ActivityIndicator color="#111113" />
+            : <Text style={{ color: !title.trim() ? '#71717A' : '#111113', fontWeight: '800', fontSize: 15 }}>Save Changes</Text>
           }
         </TouchableOpacity>
       </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
