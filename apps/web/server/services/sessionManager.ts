@@ -9,6 +9,35 @@ import {
 } from "@/lib/deviceDisplay";
 
 export const MAX_ACTIVE_DEVICES = 5;
+const SESSION_CACHE_TTL_MS = 30_000;
+const LAST_ACTIVE_WRITE_INTERVAL_MS = 5 * 60_000;
+
+interface CachedSessionEntry {
+  userId: string;
+  session: any;
+  cachedAt: number;
+  lastActiveWrittenAt: number;
+}
+
+const activeSessionCache = new Map<string, CachedSessionEntry>();
+
+export function invalidateSessionCacheForToken(sessionToken: string): void {
+  if (!sessionToken) return;
+  activeSessionCache.delete(sessionToken);
+}
+
+export function invalidateSessionCacheForUser(userId: string): void {
+  if (!userId) return;
+  for (const [token, entry] of activeSessionCache.entries()) {
+    if (entry.userId === userId) {
+      activeSessionCache.delete(token);
+    }
+  }
+}
+
+export function clearSessionCache(): void {
+  activeSessionCache.clear();
+}
 
 export interface SanitizedSessionItem {
   id: string;
@@ -96,6 +125,7 @@ export async function revokeSelectedSessions(params: {
       },
       { $set: { isRevoked: true, lastActive: new Date() } }
     );
+    invalidateSessionCacheForUser(userId);
     return res.modifiedCount ?? 0;
   }
 
@@ -113,6 +143,7 @@ export async function revokeSelectedSessions(params: {
     },
     { $set: { isRevoked: true, lastActive: new Date() } }
   );
+  invalidateSessionCacheForUser(userId);
   return res.modifiedCount ?? 0;
 }
 
@@ -186,31 +217,70 @@ export async function admitOrEnforceDeviceSession(params: {
   const cleanDeviceId = normalizeDeviceId(params.deviceId);
   const cleanIp = formatCleanNetwork(ipAddress);
   const cleanName = sanitizeDeviceModel(deviceInfo.deviceName || deviceInfo.browser);
+  const now = Date.now();
+  const hasExplicitSwap =
+    Boolean(revokeAllOthers) || (Array.isArray(replaceSessionIds) && replaceSessionIds.length > 0);
+
+  if (!hasExplicitSwap) {
+    const cached = activeSessionCache.get(sessionToken);
+    if (
+      cached &&
+      now - cached.cachedAt < SESSION_CACHE_TTL_MS &&
+      cached.userId === userId &&
+      (!cleanDeviceId || cached.session?.deviceId === cleanDeviceId) &&
+      (!cleanIp || cached.session?.ipAddress === cleanIp)
+    ) {
+      return { status: "ALLOWED", session: cached.session };
+    }
+  }
 
   // 1. Existing session token lookup
   const existing: any = await Session.findOne({ sessionToken }).lean();
   if (existing) {
     if (existing.isRevoked) {
+      activeSessionCache.delete(sessionToken);
       return { status: "REVOKED" };
     }
-    const updated = await Session.findOneAndUpdate(
-      { sessionToken, isRevoked: false },
-      {
-        $set: {
-          userId,
-          lastActive: new Date(),
-          deviceType: deviceInfo.deviceType,
-          platform: deviceInfo.platform,
-          browser: sanitizeDeviceModel(deviceInfo.browser) || deviceInfo.browser,
-          os: formatCleanOs(deviceInfo.os, deviceInfo.platform),
-          deviceName: cleanName || existing.deviceName || "",
-          ipAddress: cleanIp,
-          ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
+
+    const lastActiveMs = existing.lastActive ? new Date(existing.lastActive).getTime() : 0;
+    const needsWrite =
+      now - lastActiveMs >= LAST_ACTIVE_WRITE_INTERVAL_MS ||
+      (Boolean(cleanIp) && cleanIp !== existing.ipAddress) ||
+      Boolean(cleanDeviceId && cleanDeviceId !== existing.deviceId);
+
+    let sessionDoc = existing;
+    let lastActiveWrittenAt = lastActiveMs;
+
+    if (needsWrite) {
+      const updated = await Session.findOneAndUpdate(
+        { sessionToken, isRevoked: false },
+        {
+          $set: {
+            userId,
+            lastActive: new Date(now),
+            deviceType: deviceInfo.deviceType,
+            platform: deviceInfo.platform,
+            browser: sanitizeDeviceModel(deviceInfo.browser) || deviceInfo.browser,
+            os: formatCleanOs(deviceInfo.os, deviceInfo.platform),
+            deviceName: cleanName || existing.deviceName || "",
+            ipAddress: cleanIp,
+            ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
+          },
         },
-      },
-      { new: true }
-    );
-    return { status: "ALLOWED", session: updated || existing };
+        { new: true }
+      ).lean();
+      sessionDoc = updated || existing;
+      lastActiveWrittenAt = now;
+    }
+
+    activeSessionCache.set(sessionToken, {
+      userId,
+      session: sessionDoc,
+      cachedAt: now,
+      lastActiveWrittenAt,
+    });
+
+    return { status: "ALLOWED", session: sessionDoc };
   }
 
   // 2. Apply explicit device removal if user chose devices to swap out
@@ -239,6 +309,7 @@ export async function admitOrEnforceDeviceSession(params: {
       },
       { $set: { isRevoked: true, lastActive: new Date() } }
     );
+    invalidateSessionCacheForUser(userId);
   }
 
   // 4. Enforce 5-device concurrent limit across distinct devices
@@ -282,5 +353,70 @@ export async function admitOrEnforceDeviceSession(params: {
     { upsert: true, new: true }
   );
 
+  activeSessionCache.set(sessionToken, {
+    userId,
+    session: created,
+    cachedAt: now,
+    lastActiveWrittenAt: now,
+  });
+
   return { status: "ALLOWED", session: created };
+}
+
+/**
+ * Verifies a mobile Bearer JWT session using the shared 30s read cache and
+ * throttles `lastActive` DB writes to once every 5 minutes.
+ */
+export async function verifyAndTouchMobileSession(
+  userId: string,
+  sessionToken: string
+): Promise<boolean> {
+  if (!userId || !sessionToken) return false;
+  const now = Date.now();
+  const cached = activeSessionCache.get(sessionToken);
+
+  if (cached && now - cached.cachedAt < SESSION_CACHE_TTL_MS && cached.userId === userId) {
+    if (now - cached.lastActiveWrittenAt >= LAST_ACTIVE_WRITE_INTERVAL_MS) {
+      cached.lastActiveWrittenAt = now;
+      Session.updateOne(
+        { sessionToken, isRevoked: false },
+        { $set: { lastActive: new Date(now) } }
+      ).catch(() => {});
+    }
+    return true;
+  }
+
+  const sessionRecord: any = await Session.findOne({
+    sessionToken,
+    userId,
+  })
+    .select("isRevoked lastActive deviceId ipAddress")
+    .lean();
+
+  if (!sessionRecord || sessionRecord.isRevoked) {
+    activeSessionCache.delete(sessionToken);
+    return false;
+  }
+
+  const lastActiveMs = sessionRecord.lastActive
+    ? new Date(sessionRecord.lastActive).getTime()
+    : 0;
+  let lastActiveWrittenAt = lastActiveMs;
+
+  if (now - lastActiveMs >= LAST_ACTIVE_WRITE_INTERVAL_MS) {
+    lastActiveWrittenAt = now;
+    Session.updateOne(
+      { sessionToken, isRevoked: false },
+      { $set: { lastActive: new Date(now) } }
+    ).catch(() => {});
+  }
+
+  activeSessionCache.set(sessionToken, {
+    userId,
+    session: sessionRecord,
+    cachedAt: now,
+    lastActiveWrittenAt,
+  });
+
+  return true;
 }

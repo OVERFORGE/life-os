@@ -48,11 +48,14 @@ export interface ReactiveStreamState {
 export function useLifeOSReactiveStream(options?: {
   endpoint?: string;
   userId?: string;
+  enabled?: boolean;
   onInvalidateTags?: (tags: string[]) => void;
   onProjectionSync?: (projection: any) => void;
   customMutate?: SWRMutateFn;
 }) {
   const endpoint = options?.endpoint || "/api/surface/events";
+  const sseEnabled =
+    (options?.enabled ?? true) && process.env.NEXT_PUBLIC_ENABLE_SSE !== "false";
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const streamUserIdRef = useRef<string | null>(options?.userId ?? null);
@@ -118,7 +121,7 @@ export function useLifeOSReactiveStream(options?: {
   }, []);
 
   const openLeaderStream = useCallback(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !sseEnabled) return;
 
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
@@ -183,9 +186,18 @@ export function useLifeOSReactiveStream(options?: {
     } catch (err) {
       console.warn("[useLifeOSReactiveStream] Failed to open EventSource:", err);
     }
-  }, [endpoint]);
+  }, [endpoint, sseEnabled]);
 
   useEffect(() => {
+    if (!sseEnabled) {
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      setState((prev) => (prev.isConnected ? { ...prev, isConnected: false } : prev));
+      return;
+    }
+
     const coordinator = TabSyncCoordinator.getInstance();
     coordinatorRef.current = coordinator;
 
@@ -235,7 +247,7 @@ export function useLifeOSReactiveStream(options?: {
         eventSourceRef.current = null;
       }
     };
-  }, [endpoint, openLeaderStream, handleInvalidation, handleResyncRequired]);
+  }, [endpoint, sseEnabled, openLeaderStream, handleInvalidation, handleResyncRequired]);
 
   return state;
 }

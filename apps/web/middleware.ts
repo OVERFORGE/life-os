@@ -60,8 +60,21 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  // Match all routes EXCEPT static files, _next internals, api routes, and icons
   matcher: [
-    "/((?!api|_next/static|_next/image|favicon.ico|icon.png|desktop-callback|desktop-login).*)",
+    "/",
+    "/dashboard/:path*",
+    "/settings/:path*",
+    "/tasks/:path*",
+    "/goals/:path*",
+    "/trajectory/:path*",
+    "/gym/:path*",
+    "/nutrition/:path*",
+    "/history/:path*",
+    "/insights/:path*",
+    "/reports/:path*",
+    "/notifications/:path*",
+    "/checkin/:path*",
+    "/memory/:path*",
+    "/admin/:path*",
   ],
 };

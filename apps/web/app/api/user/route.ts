@@ -365,6 +365,8 @@ export async function PUT(req: Request) {
           },
           { $set: { isRevoked: true, lastActive: new Date() } }
         );
+        const { invalidateSessionCacheForUser } = await import("@/server/services/sessionManager");
+        invalidateSessionCacheForUser(userId);
       } catch (revErr) {
         console.warn("Failed to revoke sessions on password change:", revErr);
       }

@@ -1,0 +1,17 @@
+{$LIFEOS_DOMAIN} {
+	encode zstd gzip
+
+	# Disable response buffering for SSE & AI streaming endpoints
+	@streaming {
+		path /api/surface/events /api/chat* /api/admin/observability/stream
+	}
+	reverse_proxy @streaming web:3000 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+
+	reverse_proxy web:3000
+}

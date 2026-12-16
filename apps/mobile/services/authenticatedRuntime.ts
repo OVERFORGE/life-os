@@ -1,3 +1,4 @@
+import { AppState, type AppStateStatus, type NativeEventSubscription } from 'react-native';
 import { ActiveExecutionNotificationManager } from './ActiveExecutionNotificationManager';
 import { flushOfflineActionQueue } from './HeadlessActionReceiver';
 import { InteractionEventTransport } from './InteractionEventTransport';
@@ -11,8 +12,11 @@ import {
 import { invalidateQueriesForTags, queryClient } from '../utils/queryClient';
 
 const activeTransportHolder: { current: InteractionEventTransport | null } = { current: null };
+let appStateSubscription: NativeEventSubscription | null = null;
+let runtimeActive = false;
 
 export function activateAuthenticatedRuntime(): InteractionEventTransport | null {
+  runtimeActive = true;
   try {
     registerForPushNotificationsAsync()
       .then((granted) => {
@@ -44,6 +48,18 @@ export function activateAuthenticatedRuntime(): InteractionEventTransport | null
       activeTransportHolder.current = transport;
       void transport.connect();
     }
+
+    if (!appStateSubscription && typeof AppState?.addEventListener === 'function') {
+      appStateSubscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+        if (!runtimeActive) return;
+        if (nextState === 'active') {
+          void activeTransportHolder.current?.connect();
+        } else {
+          activeTransportHolder.current?.disconnect();
+        }
+      });
+    }
+
     return activeTransportHolder.current;
   } catch (e) {
     console.warn('Authenticated runtime activation skipped:', e);
@@ -52,6 +68,9 @@ export function activateAuthenticatedRuntime(): InteractionEventTransport | null
 }
 
 export function stopAuthenticatedRuntime(): void {
+  runtimeActive = false;
+  appStateSubscription?.remove();
+  appStateSubscription = null;
   activeTransportHolder.current?.disconnect();
   activeTransportHolder.current = null;
   ActiveExecutionNotificationManager.getInstance().stop();

@@ -100,6 +100,8 @@ export function KernelProvider({ children }: { children: ReactNode }) {
   );
 
   useLifeOSReactiveStream({
+    enabled: isAuthenticated,
+    userId,
     onInvalidateTags: handleInvalidateTags,
   });
 

@@ -43,8 +43,6 @@ export async function GET(req: NextRequest) {
     const encoder = new TextEncoder();
 
     let heartbeatTimer: NodeJS.Timeout | null = null;
-    let journalPollTimer: NodeJS.Timeout | null = null;
-    let changeStream: any = null;
     let streamId: string | null = null;
     let closeTimer: NodeJS.Timeout | null = null;
     let isClosed = false;
@@ -53,12 +51,7 @@ export async function GET(req: NextRequest) {
       if (isClosed) return;
       isClosed = true;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
-      if (journalPollTimer) clearInterval(journalPollTimer);
       if (closeTimer) clearTimeout(closeTimer);
-      if (changeStream && typeof changeStream.close === "function") {
-        Promise.resolve(changeStream.close()).catch(() => {});
-        changeStream = null;
-      }
       if (streamId) {
         connManager.unregisterConnection(userId, streamId);
       }
@@ -153,101 +146,30 @@ export async function GET(req: NextRequest) {
           console.warn("[Surface SSE] Initial projection hydration error:", err);
         }
 
-        // 5b. Durable Cross-Process Delivery Journal Bridge (ChangeStream + bounded polling fallback)
-        const emitJournalDoc = (doc: any) => {
-          if (isClosed || !doc || typeof doc.deliverySeq !== "number") return;
-          if (doc.deliverySeq <= highWaterSeq) return;
-          highWaterSeq = doc.deliverySeq;
-          if (streamId) {
-            connManager.advanceStreamHighWaterSeq(userId, streamId, highWaterSeq);
-          }
-          try {
-            const liveMsg = connManager.formatSSEMessage("message", doc.deliverySeq, {
-              type: "INVALIDATE",
-              tags: doc.invalidationTags || [],
-              deliverySeq: doc.deliverySeq,
-              eventId: doc.eventId,
-              eventType: doc.eventType,
-              occurredAt: doc.occurredAt,
-            });
-            controller.enqueue(encoder.encode(liveMsg));
-          } catch {
-            cleanupStream();
-          }
-        };
+        // 5b. Process-wide Shared Change Stream Multiplexer (1 stream for all users)
+        connManager.ensureJournalBridge(UserDeliveryJournalModel);
 
-        const pollJournal = async () => {
-          if (isClosed) return;
-          try {
-            const newDocs = await UserDeliveryJournalModel.find({
-              userId,
-              deliverySeq: { $gt: highWaterSeq },
-            })
-              .sort({ deliverySeq: 1 })
-              .limit(50)
-              .lean();
-            for (const doc of newDocs) {
-              emitJournalDoc(doc);
-            }
-          } catch {
-            // Non-fatal transient poll error
-          }
-        };
-
-        let changeStreamActive = false;
-        if (typeof (UserDeliveryJournalModel as any).watch === "function") {
-          try {
-            changeStream = (UserDeliveryJournalModel as any).watch(
-              [
-                {
-                  $match: {
-                    "fullDocument.userId": userId,
-                    operationType: { $in: ["insert", "update", "replace"] },
-                  },
-                },
-              ],
-              { fullDocument: "updateLookup" }
-            );
-            changeStream.on("change", (change: any) => {
-              if (change?.fullDocument) {
-                emitJournalDoc(change.fullDocument);
-              }
-            });
-            changeStream.on("error", () => {
-              if (changeStream && typeof changeStream.close === "function") {
-                Promise.resolve(changeStream.close()).catch(() => {});
-                changeStream = null;
-              }
-              if (!isClosed && !journalPollTimer) {
-                journalPollTimer = setInterval(pollJournal, 1500);
-              }
-            });
-            changeStreamActive = true;
-          } catch {
-            changeStreamActive = false;
-          }
-        }
-
-        // Always keep bounded cursor polling when ChangeStreams aren't active (or at a slower 5s safety interval)
-        journalPollTimer = setInterval(pollJournal, changeStreamActive ? 5000 : 1500);
-
-        // 6. Keep-Alive Heartbeat every 15 seconds
+        // 6. Keep-Alive Heartbeat every 25 seconds
         heartbeatTimer = setInterval(() => {
           try {
             controller.enqueue(encoder.encode(": ping\n\n"));
+            if (streamId) {
+              connManager.markStreamHealthy(userId, streamId);
+            }
           } catch {
             cleanupStream();
           }
-        }, 15000);
+        }, 25_000);
 
-        // 7. Graceful Serverless Lifecycle Timeout (55s, safely under maxDuration 60s)
+        // 7. Serverless 55s timeout only on Vercel; persistent servers rotate gently at 30m
+        const streamRotateMs = process.env.VERCEL ? 55_000 : 30 * 60_000;
         closeTimer = setTimeout(() => {
           try {
             controller.enqueue(encoder.encode(": closing\n\n"));
             controller.close();
           } catch {}
           cleanupStream();
-        }, 55000);
+        }, streamRotateMs);
       },
       cancel() {
         cleanupStream();

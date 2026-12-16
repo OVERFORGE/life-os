@@ -1,0 +1,70 @@
+name: Deploy LifeOS to Oracle Cloud VM
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "apps/web/**"
+      - "packages/**"
+      - "Dockerfile"
+      - "docker-compose.prod.yml"
+      - "Caddyfile"
+      - "scripts/deploy-oci.sh"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-oci-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Typecheck Web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install web workspace dependencies
+        run: pnpm install --frozen-lockfile --filter web... --ignore-scripts
+
+      - name: Typecheck web
+        run: pnpm --filter web exec tsc --noEmit
+
+  deploy:
+    name: Deploy to Oracle VM
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+          OCI_APP_DIR: ${{ secrets.OCI_APP_DIR }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$OCI_SSH_KEY" > ~/.ssh/oci_key
+          chmod 600 ~/.ssh/oci_key
+          APP_DIR="${OCI_APP_DIR:-~/life-os}"
+          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/oci_key "${OCI_USER}@${OCI_HOST}" \
+            "cd ${APP_DIR} && chmod +x scripts/deploy-oci.sh && ./scripts/deploy-oci.sh"
+
+      - name: Verify public HTTPS healthcheck
+        run: |
+          curl -fsS --retry 5 --retry-delay 5 https://life-os-app.duckdns.org/api/health

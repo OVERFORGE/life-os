@@ -169,7 +169,6 @@ export default function TrajectoryPage() {
     initialData: () => getCacheEntry<TrajectoryGoal[]>("goals:list")?.data,
     initialDataUpdatedAt: () => getCacheEntry<TrajectoryGoal[]>("goals:list")?.cachedAt,
     staleTime: CACHE_TTLS.goals.ttlMs,
-    refetchInterval: 60000,
   });
 
   // Partition into Strategic Deliverable Goals vs Continuous Supporting Habits

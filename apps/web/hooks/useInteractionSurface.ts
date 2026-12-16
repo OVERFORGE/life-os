@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import type {
   IInteractionSurfaceProjection,
   ISurfaceActionEnvelope,
@@ -35,9 +35,11 @@ interface SessionUserWithId {
 export type SurfaceSyncStatus = "IDLE" | "SYNCING" | "RECONCILING" | "OFFLINE";
 
 export function useInteractionSurface() {
-  const { data: session } = useSession();
+  const { data: session, status } = useSession();
   const user = session?.user as SessionUserWithId | undefined;
+  const isAuthenticated = status === "authenticated" && Boolean(user?.id);
   const userId = user?.id || "usr_web_client";
+  const lastHydratedAtRef = useRef<number>(0);
 
   const [projection, setProjection] = useState<IInteractionSurfaceProjection | null>(null);
   const [syncStatus, setSyncStatus] = useState<SurfaceSyncStatus>("IDLE");
@@ -65,6 +67,8 @@ export function useInteractionSurface() {
 
   // 1. Authoritative Hydration (replaces duplicate EventSource stream)
   const hydrate = useCallback(async () => {
+    if (!isAuthenticated) return;
+    lastHydratedAtRef.current = Date.now();
     try {
       setSyncStatus("SYNCING");
       const res = await fetch("/api/surface/state", { cache: "no-store" });
@@ -84,10 +88,12 @@ export function useInteractionSurface() {
       console.warn("[useInteractionSurface] Hydration failed:", err);
       setSyncStatus("OFFLINE");
     }
-  }, []);
+  }, [isAuthenticated]);
 
-  // 2. Subscribe to shared reactive invalidations + periodic due-time check (zero extra SSE sockets)
+  // 2. Subscribe to shared reactive invalidations + visibility-aware fallback poll
   useEffect(() => {
+    if (!isAuthenticated) return;
+
     queueMicrotask(() => {
       void hydrate();
     });
@@ -115,6 +121,7 @@ export function useInteractionSurface() {
     };
 
     const onFocus = () => {
+      if (Date.now() - lastHydratedAtRef.current < 15_000) return;
       void hydrate();
     };
 
@@ -123,8 +130,9 @@ export function useInteractionSurface() {
     window.addEventListener("focus", onFocus);
 
     const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void hydrate();
-    }, 30_000);
+    }, 180_000);
 
     return () => {
       window.removeEventListener("lifeos:invalidate", onInvalidate);
@@ -132,7 +140,7 @@ export function useInteractionSurface() {
       window.removeEventListener("focus", onFocus);
       clearInterval(timer);
     };
-  }, [hydrate]);
+  }, [hydrate, isAuthenticated]);
 
   // 3. Dispatch Action through Sovereign Kernel Gateway
   const dispatchAction = useCallback(

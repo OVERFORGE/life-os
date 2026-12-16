@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
 import { Session } from "@/server/db/models/Session";
+import { invalidateSessionCacheForUser } from "@/server/services/sessionManager";
 
 // DELETE /api/sessions/[id] — revoke a specific session (remote logout)
 export async function DELETE(
@@ -22,6 +23,7 @@ export async function DELETE(
   }
 
   await Session.findByIdAndUpdate(id, { isRevoked: true });
+  invalidateSessionCacheForUser(userId);
 
   return NextResponse.json({ ok: true });
 }
@@ -42,6 +44,7 @@ export async function POST(req: Request) {
       { userId, sessionToken: { $ne: currentSessionId }, isRevoked: false },
       { isRevoked: true }
     );
+    invalidateSessionCacheForUser(userId);
     return NextResponse.json({ ok: true });
   }
 

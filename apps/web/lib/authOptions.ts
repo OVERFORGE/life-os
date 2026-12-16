@@ -141,10 +141,30 @@ export const authOptions: NextAuthOptions = {
       return true;
     },
 
-    async jwt({ token, trigger, account }) {
+    async jwt({ token, user, trigger, account }) {
       // On initial sign-in, assign a unique session ID
       if (trigger === "signIn" || !token.sessionId) {
         token.sessionId = crypto.randomUUID();
+      }
+
+      if ((user as any)?.id) {
+        token.userId = String((user as any).id);
+      }
+
+      if (!token.userId && token.email) {
+        try {
+          await connectDB();
+          const dbUser: any = await User.findOne({ email: token.email })
+            .select("_id name avatar")
+            .lean();
+          if (dbUser?._id) {
+            token.userId = dbUser._id.toString();
+            if (dbUser.name && !token.name) token.name = dbUser.name;
+            if (dbUser.avatar && !token.picture) token.picture = dbUser.avatar;
+          }
+        } catch {
+          // Non-fatal fallback: session callback will resolve if needed
+        }
       }
 
       if (account && account.provider === "google" && account.access_token) {
@@ -222,20 +242,35 @@ export const authOptions: NextAuthOptions = {
     async session({ session, token }) {
       await connectDB();
 
-      const dbUser = await User.findOne({ email: session.user?.email });
+      let resolvedUserId = typeof token?.userId === "string" ? token.userId : "";
 
-      if (dbUser && session.user) {
-        (session.user as any).id = dbUser._id.toString();
-        if (dbUser.name && !session.user.name) {
-          session.user.name = dbUser.name;
+      if (resolvedUserId && session.user) {
+        (session.user as any).id = resolvedUserId;
+        if (typeof token?.name === "string" && !session.user.name) {
+          session.user.name = token.name;
         }
-        if (dbUser.avatar) {
-          session.user.image = dbUser.avatar;
-        } else if (session.user.image) {
-          User.updateOne(
-            { _id: dbUser._id },
-            { $set: { avatar: session.user.image } }
-          ).catch(() => {});
+        if (typeof token?.picture === "string" && !session.user.image) {
+          session.user.image = token.picture;
+        }
+      } else if (session.user?.email) {
+        const dbUser: any = await User.findOne({ email: session.user.email })
+          .select("_id name avatar")
+          .lean();
+
+        if (dbUser && session.user) {
+          resolvedUserId = dbUser._id.toString();
+          (session.user as any).id = resolvedUserId;
+          if (dbUser.name && !session.user.name) {
+            session.user.name = dbUser.name;
+          }
+          if (dbUser.avatar) {
+            session.user.image = dbUser.avatar;
+          } else if (session.user.image) {
+            User.updateOne(
+              { _id: dbUser._id },
+              { $set: { avatar: session.user.image } }
+            ).catch(() => {});
+          }
         }
       }
 
@@ -276,11 +311,11 @@ export const authOptions: NextAuthOptions = {
           return session;
         }
 
-        if (dbUser?._id) {
+        if (resolvedUserId) {
           const deviceId = normalizeDeviceId(headerDeviceId || cookieDeviceId);
           const deviceInfo = parseUserAgent(ua);
           const admit = await admitOrEnforceDeviceSession({
-            userId: String(dbUser._id),
+            userId: resolvedUserId,
             sessionToken: token.sessionId as string,
             deviceId,
             deviceInfo,

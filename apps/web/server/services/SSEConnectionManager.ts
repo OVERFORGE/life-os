@@ -37,6 +37,9 @@ export class SSEConnectionManager {
   private userStreams: Map<string, Map<string, ActiveClientStream>> = new Map();
   private ipRateLimits: Map<string, { count: number; resetAt: number }> = new Map();
   private totalConnections = 0;
+  private sharedChangeStream: any = null;
+  private sharedFallbackPollTimer: NodeJS.Timeout | null = null;
+  private bridgeStarted = false;
 
   private constructor() {}
 
@@ -48,6 +51,7 @@ export class SSEConnectionManager {
   }
 
   public reset(): void {
+    this.stopJournalBridge();
     this.userStreams.clear();
     this.ipRateLimits.clear();
     this.totalConnections = 0;
@@ -153,7 +157,114 @@ export class SSEConnectionManager {
       if (streams.size === 0) {
         this.userStreams.delete(userId);
       }
+      if (this.totalConnections === 0) {
+        this.stopJournalBridge();
+      }
     }
+  }
+
+  public markStreamHealthy(userId: string, streamId: string): void {
+    const stream = this.userStreams.get(userId)?.get(streamId);
+    if (stream) {
+      stream.unacknowledgedFrames = 0;
+    }
+  }
+
+  public ensureJournalBridge(journalModel: any): void {
+    if (this.bridgeStarted || this.totalConnections === 0 || !journalModel) {
+      return;
+    }
+    this.bridgeStarted = true;
+
+    const emitDoc = (doc: any) => {
+      if (!doc?.userId || typeof doc.deliverySeq !== "number") return;
+      this.broadcastToUser(String(doc.userId), {
+        eventId: doc.eventId,
+        eventType: doc.eventType,
+        aggregateId: doc.aggregateId,
+        aggregateType: doc.aggregateType,
+        deliverySeq: doc.deliverySeq,
+        seqConn: 0,
+        occurredAt: doc.occurredAt ? new Date(doc.occurredAt).getTime() : Date.now(),
+        invalidationTags: Array.isArray(doc.invalidationTags) ? doc.invalidationTags : [],
+      });
+    };
+
+    const startFallbackPoll = () => {
+      if (this.sharedFallbackPollTimer || this.totalConnections === 0) return;
+      this.sharedFallbackPollTimer = setInterval(async () => {
+        if (this.totalConnections === 0) {
+          this.stopJournalBridge();
+          return;
+        }
+        const connectedUsers = Array.from(this.userStreams.keys());
+        if (connectedUsers.length === 0) return;
+
+        let minHighWater = Number.MAX_SAFE_INTEGER;
+        for (const streams of this.userStreams.values()) {
+          for (const stream of streams.values()) {
+            if (stream.highWaterSeq < minHighWater) {
+              minHighWater = stream.highWaterSeq;
+            }
+          }
+        }
+        if (minHighWater === Number.MAX_SAFE_INTEGER) minHighWater = 0;
+
+        try {
+          const docs = await journalModel
+            .find({
+              userId: { $in: connectedUsers },
+              deliverySeq: { $gt: minHighWater },
+            })
+            .sort({ deliverySeq: 1 })
+            .limit(100)
+            .lean();
+          for (const doc of docs) {
+            emitDoc(doc);
+          }
+        } catch {
+          // Non-fatal transient poll error
+        }
+      }, 15_000);
+    };
+
+    if (typeof journalModel.watch === "function") {
+      try {
+        this.sharedChangeStream = journalModel.watch(
+          [{ $match: { operationType: { $in: ["insert", "update", "replace"] } } }],
+          { fullDocument: "updateLookup" }
+        );
+        this.sharedChangeStream.on("change", (change: any) => {
+          if (change?.fullDocument) {
+            emitDoc(change.fullDocument);
+          }
+        });
+        this.sharedChangeStream.on("error", () => {
+          if (this.sharedChangeStream && typeof this.sharedChangeStream.close === "function") {
+            Promise.resolve(this.sharedChangeStream.close()).catch(() => {});
+          }
+          this.sharedChangeStream = null;
+          startFallbackPoll();
+        });
+        return;
+      } catch {
+        this.sharedChangeStream = null;
+      }
+    }
+
+    startFallbackPoll();
+  }
+
+  public stopJournalBridge(): void {
+    this.bridgeStarted = false;
+    if (this.sharedFallbackPollTimer) {
+      clearInterval(this.sharedFallbackPollTimer);
+      this.sharedFallbackPollTimer = null;
+    }
+    if (this.sharedChangeStream && typeof this.sharedChangeStream.close === "function") {
+      Promise.resolve(this.sharedChangeStream.close()).catch(() => {});
+    }
+    this.sharedChangeStream = null;
   }
 
   public advanceStreamHighWaterSeq(userId: string, streamId: string, seq: number): void {

@@ -61,26 +61,18 @@ export async function getAuthSession() {
 
       if (decoded && decoded.id && typeof decoded.sessionId === "string" && decoded.sessionId.trim()) {
         const { connectDB } = await import("@/server/db/connect");
-        const { Session } = await import("@/server/db/models/Session");
+        const { verifyAndTouchMobileSession } = await import("@/server/services/sessionManager");
         await connectDB();
 
-        const sessionRecord = await Session.findOne({
-          sessionToken: decoded.sessionId,
-          userId: decoded.id,
-        })
-          .select("isRevoked")
-          .lean();
+        const isValidSession = await verifyAndTouchMobileSession(
+          String(decoded.id),
+          decoded.sessionId
+        );
 
         // Fail closed if Session record is missing or revoked
-        if (!sessionRecord || (sessionRecord as any).isRevoked) {
+        if (!isValidSession) {
           return null;
         }
-
-        // Optionally update lastActive
-        Session.updateOne(
-          { sessionToken: decoded.sessionId },
-          { $set: { lastActive: new Date() } }
-        ).catch(() => {});
 
         // Resolve user name from token or database, rejecting generic device names
         let userName = decoded.name;

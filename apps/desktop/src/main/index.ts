@@ -15,7 +15,7 @@ import {
   updateAmbientPrefs,
 } from "./ambientPrefs";
 
-const PRODUCTION_WEB_URL = "https://life-os-gamma-ten.vercel.app";
+const PRODUCTION_WEB_URL = "https://life-os-app.duckdns.org";
 const DEV_WEB_URL = "http://localhost:3456";
 const IS_PACKAGED = app.isPackaged;
 
@@ -197,7 +197,7 @@ function handleDeepLink(url: string): void {
       }
       return;
     }
-  } catch {}
+  } catch { }
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -461,7 +461,7 @@ function createHudWindow(): BrowserWindow {
         background-color: transparent !important;
         overflow: hidden !important;
       }
-    `).catch(() => {});
+    `).catch(() => { });
   };
 
   hud.webContents.on("dom-ready", injectTransparentStyles);
@@ -555,7 +555,7 @@ function createTrayNudgeWindow(): BrowserWindow {
         background-color: transparent !important;
         overflow: hidden !important;
       }
-    `).catch(() => {});
+    `).catch(() => { });
   };
 
   nudge.webContents.on("dom-ready", injectTransparentStyles);
@@ -705,12 +705,12 @@ app.whenReady().then(() => {
           ...details.responseHeaders,
           "Content-Security-Policy": [
             `default-src 'self' ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
-              `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
-              `style-src 'self' 'unsafe-inline' https:; ` +
-              `font-src 'self' https: data:; ` +
-              `img-src 'self' data: https: blob:; ` +
-              `media-src 'self' blob: data: ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
-              `connect-src 'self' ${webOrigin} http://localhost:3456 http://localhost:3000 https: wss: ws:;`,
+            `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
+            `style-src 'self' 'unsafe-inline' https:; ` +
+            `font-src 'self' https: data:; ` +
+            `img-src 'self' data: https: blob:; ` +
+            `media-src 'self' blob: data: ${webOrigin} http://localhost:3456 http://localhost:3000 https:; ` +
+            `connect-src 'self' ${webOrigin} http://localhost:3456 http://localhost:3000 https: wss: ws:;`,
           ],
         },
       });
@@ -765,7 +765,7 @@ app.whenReady().then(() => {
           hudSummonSource = "manual";
         }
       }
-    } catch {}
+    } catch { }
   }, 150);
 
   // Window Controls

@@ -7,7 +7,7 @@ export const outboxSweeperFunction = inngest.createFunction(
     id: "outbox-sweeper-cron",
     name: "Durable Outbox Sweeper Recovery",
     retries: 2,
-    triggers: [{ cron: "*/5 * * * *" }],
+    triggers: [{ cron: "0 */6 * * *" }],
   },
   async ({ step }: { step: any }) => {
     const sweepResult = await step.run("recover-pending-outbox-events", async () => {

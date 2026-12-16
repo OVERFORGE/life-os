@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
 import { Session } from "@/server/db/models/Session";
+import { invalidateSessionCacheForToken } from "@/server/services/sessionManager";
 
 export const runtime = "nodejs";
 
@@ -25,6 +26,7 @@ export async function DELETE() {
       { sessionToken: currentSessionId, userId },
       { $set: { isRevoked: true, lastActive: new Date() } }
     );
+    invalidateSessionCacheForToken(currentSessionId);
   }
 
   return NextResponse.json({ ok: true });

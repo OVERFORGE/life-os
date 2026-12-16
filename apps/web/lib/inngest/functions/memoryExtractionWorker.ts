@@ -70,7 +70,7 @@ export const memorySweeperFunction = inngest.createFunction(
     id: "memory-sweeper-cron",
     name: "Durable Memory Job Sweeper Recovery",
     retries: 2,
-    triggers: [{ cron: "*/5 * * * *" }],
+    triggers: [{ cron: "0 */6 * * *" }],
   },
   async ({ step }: { step: any }) => {
     return await step.run("sweep-due-memory-jobs", async () => {

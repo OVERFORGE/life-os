@@ -1919,18 +1919,23 @@ export default function ConnectionsPage() {
                         </div>
 
                         <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider pt-1">
-                          2. Production (Vercel HTTPS):
+                          2. Production (HTTPS):
                         </p>
                         <div className="flex items-center gap-2 bg-[#121315] border border-[#26272B] px-3 py-2 rounded-xl">
                           <span className="font-mono text-[11px] text-[#ECE7E3] truncate flex-1">
-                            https://life-os-gamma-ten.vercel.app/api/connections/spotify/callback
+                            {`${(process.env.NEXT_PUBLIC_APP_URL || "https://life-os-app.duckdns.org").replace(/\/+$/, "")}/api/connections/spotify/callback`}
                           </span>
                           <button
                             type="button"
-                            onClick={() => handleCopyUri("https://life-os-gamma-ten.vercel.app/api/connections/spotify/callback")}
+                            onClick={() =>
+                              handleCopyUri(
+                                `${(process.env.NEXT_PUBLIC_APP_URL || "https://life-os-app.duckdns.org").replace(/\/+$/, "")}/api/connections/spotify/callback`
+                              )
+                            }
                             className="px-2 py-1 bg-[#26282E] hover:bg-[#30333A] border border-[#3E424B] rounded-lg text-[10px] font-semibold text-white flex items-center gap-1 transition-colors cursor-pointer"
                           >
-                            {copiedUri === "https://life-os-gamma-ten.vercel.app/api/connections/spotify/callback" ? (
+                            {copiedUri ===
+                            `${(process.env.NEXT_PUBLIC_APP_URL || "https://life-os-app.duckdns.org").replace(/\/+$/, "")}/api/connections/spotify/callback` ? (
                               <>
                                 <Check className="w-3 h-3 text-[#E8414A]" />
                                 <span>Copied!</span>
