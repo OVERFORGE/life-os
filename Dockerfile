@@ -7,22 +7,22 @@ RUN corepack enable && corepack prepare pnpm@10.27.0 --activate
 WORKDIR /app
 
 FROM base AS deps
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY .npmrc package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json ./apps/web/package.json
 COPY packages/design-system/package.json ./packages/design-system/package.json
 COPY packages/execution-kernel/package.json ./packages/execution-kernel/package.json
 RUN pnpm install --frozen-lockfile --filter web... --ignore-scripts
 
-FROM base AS builder
+FROM deps AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
-COPY --from=deps /app/packages/design-system/node_modules ./packages/design-system/node_modules
-COPY --from=deps /app/packages/execution-kernel/node_modules ./packages/execution-kernel/node_modules
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json ./
+COPY turbo.json ./
 COPY packages ./packages
 COPY apps/web ./apps/web
 
+ARG NEXT_PUBLIC_APP_URL=https://life-os-app.duckdns.org
+ARG NEXT_PUBLIC_ENABLE_SSE=true
+ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
+ENV NEXT_PUBLIC_ENABLE_SSE=$NEXT_PUBLIC_ENABLE_SSE
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN pnpm --filter web build
@@ -34,6 +34,9 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3000
+ENV HF_HOME="/app/.cache/huggingface"
+
+RUN mkdir -p /app/.cache && chown -R node:node /app/.cache
 
 COPY --from=builder --chown=node:node /app/apps/web/.next/standalone ./
 COPY --from=builder --chown=node:node /app/apps/web/.next/static ./apps/web/.next/static

@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://life-os-app.duckdns.org}
+        NEXT_PUBLIC_ENABLE_SSE: ${NEXT_PUBLIC_ENABLE_SSE:-true}
     container_name: lifeos-web
     restart: unless-stopped
     env_file:
@@ -11,6 +14,8 @@ services:
       NODE_ENV: production
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
+    volumes:
+      - lifeos_cache:/app/.cache
     mem_limit: 4g
     logging:
       driver: json-file
@@ -48,6 +53,7 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  lifeos_cache:
 
 networks:
   lifeos_net:
