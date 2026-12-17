@@ -21,16 +21,40 @@ const PROTECTED_PREFIXES = [
 ];
 
 export async function middleware(req: NextRequest) {
-  // getToken reads the encrypted NextAuth JWT cookie.
-  // We pass cookieName explicitly to handle both HTTP (dev) and HTTPS (prod).
-  const token = await getToken({
+  const forwardedProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const forwardedHost =
+    req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    req.headers.get("host");
+  const isSecure =
+    forwardedProto === "https" ||
+    req.nextUrl.protocol === "https:" ||
+    req.cookies.has("__Secure-next-auth.session-token");
+  const publicOrigin = forwardedHost
+    ? `${isSecure ? "https" : "http"}://${forwardedHost}`
+    : req.nextUrl.origin;
+
+  const secret = process.env.NEXTAUTH_SECRET || "some-random-string";
+  const primaryCookieName = isSecure
+    ? "__Secure-next-auth.session-token"
+    : "next-auth.session-token";
+  const fallbackCookieName = isSecure
+    ? "next-auth.session-token"
+    : "__Secure-next-auth.session-token";
+
+  let token = await getToken({
     req,
-    secret: process.env.NEXTAUTH_SECRET || "some-random-string",
-    cookieName:
-      req.nextUrl.protocol === "https:"
-        ? "__Secure-next-auth.session-token"
-        : "next-auth.session-token",
+    secret,
+    cookieName: primaryCookieName,
+    secureCookie: isSecure,
   });
+  if (!token && req.cookies.has(fallbackCookieName)) {
+    token = await getToken({
+      req,
+      secret,
+      cookieName: fallbackCookieName,
+      secureCookie: !isSecure,
+    });
+  }
 
   const { pathname } = req.nextUrl;
 
@@ -40,9 +64,9 @@ export async function middleware(req: NextRequest) {
   // Desktop apps never see the marketing/landing page at `/`
   if (isDesktop && pathname === "/") {
     if (token) {
-      return NextResponse.redirect(new URL("/dashboard", req.url));
+      return NextResponse.redirect(new URL("/dashboard", publicOrigin));
     }
-    return NextResponse.redirect(new URL("/login", req.url));
+    return NextResponse.redirect(new URL("/login", publicOrigin));
   }
 
   const isProtected = PROTECTED_PREFIXES.some((prefix) =>
@@ -51,7 +75,7 @@ export async function middleware(req: NextRequest) {
 
   // If trying to access a protected route without a session → redirect to /login
   if (isProtected && !token) {
-    const loginUrl = new URL("/login", req.url);
+    const loginUrl = new URL("/login", publicOrigin);
     loginUrl.searchParams.set("callbackUrl", pathname);
     return NextResponse.redirect(loginUrl);
   }

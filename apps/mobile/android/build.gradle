@@ -22,3 +22,12 @@ allprojects {
 
 apply plugin: "expo-root-project"
 apply plugin: "com.facebook.react.rootproject"
+
+subprojects { subproject ->
+  if (System.getProperty("os.name").toLowerCase().contains("windows") && subproject.name == "react-native-reanimated") {
+    subproject.afterEvaluate {
+      subproject.android.externalNativeBuild.cmake.buildStagingDirectory = new File("D:/rncxx/reanimated")
+      subproject.android.defaultConfig.externalNativeBuild.cmake.arguments.add("-DCMAKE_OBJECT_PATH_MAX=128")
+    }
+  }
+}

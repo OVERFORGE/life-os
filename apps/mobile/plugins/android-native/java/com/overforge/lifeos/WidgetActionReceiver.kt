@@ -32,7 +32,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         private const val TAG = "WidgetActionReceiver"
         const val ACTION_HEADLESS_DISPATCH = "com.overforge.lifeos.ACTION_HEADLESS_DISPATCH"
         const val PREFS_NAME = GlanceWidgetProvider.PREFS_NAME
-        const val DEFAULT_API_URL = "https://life-os-gamma-ten.vercel.app/api"
+        const val DEFAULT_API_URL = "https://life-os-app.duckdns.org/api"
 
         private val executor = Executors.newSingleThreadExecutor()
 

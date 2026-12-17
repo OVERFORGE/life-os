@@ -16,6 +16,11 @@ config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, "node_modules"),
   path.resolve(workspaceRoot, "node_modules"),
 ];
+config.resolver.extraNodeModules = {
+  ...(config.resolver.extraNodeModules || {}),
+  "@life-os/design-system": path.resolve(workspaceRoot, "packages/design-system"),
+  "@life-os/execution-kernel": path.resolve(workspaceRoot, "packages/execution-kernel"),
+};
 
 // Block irrelevant directories from Metro's file watcher and crawler
 const defaultBlockList = Array.isArray(config.resolver.blockList)
