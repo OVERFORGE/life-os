@@ -63,6 +63,13 @@ export interface HandleInput {
   timezone?: string;
   referenceTimeMs?: number;
   incognito?: boolean;
+  interactionChannel?: "text" | "voice";
+  voiceTurnContext?: {
+    wasInterrupted?: boolean;
+    spokenPrefix?: string;
+    unspokenRemainder?: string;
+    sessionState?: "active" | "interrupted" | "holding";
+  };
   abortSignal?: AbortSignal;
   surfaceContext?: {
     activeExecutionTitle?: string;

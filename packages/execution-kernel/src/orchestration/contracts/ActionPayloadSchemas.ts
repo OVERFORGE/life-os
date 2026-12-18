@@ -183,9 +183,33 @@ export interface RescheduleOccurrencePayload {
 }
 
 export interface CancelOccurrencePayload {
-  occurrenceId: string;
+  occurrenceId?: string;
+  title?: string;
+  dateOnly?: string;
+  status?: "CANCELLED" | "SKIPPED";
   reason?: string;
   cancelSeriesScope?: "THIS_INSTANCE_ONLY" | "ALL_FUTURE_INSTANCES";
+}
+
+export interface DeleteTemporalSeriesPayload {
+  seriesId?: string;
+  title?: string;
+  effectiveFromDate?: string;    // YYYY-MM-DD (defaults to today in user timezone)
+  preservePastHistory?: boolean; // default true
+  reason?: string;
+  timezone?: string;
+}
+
+export interface CancelScheduleRangePayload {
+  startDate: string;             // YYYY-MM-DD
+  endDate: string;               // YYYY-MM-DD
+  seriesId?: string;
+  title?: string;
+  daysOfWeek?: number[];         // 0=Sun .. 6=Sat
+  kind?: "HARD_EVENT" | "ROUTINE_BLOCK" | "WORK_SESSION" | "TRANSITION_BUFFER" | "EPHEMERAL_PING";
+  targetStatus?: "CANCELLED" | "SKIPPED";
+  reason?: string;
+  timezone?: string;
 }
 
 export interface CreateTemporalSeriesPayload {
@@ -328,6 +352,8 @@ export interface DomainActionPayloadMap {
   reschedule_occurrence: RescheduleOccurrencePayload;
   cancel_occurrence: CancelOccurrencePayload;
   create_temporal_series: CreateTemporalSeriesPayload;
+  delete_temporal_series: DeleteTemporalSeriesPayload;
+  cancel_schedule_range: CancelScheduleRangePayload;
   log_execution_interval: LogExecutionIntervalPayload;
   schedule_alarm: ScheduleAlarmPayload;
   list_alarms: ListAlarmsPayload;

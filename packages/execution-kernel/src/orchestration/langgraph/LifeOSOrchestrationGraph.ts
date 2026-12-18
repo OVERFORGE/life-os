@@ -2396,6 +2396,8 @@ export class LifeOSOrchestrationGraph {
           response = await GroundedResponseGenerator.getInstance().synthesizeFromEvidence(evidencePackage, {
             runnableConfig: config,
             signal: req.abortSignal,
+            interactionChannel: req.interactionChannel,
+            voiceTurnContext: req.voiceTurnContext,
           });
         } else {
           response = GroundedResponseGenerator.getInstance().generateResponse(
@@ -2735,6 +2737,11 @@ export class LifeOSOrchestrationGraph {
         }
         if (req.surfaceContext?.sourceSurface === "DESKTOP_HUD") {
           contextProjection += `\n[SURFACE CONTEXT: DESKTOP HUD VOICE DUPLEX]: Keep replies natural, spoken, 1-3 sentences. Append '<dialogue_status>concluded</dialogue_status>' only if the user explicitly concludes the conversation.\n`;
+        } else if (req.interactionChannel === "voice") {
+          contextProjection += `\n[INTERACTION CHANNEL: REALTIME VOICE]: Speak naturally in crisp, conversational prose (1-4 short sentences, no markdown bullets, tables, or headers). Lead immediately with the direct answer.\n`;
+        }
+        if (req.voiceTurnContext?.wasInterrupted) {
+          contextProjection += `\n[VOICE BARGE-IN CONTEXT]: The user interrupted you while you were speaking.\n- Already spoken aloud: "${req.voiceTurnContext.spokenPrefix || ""}"\n- Unspoken remainder: "${req.voiceTurnContext.unspokenRemainder || ""}"\nInterpret the user's new utterance semantically in light of this interruption: if they are pausing/holding, acknowledge briefly and stay ready; if they ask to continue, pick up naturally from the unspoken remainder; if they redirect or cancel, pivot immediately without repeating what was already spoken.\n`;
         }
 
         const systemPrompt =

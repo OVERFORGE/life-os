@@ -22,7 +22,16 @@ export async function POST(req: NextRequest, props: RouteParams) {
   await connectDB();
 
   const { id: conversationId } = await props.params;
-  const { message, model, mode = "general", streamFormat, requestId: bodyRequestId, incognito: bodyIncognito } = await req.json();
+  const {
+    message,
+    model,
+    mode = "general",
+    streamFormat,
+    requestId: bodyRequestId,
+    incognito: bodyIncognito,
+    interactionChannel,
+    voiceTurnContext,
+  } = await req.json();
   const requestId =
     (typeof bodyRequestId === "string" && bodyRequestId.trim()) ||
     req.headers.get("x-request-id") ||
@@ -79,6 +88,8 @@ export async function POST(req: NextRequest, props: RouteParams) {
       model,
       mode,
       incognito: isIncognito,
+      interactionChannel: interactionChannel === "voice" ? "voice" : "text",
+      voiceTurnContext,
       timezone: userTimezone || "UTC",
       referenceTimeMs: Date.now(),
       abortSignal: req.signal,

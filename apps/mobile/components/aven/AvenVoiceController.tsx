@@ -6,8 +6,12 @@ import * as Haptics from 'expo-haptics';
 import { darkTheme, palette } from '@life-os/design-system';
 import { AvenOrb, type OrbVisualState } from './AvenOrb';
 import { VoiceRecorder, transcribeAudio } from '../../utils/audioCapture';
-import { speakAndListen, splitIntoSpeechSentences, stopSpeaking } from '../../utils/ttsManager';
-import { streamAvenConversation } from '../../services/AvenStreamClient';
+import {
+  StreamingTtsQueue,
+  splitIntoSpeechClauses,
+  stopSpeaking,
+} from '../../utils/ttsManager';
+import { streamAvenConversation, type VoiceTurnContext } from '../../services/AvenStreamClient';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
 import { ActiveExecutionNotificationManager } from '../../services/ActiveExecutionNotificationManager';
 import { MobileVoiceModelManager } from '../../services/localVoice/MobileVoiceModelManager';
@@ -55,20 +59,23 @@ export function AvenVoiceController({
   const recorderRef = useRef(new VoiceRecorder());
   const streamAbortRef = useRef<(() => void) | null>(null);
   const turnSeqRef = useRef(0);
-  const ttsQueueRef = useRef<string[]>([]);
-  const ttsPlayingRef = useRef(false);
-  const streamFinishedRef = useRef(false);
+  const ttsQueueRef = useRef<StreamingTtsQueue | null>(null);
+  const pendingInterruptionRef = useRef<VoiceTurnContext | undefined>(undefined);
   const sentenceBufRef = useRef('');
+  const firstClauseEmittedRef = useRef(false);
 
   const stopAllAudioAndStreams = useCallback(async () => {
     turnSeqRef.current++;
-    ttsQueueRef.current = [];
-    ttsPlayingRef.current = false;
-    streamFinishedRef.current = true;
     sentenceBufRef.current = '';
+    firstClauseEmittedRef.current = false;
     streamAbortRef.current?.();
     streamAbortRef.current = null;
-    await stopSpeaking();
+    if (ttsQueueRef.current) {
+      await ttsQueueRef.current.interrupt();
+      ttsQueueRef.current = null;
+    } else {
+      await stopSpeaking();
+    }
     await recorderRef.current.cancelRecording();
   }, []);
 
@@ -115,10 +122,12 @@ export function AvenVoiceController({
     setAssistantTranscript('');
     setVoiceState('THINKING');
 
-    ttsQueueRef.current = [];
-    ttsPlayingRef.current = false;
-    streamFinishedRef.current = false;
+    if (ttsQueueRef.current) {
+      await ttsQueueRef.current.interrupt();
+      ttsQueueRef.current = null;
+    }
     sentenceBufRef.current = '';
+    firstClauseEmittedRef.current = false;
     let bargeInArmed = false;
 
     const armBargeIn = () => {
@@ -137,12 +146,24 @@ export function AvenVoiceController({
             isBargeIn: true,
             onBargeIn: () => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              ttsQueueRef.current = [];
-              ttsPlayingRef.current = false;
-              streamFinishedRef.current = true;
               streamAbortRef.current?.();
               streamAbortRef.current = null;
-              void stopSpeaking();
+              const activeQueue = ttsQueueRef.current;
+              ttsQueueRef.current = null;
+              if (activeQueue) {
+                void activeQueue.interrupt().then((ctx) => {
+                  if (ctx.spokenPrefix || ctx.unspokenRemainder) {
+                    pendingInterruptionRef.current = {
+                      wasInterrupted: true,
+                      spokenPrefix: ctx.spokenPrefix,
+                      unspokenRemainder: ctx.unspokenRemainder,
+                      sessionState: 'interrupted',
+                    };
+                  }
+                });
+              } else {
+                void stopSpeaking();
+              }
               if (mountedRef.current) setVoiceState('LISTENING');
             },
             onVolume: (vol) => {
@@ -153,37 +174,33 @@ export function AvenVoiceController({
       });
     };
 
-    const pumpTtsQueue = async () => {
-      if (ttsPlayingRef.current) return;
-      ttsPlayingRef.current = true;
-      while (ttsQueueRef.current.length > 0) {
-        if (!mountedRef.current || myTurn !== turnSeqRef.current) {
-          ttsPlayingRef.current = false;
-          return;
-        }
-        const sentence = ttsQueueRef.current.shift();
-        if (!sentence) continue;
+    const queue = new StreamingTtsQueue({
+      onStartSpeaking: () => {
+        if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
         setVoiceState('SPEAKING');
         armBargeIn();
-        await new Promise<void>((resolve) => {
-          void speakAndListen(sentence, resolve);
-        });
-      }
-      ttsPlayingRef.current = false;
-      if (streamFinishedRef.current && mountedRef.current && myTurn === turnSeqRef.current) {
+      },
+      onAllDone: () => {
+        if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
         if (!isMutedRef.current) {
           void startListeningTurnRef.current();
         } else {
           setVoiceState('PAUSED');
         }
-      }
-    };
+      },
+    });
+    ttsQueueRef.current = queue;
+
+    const voiceTurnContext = pendingInterruptionRef.current;
+    pendingInterruptionRef.current = undefined;
 
     const req = streamAvenConversation({
       message: spokenText,
       conversationId: convIdRef.current,
       mode: 'general',
       incognito,
+      interactionChannel: 'voice',
+      voiceTurnContext,
       onConversationId: (id) => {
         convIdRef.current = id;
         onConversationId?.(id);
@@ -192,11 +209,16 @@ export function AvenVoiceController({
         if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
         setAssistantTranscript(visible);
         sentenceBufRef.current += delta;
-        const { ready, remainder } = splitIntoSpeechSentences(sentenceBufRef.current);
+        const { ready, remainder } = splitIntoSpeechClauses(
+          sentenceBufRef.current,
+          !firstClauseEmittedRef.current
+        );
         sentenceBufRef.current = remainder;
         if (ready.length > 0) {
-          ttsQueueRef.current.push(...ready);
-          void pumpTtsQueue();
+          firstClauseEmittedRef.current = true;
+          for (const clause of ready) {
+            queue.enqueue(clause);
+          }
         }
       },
     });
@@ -215,24 +237,17 @@ export function AvenVoiceController({
 
       const leftover = sentenceBufRef.current.trim();
       sentenceBufRef.current = '';
-      streamFinishedRef.current = true;
 
       if (leftover.length > 0) {
-        ttsQueueRef.current.push(leftover);
-        void pumpTtsQueue();
-      } else if (!ttsPlayingRef.current && ttsQueueRef.current.length === 0) {
-        if (!reply || !bargeInArmed) {
-          ttsQueueRef.current.push(reply);
-          void pumpTtsQueue();
-        } else if (!isMutedRef.current) {
-          void startListeningTurnRef.current();
-        } else {
-          setVoiceState('PAUSED');
-        }
+        firstClauseEmittedRef.current = true;
+        queue.enqueue(leftover);
+      } else if (!firstClauseEmittedRef.current && reply) {
+        firstClauseEmittedRef.current = true;
+        queue.enqueue(reply);
       }
+      queue.markStreamFinished();
     } catch (err: any) {
       streamAbortRef.current = null;
-      streamFinishedRef.current = true;
       if (!mountedRef.current || myTurn !== turnSeqRef.current) return;
       if (err?.message === 'Request aborted') return;
       setErrorMessage(err?.message || 'Unable to reach Aven');

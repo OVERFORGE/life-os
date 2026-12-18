@@ -300,6 +300,9 @@ export class ConversationService {
               message: input.message,
               timezone: input.timezone,
               referenceTimeMs: input.referenceTimeMs,
+              interactionChannel: input.interactionChannel,
+              voiceTurnContext: input.voiceTurnContext,
+              surfaceContext: input.surfaceContext,
               abortSignal: requestAbortController.signal,
               streamMode: isEventsFormat ? "events" : "raw",
               onChunk: (chunk: string) => {

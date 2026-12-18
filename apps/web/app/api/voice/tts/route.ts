@@ -198,34 +198,52 @@ async function handleSynthesize(
       pitch: pitch || "+0Hz",
     });
 
-    const chunks: Buffer[] = [];
-    await new Promise<void>((resolve, reject) => {
-      audioStream.on("data", (chunk: Buffer) => {
-        chunks.push(chunk);
-      });
-      audioStream.on("end", () => {
-        try {
-          tts.close();
-        } catch (_) { }
-        resolve();
-      });
-      audioStream.on("error", (err: any) => {
-        try {
-          tts.close();
-        } catch (_) { }
-        reject(err);
-      });
+    // Stream MP3 chunks immediately as they arrive instead of buffering the entire utterance
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let closed = false;
+        const finish = () => {
+          if (closed) return;
+          closed = true;
+          clearTimeout(stallTimer);
+          try { tts.close(); } catch (_) {}
+          try { controller.close(); } catch (_) {}
+        };
+        const fail = (err: any) => {
+          if (closed) return;
+          closed = true;
+          clearTimeout(stallTimer);
+          try { tts.close(); } catch (_) {}
+          try { controller.error(err); } catch (_) {}
+        };
+        let stallTimer = setTimeout(() => {
+          fail(new Error("TTS stream timed out"));
+        }, 10000);
+
+        audioStream.on("data", (chunk: Buffer) => {
+          if (closed) return;
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => fail(new Error("TTS stream stalled")), 10000);
+          try {
+            controller.enqueue(new Uint8Array(chunk));
+          } catch (_) {
+            finish();
+          }
+        });
+        audioStream.on("end", finish);
+        audioStream.on("error", fail);
+      },
+      cancel() {
+        try { tts.close(); } catch (_) {}
+      },
     });
 
-    const audioBuffer = Buffer.concat(chunks);
-
-    return new Response(audioBuffer, {
+    return new Response(readable, {
       status: 200,
       headers: {
         "Content-Type": "audio/mpeg",
-        "Content-Length": String(audioBuffer.length),
-        "Accept-Ranges": "bytes",
         "Cache-Control": "private, no-store",
+        "X-Accel-Buffering": "no",
         "x-lifeos-voice": selectedVoice,
         "x-lifeos-voice-engine": "cloud",
       },

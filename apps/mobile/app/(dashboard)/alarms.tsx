@@ -134,7 +134,10 @@ export default function AlarmsScreen() {
   }, []);
 
   useEffect(() => {
-    void load();
+    const id = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => clearTimeout(id);
   }, [load]);
 
   const openNewEditor = () => {
@@ -270,7 +273,7 @@ export default function AlarmsScreen() {
   };
 
   return (
-    <ScreenContainer disableTopInset>
+    <ScreenContainer>
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/explore' as any))}
@@ -312,7 +315,7 @@ export default function AlarmsScreen() {
           >
             <Text style={styles.permissionTitle}>Allow exact alarms on Android</Text>
             <Text style={styles.permissionBody}>
-              Tap to enable "Alarms & reminders" so Aven can ring reliably while your phone is locked.
+              Tap to enable &ldquo;Alarms &amp; reminders&rdquo; so Aven can ring reliably while your phone is locked.
             </Text>
           </TouchableOpacity>
         )}
@@ -333,7 +336,7 @@ export default function AlarmsScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.avenTitle}>Ask Aven to set smart alarms</Text>
             <Text style={styles.avenSub}>
-              Try: "Set alarms 7:30 to 7:50 every 10 min" or "1.5h before uni tomorrow"
+              Try: &ldquo;Set alarms 7:30 to 7:50 every 10 min&rdquo; or &ldquo;1.5h before uni tomorrow&rdquo;
             </Text>
           </View>
         </TouchableOpacity>

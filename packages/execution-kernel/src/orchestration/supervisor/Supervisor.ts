@@ -35,6 +35,13 @@ export interface SupervisorRequest {
   onEvent?: (event: AvenStreamEvent) => void;
   abortSignal?: AbortSignal;
   streamMode?: "events" | "raw";
+  interactionChannel?: "text" | "voice";
+  voiceTurnContext?: {
+    wasInterrupted?: boolean;
+    spokenPrefix?: string;
+    unspokenRemainder?: string;
+    sessionState?: "active" | "interrupted" | "holding";
+  };
   surfaceContext?: {
     activeExecutionTitle?: string;
     activeExecutionCategory?: string;

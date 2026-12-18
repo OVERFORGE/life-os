@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { darkTheme, palette } from '@life-os/design-system';
@@ -40,6 +41,7 @@ const MONO_FONT = Platform.select({
 export default function CalendarScreen({ embedded = false }: { embedded?: boolean }) {
   const router = useRouter();
   const qc = useQueryClient();
+  const insets = useSafeAreaInsets();
 
   const [section, setSection] = useState<UnifiedDaySection>('flow');
   const [viewMode, setViewMode] = useState<FlowSubViewMode>('day');
@@ -461,7 +463,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
   return (
     <View style={styles.container}>
       {/* Image 1 Editorial Day Header */}
-      <View style={[styles.header, !embedded && { paddingTop: 52 }]}>
+      <View style={[styles.header, !embedded && { paddingTop: Math.max(insets.top, 12) + 8 }]}>
         <View style={styles.headerLeft}>
           <View style={styles.dateStepperRow}>
             <TouchableOpacity

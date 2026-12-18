@@ -118,6 +118,75 @@ export async function synthesizeLocalSpeech(
   }
 }
 
+export interface RealtimeTranscriptionHandle {
+  stop: () => Promise<void>;
+}
+
+/**
+ * Starts live streaming transcription using whisper.rn's transcribeRealtime when
+ * the local Whisper model is installed and supported; returns null otherwise so
+ * callers cleanly fall back to fast VAD + batch transcription.
+ */
+export async function startRealtimeTranscription(
+  onPartial: (text: string) => void,
+  onFinal?: (text: string) => void
+): Promise<RealtimeTranscriptionHandle | null> {
+  if (isExpoGoEnvironment()) return null;
+  const snap = await MobileVoiceModelManager.initialize().catch(() => null);
+  if (!snap?.preferLocalVoice || snap.sttState !== 'ready' || !snap.sttModelPath) {
+    return null;
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const whisperMod = require('whisper.rn');
+    const initWhisper = whisperMod?.initWhisper;
+    if (typeof initWhisper !== 'function') return null;
+
+    const modelPath = stripFileScheme(snap.sttModelPath);
+    if (!cachedWhisperCtx || cachedWhisperPath !== modelPath) {
+      if (cachedWhisperCtx?.release) {
+        await cachedWhisperCtx.release().catch(() => {});
+      }
+      cachedWhisperCtx = await initWhisper({ filePath: modelPath });
+      cachedWhisperPath = modelPath;
+    }
+
+    if (typeof cachedWhisperCtx?.transcribeRealtime !== 'function') {
+      return null;
+    }
+
+    const { stop, subscribe } = await cachedWhisperCtx.transcribeRealtime({
+      language: 'en',
+      realtimeAudioSec: 30,
+      realtimeAudioSliceSec: 2,
+    });
+
+    subscribe((evt: any) => {
+      const txt = typeof evt?.data?.result === 'string' ? evt.data.result.trim() : '';
+      if (!txt) return;
+      if (evt?.isCapturing) {
+        onPartial(txt);
+      } else {
+        onFinal?.(txt);
+      }
+    });
+
+    return {
+      stop: async () => {
+        try {
+          await stop();
+        } catch {
+          // Non-fatal
+        }
+      },
+    };
+  } catch (err) {
+    console.warn('[MobileLocalVoiceRuntime] Realtime Whisper STT unavailable:', err);
+    return null;
+  }
+}
+
 export async function releaseLocalVoiceRuntimes(): Promise<void> {
   try {
     if (cachedWhisperCtx?.release) {

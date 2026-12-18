@@ -8,6 +8,8 @@ import { AvenBlob } from "@/components/ai/AvenBlob";
 import { encodeAudioBlobToWav16k } from "@/features/voice/audioWav";
 import { subscribeStateChanged } from "@/lib/desktopBridge";
 import { base64ToWavBlob } from "@/lib/voiceModelsClient";
+import { SseStreamParser } from "@/features/chat/sseStreamParser";
+import { cleanTextForSpeech, extractSpokenClauses } from "@/features/voice/spokenClauseChunker";
 
 /**
  * Aven Minimal HUD with Full-Duplex Voice & Interactive WebGL2 Assistant Orb
@@ -38,6 +40,14 @@ export default function AvenHudPage() {
   const activeAudioContextRef = useRef<AudioContext | null>(null);
   const activeSourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const hudAudioQueueRef = useRef<ArrayBuffer[]>([]);
+  const hudPendingSlotsRef = useRef<Map<number, ArrayBuffer | null>>(new Map());
+  const hudNextSlotRef = useRef<number>(0);
+  const hudIsPlayingRef = useRef<boolean>(false);
+  const hudStreamDoneRef = useRef<boolean>(false);
+  const hudInFlightTtsRef = useRef<number>(0);
+  const hudConcludedRef = useRef<boolean>(false);
 
   // Auto-focus input on mount & sync selected voice preference
   useEffect(() => {
@@ -313,18 +323,179 @@ export default function AvenHudPage() {
       audioRef.current = null;
     }
 
+    const abortExistingHudPlayback = () => {
+      if (streamAbortRef.current) {
+        streamAbortRef.current.abort();
+        streamAbortRef.current = null;
+      }
+      if (activeSourceNodeRef.current) {
+        try {
+          activeSourceNodeRef.current.onended = null;
+          activeSourceNodeRef.current.stop();
+          activeSourceNodeRef.current.disconnect();
+        } catch (_) {}
+        activeSourceNodeRef.current = null;
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      hudAudioQueueRef.current = [];
+      hudPendingSlotsRef.current.clear();
+      hudNextSlotRef.current = 0;
+      hudIsPlayingRef.current = false;
+      hudStreamDoneRef.current = true;
+      hudInFlightTtsRef.current = 0;
+    };
+
+    abortExistingHudPlayback();
+
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
+    hudStreamDoneRef.current = false;
+    hudConcludedRef.current = false;
+    hudInFlightTtsRef.current = 0;
+    hudAudioQueueRef.current = [];
+    hudPendingSlotsRef.current.clear();
+    hudNextSlotRef.current = 0;
+    hudIsPlayingRef.current = false;
+
     setIsSubmitting(true);
     setIsListening(false);
     setIsSpeaking(false);
-    setResponse(null);
+    setResponse("");
+
+    const checkHudTurnDone = () => {
+      if (
+        hudStreamDoneRef.current &&
+        hudInFlightTtsRef.current === 0 &&
+        !hudIsPlayingRef.current &&
+        hudAudioQueueRef.current.length === 0 &&
+        hudPendingSlotsRef.current.size === 0
+      ) {
+        setIsSpeaking(false);
+        if (hudConcludedRef.current) {
+          setTimeout(() => hideHud(), 450);
+        } else {
+          setIsListening(true);
+          resetSilenceTimer();
+        }
+      }
+    };
+
+    const playNextHudBuffer = async () => {
+      if (abortController.signal.aborted) return;
+      if (hudAudioQueueRef.current.length === 0) {
+        hudIsPlayingRef.current = false;
+        checkHudTurnDone();
+        return;
+      }
+      hudIsPlayingRef.current = true;
+      setIsSpeaking(true);
+      const nextBuf = hudAudioQueueRef.current.shift()!;
+      try {
+        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+        if (!activeAudioContextRef.current || activeAudioContextRef.current.state === "closed") {
+          activeAudioContextRef.current = new AudioContextClass();
+        }
+        const audioCtx = activeAudioContextRef.current;
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+        const decoded = await audioCtx.decodeAudioData(nextBuf.slice(0));
+        if (abortController.signal.aborted) return;
+        const sourceNode = audioCtx.createBufferSource();
+        sourceNode.buffer = decoded;
+        sourceNode.connect(audioCtx.destination);
+        activeSourceNodeRef.current = sourceNode;
+        sourceNode.onended = () => {
+          if (activeSourceNodeRef.current === sourceNode) {
+            activeSourceNodeRef.current = null;
+          }
+          void playNextHudBuffer();
+        };
+        sourceNode.start(0);
+      } catch {
+        void playNextHudBuffer();
+      }
+    };
+
+    const drainHudSlots = () => {
+      while (hudPendingSlotsRef.current.has(hudNextSlotRef.current)) {
+        const buf = hudPendingSlotsRef.current.get(hudNextSlotRef.current);
+        hudPendingSlotsRef.current.delete(hudNextSlotRef.current);
+        hudNextSlotRef.current++;
+        if (buf) hudAudioQueueRef.current.push(buf);
+      }
+      if (!hudIsPlayingRef.current && hudAudioQueueRef.current.length > 0) {
+        void playNextHudBuffer();
+      }
+    };
+
+    const enqueueHudClause = async (clause: string, index: number) => {
+      const clean = cleanTextForSpeech(clause);
+      if (!clean) {
+        hudPendingSlotsRef.current.set(index, null);
+        drainHudSlots();
+        return;
+      }
+      hudInFlightTtsRef.current++;
+      try {
+        const activeVoice =
+          (typeof window !== "undefined" ? localStorage.getItem("lifeos_local_voice") : null) ||
+          selectedLocalVoice ||
+          "bm_george";
+        const preferLocal =
+          typeof window !== "undefined"
+            ? localStorage.getItem("lifeos_voice_prefer_local") !== "false"
+            : preferLocalVoice;
+
+        let arrayBuffer: ArrayBuffer | null = null;
+        const desktopVoice = typeof window !== "undefined" ? window.lifeosDesktop?.voiceModels : null;
+        if (preferLocal && desktopVoice) {
+          try {
+            const localRes = await desktopVoice.synthesize(clean, activeVoice);
+            if (abortController.signal.aborted) return;
+            arrayBuffer = await base64ToWavBlob(localRes.wavBase64).arrayBuffer();
+          } catch {}
+        }
+        if (!arrayBuffer) {
+          const ttsRes = await fetch("/api/voice/tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: abortController.signal,
+            body: JSON.stringify({ text: clean, localVoice: activeVoice, rate: "+6%", pitch: "+0Hz" }),
+          });
+          if (ttsRes.ok) {
+            arrayBuffer = await ttsRes.arrayBuffer();
+          }
+        }
+        if (abortController.signal.aborted) return;
+        hudPendingSlotsRef.current.set(index, arrayBuffer);
+        drainHudSlots();
+      } catch {
+        hudPendingSlotsRef.current.set(index, null);
+        drainHudSlots();
+      } finally {
+        hudInFlightTtsRef.current = Math.max(0, hudInFlightTtsRef.current - 1);
+        checkHudTurnDone();
+      }
+    };
 
     try {
+      const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const res = await fetch("/api/conversation", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          "x-timezone": localTz,
+        },
+        signal: abortController.signal,
         body: JSON.stringify({
           message: textToSend,
           mode: "general",
+          streamFormat: "events",
+          interactionChannel: "voice",
+          timezone: localTz,
           surfaceContext: {
             activeExecutionTitle: projection?.activeExecution?.title,
             activeExecutionCategory: projection?.activeExecution?.category,
@@ -334,33 +505,74 @@ export default function AvenHudPage() {
         }),
       });
 
-      if (res.ok) {
-        const rawText = await res.text();
-        const isConcluded = /<dialogue_status>\s*concluded\s*<\/dialogue_status>/i.test(rawText);
-        const clean = rawText
-          .replace(/<think>[\s\S]*?<\/think>\n?/gi, "")
-          .replace(/<planning>[\s\S]*?<\/planning>\n?/gi, "")
-          .replace(/<dialogue_status>[\s\S]*?<\/dialogue_status>\n?/gi, "")
-          .trim();
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        const parser = new SseStreamParser();
+        let rawReply = "";
+        let clauseBuffer = "";
+        let clauseIdx = 0;
 
-        setResponse(clean);
+        const processEvents = (events: any[]) => {
+          for (const ev of events) {
+            if (!ev || typeof ev !== "object") continue;
+            if (ev.type === "assistant_delta" && ev.text) {
+              rawReply += ev.text;
+              clauseBuffer += ev.text;
+              setIsSubmitting(false);
+              setResponse(cleanTextForSpeech(rawReply));
+              const { clauses, remainder } = extractSpokenClauses(clauseBuffer, clauseIdx === 0);
+              for (const c of clauses) {
+                void enqueueHudClause(c, clauseIdx++);
+              }
+              clauseBuffer = remainder;
+            } else if (ev.type === "assistant_final" && typeof ev.text === "string" && ev.text) {
+              rawReply = ev.text;
+              setIsSubmitting(false);
+              if (/<dialogue_status>\s*concluded\s*<\/dialogue_status>/i.test(rawReply)) {
+                hudConcludedRef.current = true;
+              }
+              const cleanedFinal = rawReply
+                .replace(/<think>[\s\S]*?<\/think>\n?/gi, "")
+                .replace(/<planning>[\s\S]*?<\/planning>\n?/gi, "")
+                .replace(/<dialogue_status>[\s\S]*?<\/dialogue_status>\n?/gi, "")
+                .trim();
+              setResponse(cleanedFinal);
+              // If no deltas streamed (e.g. non-streaming fast reply), speak final text
+              if (clauseIdx === 0 && cleanedFinal) {
+                clauseBuffer = cleanedFinal;
+              }
+            }
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          processEvents(parser.push(decoder.decode(value, { stream: true })));
+        }
+        processEvents(parser.flush());
+
+        if (clauseBuffer.trim().length > 0) {
+          void enqueueHudClause(clauseBuffer.trim(), clauseIdx++);
+        }
         setIsSubmitting(false);
-
-        // Synthesize and speak Aven's response in British accent
-        playTtsAudio(clean, isConcluded);
+        hudStreamDoneRef.current = true;
+        checkHudTurnDone();
       } else {
         const fallback = "Couldn't process this right now. Please try again.";
         setResponse(fallback);
         setIsSubmitting(false);
         playTtsAudio(fallback, false);
       }
-    } catch {
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
       const errorMsg = "Network error connecting to Aven.";
       setResponse(errorMsg);
       setIsSubmitting(false);
       playTtsAudio(errorMsg, false);
     }
-  }, [isSubmitting, playTtsAudio, projection]);
+  }, [isSubmitting, playTtsAudio, projection, hideHud, resetSilenceTimer, selectedLocalVoice, preferLocalVoice]);
 
   // Listen for wake word triggers from Electron supervisor ("Hey Aven")
   useEffect(() => {

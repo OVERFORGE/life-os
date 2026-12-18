@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -382,7 +383,7 @@ export default function HealthDashboardScreen() {
   const dietModeLabel = String(biometrics?.dietMode || 'recomp').replace('_', ' ');
 
   return (
-    <View style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       {/* Clean Top Navigation Header */}
       <View style={styles.header}>
         <TouchableOpacity
@@ -817,7 +818,7 @@ export default function HealthDashboardScreen() {
           </View>
         </View>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 

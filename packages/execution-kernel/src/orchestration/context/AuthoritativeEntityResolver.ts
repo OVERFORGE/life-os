@@ -15,7 +15,7 @@ export interface EntityResolutionRequest {
   semanticDescriptor?: string;
   kind?: SemanticReferenceKind;
   contextualRelation?: "ACTIVE_FOCUS" | "PENDING_OPERATION" | "RECENT_OPERATION" | "GENERAL_SEARCH";
-  entityType?: "task" | "goal" | "workout" | "meal" | "activity" | "weight" | "context_mode" | "schedule_block" | "contact" | "relationship" | "alarm" | "sleep_session";
+  entityType?: "task" | "goal" | "workout" | "meal" | "activity" | "weight" | "context_mode" | "schedule_block" | "temporal_series" | "occurrence" | "event" | "contact" | "relationship" | "alarm" | "sleep_session";
   statusFilter?: string; // e.g. "pending"
   activeFocus?: IContextEntityRef | null;
   recentEntities?: IContextEntityRef[];
@@ -104,6 +104,17 @@ export class AuthoritativeEntityResolver {
           activeFocus: req.activeFocus,
           recentEntities: req.recentEntities,
           pendingCandidates: req.pendingCandidates,
+        });
+      case "schedule_block":
+      case "temporal_series":
+      case "occurrence":
+      case "event":
+        return this.resolveScheduleBlock(req.userId, req.rawExpression, {
+          activeFocus: req.activeFocus,
+          recentEntities: req.recentEntities,
+          pendingCandidates: req.pendingCandidates,
+          semanticDescriptor: req.semanticDescriptor,
+          temporalFilter: req.temporalFilter,
         });
       case "contact":
       case "relationship":
@@ -791,6 +802,182 @@ export class AuthoritativeEntityResolver {
         confidence: 0.5,
         evidenceDetails: {},
       },
+    };
+  }
+
+  async resolveScheduleBlock(
+    userId: string,
+    rawExpression: string,
+    context?: {
+      activeFocus?: IContextEntityRef | null;
+      recentEntities?: IContextEntityRef[];
+      pendingCandidates?: Array<{ entityId: string; displayName: string; temporalAnchor?: string }>;
+      semanticDescriptor?: string;
+      temporalFilter?: string;
+    }
+  ): Promise<EntityResolutionOutcome> {
+    const trimmed = (rawExpression || context?.semanticDescriptor || "").trim();
+    if (!trimmed) {
+      return {
+        status: "NOT_FOUND",
+        entityType: "schedule_block",
+        clarificationQuestion: "Which schedule block or recurring routine are you referring to?",
+      };
+    }
+
+    if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+      return {
+        status: "NOT_FOUND",
+        entityType: "schedule_block",
+        clarificationQuestion: "Cannot resolve schedule blocks while database is disconnected.",
+      };
+    }
+
+    const { TemporalSeriesTemplate } = await import("@/server/db/models/TemporalSeriesTemplate");
+    const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+
+    const stopWords = new Set(["the", "a", "an", "my", "all", "of", "for", "from", "in", "on", "to", "that", "this", "schedule", "block", "blocks", "time", "timeline", "routine", "class", "classes", "event", "events", "series"]);
+    const normalizeStem = (w: string) => w.replace(/(?:ing|ed|es|s)$/i, "").toLowerCase();
+    const rawTokens = trimmed
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length > 1 && !stopWords.has(w));
+    const queryStems = Array.from(new Set(rawTokens.map(normalizeStem).filter((s) => s.length >= 2)));
+    const fallbackLower = trimmed.toLowerCase();
+
+    const scoreTitle = (title?: string, label?: string): number => {
+      const hay = `${title || ""} ${label || ""}`.toLowerCase().trim();
+      if (!hay) return 0;
+      if (hay === fallbackLower) return 1.0;
+      if (hay.includes(fallbackLower) || fallbackLower.includes(hay)) return 0.9;
+      if (queryStems.length === 0) return 0;
+      const hayTokens = hay.split(/[^a-z0-9]+/).filter((w) => w.length > 1).map(normalizeStem);
+      let hits = 0;
+      for (const qs of queryStems) {
+        if (hayTokens.some((ht) => ht === qs || ht.includes(qs) || qs.includes(ht))) hits++;
+      }
+      return hits > 0 ? hits / queryStems.length : 0;
+    };
+
+    const activeSeries = await TemporalSeriesTemplate.find({
+      userId: String(userId),
+      status: "ACTIVE",
+    }).lean();
+
+    const matchedSeries = (activeSeries as any[])
+      .map((s) => ({ doc: s, score: scoreTitle(s.title, s.locationContext?.label) }))
+      .filter((m) => m.score >= 0.5)
+      .sort((a, b) => b.score - a.score);
+
+    if (matchedSeries.length === 1) {
+      const s = matchedSeries[0].doc;
+      return {
+        status: "RESOLVED",
+        entityId: s.seriesId,
+        title: s.title,
+        entityType: "schedule_block",
+        evidence: {
+          status: "RESOLVED",
+          selectedEntityId: s.seriesId,
+          selectedDisplayName: s.title,
+          method: "AUTHORITATIVE_EXACT_MATCH",
+          confidence: matchedSeries[0].score,
+          evidenceDetails: {
+            seriesId: s.seriesId,
+            isRecurring: true,
+            daysOfWeek: s.recurrence?.daysOfWeek || [],
+            baseStartTime: s.baseStartTime,
+            kind: s.kind,
+          } as any,
+        },
+      };
+    }
+
+    if (matchedSeries.length > 1) {
+      const candidateIds = matchedSeries.map((m) => m.doc.seriesId);
+      const candidateTitles = matchedSeries.map((m) => `${m.doc.title} (${m.doc.baseStartTime})`);
+      return {
+        status: "AMBIGUOUS",
+        entityType: "schedule_block",
+        candidateIds,
+        candidateTitles,
+        clarificationQuestion: `I found multiple recurring schedule blocks: ${candidateTitles.join(" or ")}. Which one did you mean?`,
+        evidence: {
+          status: "AMBIGUOUS",
+          candidateIds,
+          candidateTitles,
+          method: "AMBIGUOUS_MULTI_CANDIDATE",
+          confidence: 0.5,
+          evidenceDetails: {},
+        },
+      };
+    }
+
+    // Fallback to upcoming concrete TemporalOccurrence records
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const upcomingOccs = await TemporalOccurrence.find({
+      userId: String(userId),
+      status: "SCHEDULED",
+      dateOnly: { $gte: todayIso },
+    })
+      .sort({ dateOnly: 1 })
+      .limit(100)
+      .lean();
+
+    const matchedOccs = (upcomingOccs as any[])
+      .map((o) => ({ doc: o, score: scoreTitle(o.title, o.locationContext?.label) }))
+      .filter((m) => m.score >= 0.5)
+      .sort((a, b) => b.score - a.score);
+
+    if (matchedOccs.length > 0) {
+      const first = matchedOccs[0].doc;
+      const distinctTitles = Array.from(new Set(matchedOccs.map((m) => m.doc.title)));
+      if (distinctTitles.length === 1) {
+        return {
+          status: "RESOLVED",
+          entityId: first.seriesId || first.occurrenceId,
+          title: first.title,
+          entityType: "schedule_block",
+          evidence: {
+            status: "RESOLVED",
+            selectedEntityId: first.seriesId || first.occurrenceId,
+            selectedDisplayName: first.title,
+            method: "AUTHORITATIVE_EXACT_MATCH",
+            confidence: matchedOccs[0].score,
+            evidenceDetails: {
+              seriesId: first.seriesId,
+              occurrenceId: first.occurrenceId,
+              isRecurring: Boolean(first.seriesId || matchedOccs.length > 1),
+              matchingCount: matchedOccs.length,
+              dateOnly: first.dateOnly,
+            } as any,
+          },
+        };
+      }
+
+      const candidateIds = matchedOccs.slice(0, 5).map((m) => m.doc.occurrenceId);
+      const candidateTitles = matchedOccs.slice(0, 5).map((m) => `${m.doc.title} (${m.doc.dateOnly})`);
+      return {
+        status: "AMBIGUOUS",
+        entityType: "schedule_block",
+        candidateIds,
+        candidateTitles,
+        clarificationQuestion: `I found multiple matching schedule blocks: ${candidateTitles.join(" or ")}. Which one did you mean?`,
+        evidence: {
+          status: "AMBIGUOUS",
+          candidateIds,
+          candidateTitles,
+          method: "AMBIGUOUS_MULTI_CANDIDATE",
+          confidence: 0.5,
+          evidenceDetails: {},
+        },
+      };
+    }
+
+    return {
+      status: "NOT_FOUND",
+      entityType: "schedule_block",
+      clarificationQuestion: `I couldn't find an active schedule block or recurring series matching "${rawExpression}".`,
     };
   }
 }

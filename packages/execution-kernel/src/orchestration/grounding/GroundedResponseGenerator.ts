@@ -82,6 +82,13 @@ export class GroundedResponseGenerator {
       onDelta?: (delta: string) => void | Promise<void>;
       signal?: AbortSignal;
       runnableConfig?: any;
+      interactionChannel?: "text" | "voice";
+      voiceTurnContext?: {
+        wasInterrupted?: boolean;
+        spokenPrefix?: string;
+        unspokenRemainder?: string;
+        sessionState?: "active" | "interrupted" | "holding";
+      };
     }
   ): Promise<string> {
     if (options?.signal?.aborted) {
@@ -105,8 +112,10 @@ STRICT GROUNDING RULES:
 4. Keep the response natural, concise, and directly oriented to the user's objective. NEVER output raw internal capability URNs (e.g. "productivity.storage.list_files"), synthetic "Access Status / Status: SUCCESS (Live Verified) / Freshness" headers, or internal metadata.
 5. Treat "lifeos.memory.search" items as historical remembered context, NOT live state. If a remembered belief conflicts with live records from "lifeos.tasks.query", "lifeos.goals.query", "lifeos.schedule.query_occurrences", "lifeos.daily_logs.query_range", or "lifeos.telemetry.query_state_history", treat the live record as authoritative and note the difference calmly.
 6. Present ONLY active, non-superseded remembered facts as current truth—never present superseded or expired memories as active. Surface disputed conflicts or stale/low-confidence caveats transparently.
-7. EDITORIAL FORMATTING: Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked.
-8. SCHEDULE PRIORITIES: Treat "TRANSITION_BUFFER" or "TRANSIT" blocks (e.g., commute, driving between places) strictly as passive travel/buffer windows for timing context—NEVER frame them as productive work, actionable achievements, or top priorities.`;
+7. EDITORIAL FORMATTING: ${options?.interactionChannel === "voice"
+  ? "This is a live VOICE response. Speak in warm, crisp, natural spoken sentences (no markdown headers, no bullet points, no bold syntax, no tables). Lead immediately with the direct answer so the first clause can be spoken right away."
+  : "Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked."}
+8. SCHEDULE PRIORITIES: Treat "TRANSITION_BUFFER" or "TRANSIT" blocks (e.g., commute, driving between places) strictly as passive travel/buffer windows for timing context—NEVER frame them as productive work, actionable achievements, or top priorities.${options?.voiceTurnContext?.wasInterrupted ? `\n9. VOICE INTERRUPTION CONTEXT: The user interrupted your previous reply. Already spoken: "${options.voiceTurnContext.spokenPrefix || ""}". Unspoken remainder: "${options.voiceTurnContext.unspokenRemainder || ""}". Respond naturally to their interruption.` : ""}`;
 
     let emittedAny = false;
     try {
@@ -523,6 +532,26 @@ STRICT GROUNDING RULES:
       case "create_temporal_series": {
         const title = data?.title || "recurring schedule";
         return `Created recurring routine: "${title}".`;
+      }
+
+      case "delete_temporal_series": {
+        const title = result.targetEntity?.displayName || data?.title || "recurring schedule";
+        const count = typeof data?.cancelledCount === "number" ? data.cancelledCount : 0;
+        const from = data?.effectiveFromDate ? ` from ${data.effectiveFromDate} onward` : "";
+        const historyNote = data?.preservePastHistory !== false ? " Past history remains intact." : "";
+        return `Removed recurring schedule "${title}" (${count} upcoming block${count === 1 ? "" : "s"} cleared${from}).${historyNote}`;
+      }
+
+      case "cancel_schedule_range": {
+        const title = data?.title ? `"${data.title}" ` : "";
+        const count = typeof data?.cancelledCount === "number" ? data.cancelledCount : 0;
+        const verb = data?.targetStatus === "SKIPPED" ? "Skipped" : "Cancelled";
+        const range = data?.startDate && data?.endDate
+          ? data.startDate === data.endDate
+            ? ` on ${data.startDate}`
+            : ` from ${data.startDate} to ${data.endDate}`
+          : "";
+        return `${verb} ${count} ${title}schedule block${count === 1 ? "" : "s"}${range}.`;
       }
 
       case "log_execution_interval": {

@@ -1224,3 +1224,432 @@ export class LogExecutionIntervalAdapter implements IKernelActionAdapter {
     return { compensated: true, reversalDetails: "Execution chronicle compensated" };
   }
 }
+
+/**
+ * Adapter for archiving/deleting a recurring TemporalSeriesTemplate and cancelling its upcoming occurrences
+ * while preserving past history.
+ */
+export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
+  private deps?: TemporalAdapterDependencies;
+
+  constructor(deps?: TemporalAdapterDependencies) {
+    this.deps = deps;
+  }
+
+  async validatePreconditions(
+    proposal: ActionProposal,
+    _userId: string
+  ): Promise<{ valid: boolean; reason?: string }> {
+    const p = proposal.payload || {};
+    if (!p.seriesId && !p.title && !proposal.targetEntityId) {
+      return { valid: false, reason: "seriesId or title is required to remove a recurring schedule" };
+    }
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    const p = proposal.payload || {};
+    const effectiveTz = await resolveEffectiveTimezone(
+      userId,
+      p.timezone,
+      Boolean(this.deps?.seriesModel || this.deps?.occurrenceModel)
+    );
+    const effectiveFromDate =
+      p.effectiveFromDate ||
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: effectiveTz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+
+    const preservePastHistory = p.preservePastHistory !== false;
+    const rawTargetId = p.seriesId || proposal.targetEntityId;
+    const rawTitle = p.title ? String(p.title).trim() : "";
+
+    let resolvedSeriesId: string | undefined =
+      rawTargetId && String(rawTargetId).startsWith("ser_") ? String(rawTargetId) : undefined;
+    let resolvedTitle = rawTitle;
+    let previousSeriesStatus = "ACTIVE";
+    let previousEffectiveEndDate: string | undefined = undefined;
+    let cancelledOccurrenceIds: string[] = [];
+    let affectedDates: string[] = [effectiveFromDate];
+
+    if (this.deps?.seriesModel || this.deps?.occurrenceModel || isDbConnected()) {
+      const TemporalSeriesTemplate =
+        this.deps?.seriesModel ||
+        (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+      const TemporalOccurrence =
+        this.deps?.occurrenceModel ||
+        (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      const outboxService =
+        this.deps?.outboxService ||
+        (await import("../../events/persistence/OutboxStorageService")).OutboxStorageService.getInstance();
+
+      const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
+      let seriesDoc: any = null;
+
+      if (resolvedSeriesId) {
+        seriesDoc = await TemporalSeriesTemplate.findOne({
+          userId: { $in: [userId, userObjId] },
+          seriesId: resolvedSeriesId,
+        });
+      } else if (rawTitle) {
+        const escaped = rawTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        seriesDoc = await TemporalSeriesTemplate.findOne({
+          userId: { $in: [userId, userObjId] },
+          status: "ACTIVE",
+          title: { $regex: escaped, $options: "i" },
+        });
+      }
+
+      if (seriesDoc) {
+        resolvedSeriesId = seriesDoc.seriesId;
+        resolvedTitle = seriesDoc.title || resolvedTitle;
+        previousSeriesStatus = seriesDoc.status || "ACTIVE";
+        previousEffectiveEndDate = seriesDoc.recurrence?.effectiveEndDate;
+
+        // Compute day before effectiveFromDate for clean effectiveEndDate boundary
+        const [ey, em, ed] = effectiveFromDate.split("-").map(Number);
+        const dayBefore = new Date(Date.UTC(ey, (em || 1) - 1, (ed || 1) - 1))
+          .toISOString()
+          .slice(0, 10);
+
+        const currentVersion = seriesDoc.version || 0;
+        const nextVersion = currentVersion + 1;
+        await outboxService.persistWithStandaloneFencing({
+          userId: String(userId),
+          aggregateModel: TemporalSeriesTemplate,
+          aggregateId: String(seriesDoc._id),
+          clientMutationId: `mut_del_series_${seriesDoc._id}_${Date.now()}`,
+          diffHash: `diff_del_series_${seriesDoc._id}_${nextVersion}`,
+          expectedVersion: currentVersion,
+          fencingEpoch: seriesDoc.mutationEpoch || 0,
+          domainUpdates: {
+            status: "ARCHIVED",
+            "recurrence.effectiveEndDate": preservePastHistory ? dayBefore : undefined,
+            updatedAt: new Date(),
+          },
+          eventDrafts: [
+            {
+              userId: String(userId),
+              category: "DOMAIN_EVENT",
+              type: "domain.temporal.series_archived",
+              aggregateId: String(seriesDoc._id),
+              aggregateType: "TemporalSeriesTemplate",
+              source: "TemporalActionAdapters:DeleteTemporalSeriesAdapter",
+              payload: {
+                seriesId: resolvedSeriesId,
+                title: resolvedTitle,
+                effectiveFromDate,
+                preservePastHistory,
+              },
+            },
+          ],
+          isDeletion: true,
+        });
+      }
+
+      // Cancel all upcoming scheduled concrete occurrences belonging to this series (or matching title)
+      const occFilter: any = {
+        userId: { $in: [userId, userObjId] },
+        status: "SCHEDULED",
+        dateOnly: { $gte: effectiveFromDate },
+      };
+      if (resolvedSeriesId) {
+        occFilter.seriesId = resolvedSeriesId;
+      } else if (resolvedTitle) {
+        const escaped = resolvedTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        occFilter.title = { $regex: escaped, $options: "i" };
+      }
+
+      const futureOccs: any[] = await TemporalOccurrence.find(occFilter).lean();
+      if (futureOccs.length > 0) {
+        cancelledOccurrenceIds = futureOccs.map((o) => o.occurrenceId);
+        affectedDates = Array.from(new Set(futureOccs.map((o) => o.dateOnly)));
+        if (!resolvedTitle) resolvedTitle = futureOccs[0].title;
+
+        await TemporalOccurrence.updateMany(
+          { _id: { $in: futureOccs.map((o) => o._id) } },
+          {
+            $set: {
+              status: "CANCELLED",
+              overrideType: "SERIES_ARCHIVED",
+              updatedAt: new Date(),
+            },
+          }
+        );
+      }
+
+      if (!seriesDoc && futureOccs.length === 0) {
+        throw new Error(
+          `[NOT_FOUND]: No active recurring series or upcoming schedule blocks found matching '${resolvedTitle || rawTargetId}'`
+        );
+      }
+
+      try {
+        const { TemporalPartitionRevisionService } = await import("../sweeper/TemporalPartitionRevisionService");
+        const revSvc = TemporalPartitionRevisionService.getInstance();
+        for (const d of affectedDates.slice(0, 30)) {
+          await revSvc.incrementPartitionRevision(userId, d);
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return {
+      success: true,
+      seriesId: resolvedSeriesId,
+      title: resolvedTitle || "Recurring Schedule",
+      effectiveFromDate,
+      preservePastHistory,
+      cancelledCount: cancelledOccurrenceIds.length,
+      cancelledOccurrenceIds,
+      previousSeriesStatus,
+      previousEffectiveEndDate,
+      status: "ARCHIVED",
+    };
+  }
+
+  async compensate(
+    proposal: ActionProposal,
+    previousResult: any,
+    userId: string
+  ): Promise<CompensationResult> {
+    if (!isDbConnected() && !this.deps?.seriesModel) {
+      return { compensated: true, reversalDetails: "Series deletion compensated (mock)" };
+    }
+    const TemporalSeriesTemplate =
+      this.deps?.seriesModel ||
+      (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+    const TemporalOccurrence =
+      this.deps?.occurrenceModel ||
+      (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+
+    const seriesId = previousResult?.seriesId || proposal.payload?.seriesId;
+    if (seriesId) {
+      await TemporalSeriesTemplate.updateOne(
+        { userId, seriesId },
+        {
+          $set: {
+            status: previousResult?.previousSeriesStatus || "ACTIVE",
+            "recurrence.effectiveEndDate": previousResult?.previousEffectiveEndDate,
+          },
+        }
+      );
+    }
+
+    const occIds: string[] = previousResult?.cancelledOccurrenceIds || [];
+    if (occIds.length > 0) {
+      await TemporalOccurrence.updateMany(
+        { userId, occurrenceId: { $in: occIds } },
+        { $set: { status: "SCHEDULED", overrideType: "NONE" } }
+      );
+    }
+
+    return {
+      compensated: true,
+      reversalDetails: `Restored series ${seriesId || ""} and ${occIds.length} occurrence(s)`,
+    };
+  }
+}
+
+/**
+ * Adapter for cancelling or skipping matching schedule occurrences across a bounded date range
+ * (e.g., "this week", "next week", specific weekdays) while keeping any recurring series ACTIVE.
+ */
+export class CancelScheduleRangeAdapter implements IKernelActionAdapter {
+  private deps?: TemporalAdapterDependencies;
+
+  constructor(deps?: TemporalAdapterDependencies) {
+    this.deps = deps;
+  }
+
+  async validatePreconditions(
+    proposal: ActionProposal,
+    _userId: string
+  ): Promise<{ valid: boolean; reason?: string }> {
+    const p = proposal.payload || {};
+    if (!p.startDate || !p.endDate) {
+      return { valid: false, reason: "startDate and endDate (YYYY-MM-DD) are required" };
+    }
+    if (String(p.startDate) > String(p.endDate)) {
+      return { valid: false, reason: "startDate must be on or before endDate" };
+    }
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    const p = proposal.payload || {};
+    const startDate = String(p.startDate).slice(0, 10);
+    const endDate = String(p.endDate).slice(0, 10);
+    const targetStatus: "CANCELLED" | "SKIPPED" = p.targetStatus === "SKIPPED" ? "SKIPPED" : "CANCELLED";
+    const filterDays: number[] | null = Array.isArray(p.daysOfWeek) && p.daysOfWeek.length > 0
+      ? p.daysOfWeek.map(Number)
+      : null;
+
+    const cancelledOccurrenceIds: string[] = [];
+    const materializedTombstoneIds: string[] = [];
+    const affectedDates = new Set<string>();
+
+    if (this.deps?.occurrenceModel || this.deps?.seriesModel || isDbConnected()) {
+      const TemporalOccurrence =
+        this.deps?.occurrenceModel ||
+        (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      const TemporalSeriesTemplate =
+        this.deps?.seriesModel ||
+        (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+
+      const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
+      const occFilter: any = {
+        userId: { $in: [userId, userObjId] },
+        status: "SCHEDULED",
+        dateOnly: { $gte: startDate, $lte: endDate },
+      };
+      if (p.seriesId) occFilter.seriesId = p.seriesId;
+      if (p.kind) occFilter.kind = p.kind;
+      if (p.title) {
+        const escaped = String(p.title).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        occFilter.title = { $regex: escaped, $options: "i" };
+      }
+
+      const matchingOccs: any[] = await TemporalOccurrence.find(occFilter).lean();
+      const filteredOccs = matchingOccs.filter((occ) => {
+        if (!filterDays) return true;
+        const [y, m, d] = String(occ.dateOnly).split("-").map(Number);
+        const dow = new Date(Date.UTC(y, (m || 1) - 1, d || 1)).getUTCDay();
+        return filterDays.includes(dow);
+      });
+
+      if (filteredOccs.length > 0) {
+        for (const occ of filteredOccs) {
+          cancelledOccurrenceIds.push(occ.occurrenceId);
+          affectedDates.add(occ.dateOnly);
+        }
+        await TemporalOccurrence.updateMany(
+          { _id: { $in: filteredOccs.map((o) => o._id) } },
+          {
+            $set: {
+              status: targetStatus,
+              overrideType: "SINGLE_INSTANCE_CANCELLED",
+              updatedAt: new Date(),
+            },
+          }
+        );
+      }
+
+      // Also materialize tombstones for active series dates in [startDate, endDate] not yet materialized
+      const seriesFilter: any = { userId: { $in: [userId, userObjId] }, status: "ACTIVE" };
+      if (p.seriesId) seriesFilter.seriesId = p.seriesId;
+      if (p.kind) seriesFilter.kind = p.kind;
+      if (p.title) {
+        const escaped = String(p.title).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        seriesFilter.title = { $regex: escaped, $options: "i" };
+      }
+
+      const seriesList: any[] = await TemporalSeriesTemplate.find(seriesFilter).lean();
+      const existingOccKeys = new Set(matchingOccs.map((o) => `${o.seriesId || ""}_${o.dateOnly}`));
+      const effectiveTz = await resolveEffectiveTimezone(userId, p.timezone, Boolean(this.deps?.occurrenceModel));
+
+      const [sy, sm, sd] = startDate.split("-").map(Number);
+      const [ey, em, ed] = endDate.split("-").map(Number);
+      const startMs = Date.UTC(sy, (sm || 1) - 1, sd || 1);
+      const endMs = Date.UTC(ey, (em || 1) - 1, ed || 1);
+
+      for (const ser of seriesList) {
+        const serDays: number[] = ser.recurrence?.daysOfWeek || [];
+        for (let cur = startMs; cur <= endMs; cur += 86400000) {
+          const dt = new Date(cur);
+          const dateIso = dt.toISOString().slice(0, 10);
+          const dow = dt.getUTCDay();
+          if (serDays.length > 0 && !serDays.includes(dow)) continue;
+          if (filterDays && !filterDays.includes(dow)) continue;
+          if (ser.recurrence?.effectiveStartDate && dateIso < ser.recurrence.effectiveStartDate) continue;
+          if (ser.recurrence?.effectiveEndDate && dateIso > ser.recurrence.effectiveEndDate) continue;
+          if (existingOccKeys.has(`${ser.seriesId}_${dateIso}`)) continue;
+
+          const occId = buildOccurrenceId(ser.seriesId, dateIso);
+          const norm = normalizeTemporalInterval({
+            dateOnly: dateIso,
+            startTime: ser.baseStartTime || "09:00",
+            durationMinutes: ser.baseDurationMinutes || 60,
+            timezone: effectiveTz,
+          });
+          if (!norm.valid || !norm.interval) continue;
+
+          await TemporalOccurrence.findOneAndUpdate(
+            { userId, occurrenceId: occId },
+            {
+              occurrenceId: occId,
+              userId,
+              seriesId: ser.seriesId,
+              title: ser.title,
+              kind: ser.kind || "ROUTINE_BLOCK",
+              dateOnly: dateIso,
+              plannedInterval: norm.interval,
+              locationContext: ser.locationContext || { category: "HOME", requiresPhysicalTransit: false },
+              rigidity: "ELASTIC",
+              status: targetStatus,
+              overrideType: "SINGLE_INSTANCE_CANCELLED",
+            },
+            { upsert: true }
+          );
+          materializedTombstoneIds.push(occId);
+          affectedDates.add(dateIso);
+        }
+      }
+
+      try {
+        const { TemporalPartitionRevisionService } = await import("../sweeper/TemporalPartitionRevisionService");
+        const revSvc = TemporalPartitionRevisionService.getInstance();
+        for (const d of Array.from(affectedDates).slice(0, 30)) {
+          await revSvc.incrementPartitionRevision(userId, d);
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return {
+      success: true,
+      startDate,
+      endDate,
+      title: p.title,
+      seriesId: p.seriesId,
+      targetStatus,
+      cancelledCount: cancelledOccurrenceIds.length + materializedTombstoneIds.length,
+      cancelledOccurrenceIds,
+      materializedTombstoneIds,
+    };
+  }
+
+  async compensate(
+    _proposal: ActionProposal,
+    previousResult: any,
+    userId: string
+  ): Promise<CompensationResult> {
+    if (!isDbConnected() && !this.deps?.occurrenceModel) {
+      return { compensated: true, reversalDetails: "Range cancellation compensated (mock)" };
+    }
+    const TemporalOccurrence =
+      this.deps?.occurrenceModel ||
+      (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+
+    const cancelledIds: string[] = previousResult?.cancelledOccurrenceIds || [];
+    const tombstoneIds: string[] = previousResult?.materializedTombstoneIds || [];
+    if (cancelledIds.length > 0) {
+      await TemporalOccurrence.updateMany(
+        { userId, occurrenceId: { $in: cancelledIds } },
+        { $set: { status: "SCHEDULED", overrideType: "NONE" } }
+      );
+    }
+    if (tombstoneIds.length > 0) {
+      await TemporalOccurrence.deleteMany({ userId, occurrenceId: { $in: tombstoneIds } });
+    }
+    return {
+      compensated: true,
+      reversalDetails: `Restored ${cancelledIds.length} occurrences and removed ${tombstoneIds.length} tombstones`,
+    };
+  }
+}

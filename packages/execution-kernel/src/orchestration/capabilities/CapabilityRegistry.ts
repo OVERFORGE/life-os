@@ -17,6 +17,24 @@ import {
   ProviderErrorClassification,
 } from "./CapabilityContracts";
 
+const CAPABILITY_URN_ALIASES: Record<string, string> = {
+  "lifeos.schedule.schedule_occurrence": "schedule_occurrence",
+  "lifeos.schedule.reschedule_occurrence": "reschedule_occurrence",
+  "lifeos.schedule.cancel_occurrence": "cancel_occurrence",
+  "lifeos.schedule.create_temporal_series": "create_temporal_series",
+  "lifeos.schedule.create_series": "create_temporal_series",
+  "lifeos.schedule.delete_temporal_series": "delete_temporal_series",
+  "lifeos.schedule.delete_series": "delete_temporal_series",
+  "lifeos.schedule.cancel_series": "delete_temporal_series",
+  "lifeos.schedule.cancel_schedule_range": "cancel_schedule_range",
+  "lifeos.schedule.cancel_range": "cancel_schedule_range",
+  "lifeos.schedule.log_execution_interval": "log_execution_interval",
+};
+
+export function resolveCanonicalCapabilityURN(urn: string): string {
+  return CAPABILITY_URN_ALIASES[urn] || urn;
+}
+
 export class CapabilityRegistry {
   private static instance: CapabilityRegistry;
   private capabilities: Map<string, CapabilityDescriptor> = new Map();
@@ -116,11 +134,13 @@ export class CapabilityRegistry {
   }
 
   getCapability(capabilityURN: string): CapabilityDescriptor | undefined {
-    return this.capabilities.get(capabilityURN);
+    const canonical = resolveCanonicalCapabilityURN(capabilityURN);
+    return this.capabilities.get(capabilityURN) || this.capabilities.get(canonical);
   }
 
   hasCapability(capabilityURN: string): boolean {
-    return this.capabilities.has(capabilityURN);
+    const canonical = resolveCanonicalCapabilityURN(capabilityURN);
+    return this.capabilities.has(capabilityURN) || this.capabilities.has(canonical);
   }
 
   /**
@@ -674,6 +694,86 @@ export class CapabilityRegistry {
         refreshedScore: { type: "number" },
       },
     }, { operationKind: "UPDATE", targetEntityType: "sleep_session", isIdempotent: true, isReversible: false });
+
+    // --- Temporal & RoutineAI Schedule Capabilities (V3) ---
+    seed("schedule_occurrence", "INTERNAL_ADAPTER", "productivity", "Schedule Occurrence", "Schedules a single timeline block or routine occurrence", {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        dateOnly: { type: "string" },
+        startTime: { type: "string" },
+        durationMinutes: { type: "number" },
+        kind: { type: "string" },
+      },
+      required: ["title", "dateOnly", "startTime"],
+    }, { operationKind: "CREATE", targetEntityType: "schedule_block", isIdempotent: false, isReversible: true, compensationCapabilityURN: "cancel_occurrence" });
+
+    seed("reschedule_occurrence", "INTERNAL_ADAPTER", "productivity", "Reschedule Occurrence", "Moves or resizes an existing timeline block", {
+      type: "object",
+      properties: {
+        occurrenceId: { type: "string" },
+        newDateOnly: { type: "string" },
+        newStartTime: { type: "string" },
+        newDurationMinutes: { type: "number" },
+      },
+    }, { operationKind: "RESCHEDULE", targetEntityType: "schedule_block", isIdempotent: true, isReversible: true });
+
+    seed("cancel_occurrence", "INTERNAL_ADAPTER", "productivity", "Cancel Schedule Occurrence", "Cancels or skips a single timeline occurrence", {
+      type: "object",
+      properties: {
+        occurrenceId: { type: "string" },
+        title: { type: "string" },
+        dateOnly: { type: "string" },
+        status: { type: "string", enum: ["CANCELLED", "SKIPPED"] },
+      },
+    }, { operationKind: "CANCEL", targetEntityType: "schedule_block", isIdempotent: true, isReversible: true });
+
+    seed("create_temporal_series", "INTERNAL_ADAPTER", "productivity", "Create Recurring Schedule Series", "Creates a recurring timeline series template and generates upcoming occurrences", {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        kind: { type: "string" },
+        baseStartTime: { type: "string" },
+        baseDurationMinutes: { type: "number" },
+        recurrence: { type: "object" },
+      },
+      required: ["title"],
+    }, { operationKind: "CREATE", targetEntityType: "schedule_block", isIdempotent: false, isReversible: true, compensationCapabilityURN: "delete_temporal_series" });
+
+    seed("delete_temporal_series", "INTERNAL_ADAPTER", "productivity", "Delete Recurring Schedule Series", "Archives a recurring schedule series and cancels all upcoming occurrences while preserving past history", {
+      type: "object",
+      properties: {
+        seriesId: { type: "string" },
+        title: { type: "string" },
+        effectiveFromDate: { type: "string" },
+        preservePastHistory: { type: "boolean" },
+        reason: { type: "string" },
+      },
+    }, { operationKind: "DELETE", targetEntityType: "schedule_block", isIdempotent: true, isReversible: true });
+
+    seed("cancel_schedule_range", "INTERNAL_ADAPTER", "productivity", "Cancel Schedule Range", "Cancels or skips matching schedule blocks across a bounded date range without ending the recurring series", {
+      type: "object",
+      properties: {
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        seriesId: { type: "string" },
+        title: { type: "string" },
+        daysOfWeek: { type: "array", items: { type: "number" } },
+        kind: { type: "string" },
+        targetStatus: { type: "string", enum: ["CANCELLED", "SKIPPED"] },
+      },
+      required: ["startDate", "endDate"],
+    }, { operationKind: "CANCEL", targetEntityType: "schedule_block", isIdempotent: true, isReversible: true });
+
+    seed("log_execution_interval", "INTERNAL_ADAPTER", "productivity", "Log Execution Interval", "Records a completed work or focus interval on the timeline", {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        startedAtMs: { type: "number" },
+        endedAtMs: { type: "number" },
+      },
+      required: ["title", "startedAtMs", "endedAtMs"],
+    }, { operationKind: "CREATE", targetEntityType: "schedule_block", isIdempotent: false, isReversible: false });
 
     seed("synthesis", "INTERNAL_ADAPTER", "synthesis", "Synthesize Information", "Synthesizes data across steps", {
       type: "object",

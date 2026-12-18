@@ -9,6 +9,58 @@ import { stripThinkTags } from './thinkFilter';
 import { MobileVoiceModelManager } from '../services/localVoice/MobileVoiceModelManager';
 import { resolveKokoroVoice } from '../services/localVoice/voiceModelRegistry';
 
+export function splitIntoSpeechClauses(
+  buffer: string,
+  isFirstChunk: boolean
+): {
+  ready: string[];
+  remainder: string;
+} {
+  const ready: string[] = [];
+  let working = buffer;
+
+  if (isFirstChunk) {
+    const firstClause = working.match(
+      /^(.{12,}?(?:[.!?]+(?=\s|$)|(?<!\d)[:;—](?=\s)|\n+))([\s\S]*)$/
+    );
+    if (firstClause) {
+      const c = firstClause[1].trim();
+      if (c.length > 0) ready.push(c);
+      working = firstClause[2];
+    } else if (working.length >= 36) {
+      const commaIdx = working.indexOf(',', 24);
+      if (commaIdx !== -1 && commaIdx <= 90) {
+        const c = working.slice(0, commaIdx + 1).trim();
+        if (c.length > 0) ready.push(c);
+        working = working.slice(commaIdx + 1);
+      }
+    }
+  }
+
+  let cursor = 0;
+  const regex = /([^.!?\n]+[.!?\n]+)(?:\s+|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(working)) !== null) {
+    const sentence = match[1].trim();
+    if (sentence.length > 0) {
+      ready.push(sentence);
+    }
+    cursor = regex.lastIndex;
+  }
+
+  let remainder = working.slice(cursor);
+  if (remainder.length > 140) {
+    const splitIdx = Math.max(remainder.lastIndexOf(',', 140), remainder.lastIndexOf(' ', 140));
+    if (splitIdx > 20) {
+      const chunk = remainder.slice(0, splitIdx).trim();
+      if (chunk.length > 0) ready.push(chunk + '.');
+      remainder = remainder.slice(splitIdx + 1);
+    }
+  }
+
+  return { ready, remainder };
+}
+
 /**
  * Splits a streaming assistant response buffer into complete sentences ready for TTS
  * and any trailing incomplete fragment.
@@ -17,21 +69,7 @@ export function splitIntoSpeechSentences(buffer: string): {
   ready: string[];
   remainder: string;
 } {
-  const ready: string[] = [];
-  let cursor = 0;
-  const regex = /([^.!?]+[.!?]+)(?:\s+|$)/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(buffer)) !== null) {
-    const sentence = match[1].trim();
-    if (sentence.length > 0) {
-      ready.push(sentence);
-    }
-    cursor = regex.lastIndex;
-  }
-  return {
-    ready,
-    remainder: buffer.slice(cursor),
-  };
+  return splitIntoSpeechClauses(buffer, false);
 }
 
 let activePlayer: AudioPlayer | null = null;
@@ -322,4 +360,247 @@ export async function stopSpeaking() {
     activePlayer = null;
   }
   cleanupActiveTempFile();
+}
+
+interface PreparedClause {
+  text: string;
+  uri: string | null;
+  tempFile: ExpoFsFile | null;
+  useFallbackSpeech: boolean;
+}
+
+/**
+ * 2-slot parallel prefetch TTS queue for low-latency gapless mobile voice playback.
+ * While clause N plays, clause N+1 is already synthesizing in the background.
+ */
+export class StreamingTtsQueue {
+  private pendingTexts: string[] = [];
+  private spokenTexts: string[] = [];
+  private nextPrefetchPromise: Promise<PreparedClause> | null = null;
+  private isRunning = false;
+  private streamDone = false;
+  private aborted = false;
+  private generation = 0;
+  private onStartSpeaking?: () => void;
+  private onAllDone?: () => void;
+  private voice?: string;
+
+  constructor(opts?: {
+    voice?: string;
+    onStartSpeaking?: () => void;
+    onAllDone?: () => void;
+  }) {
+    this.voice = opts?.voice;
+    this.onStartSpeaking = opts?.onStartSpeaking;
+    this.onAllDone = opts?.onAllDone;
+  }
+
+  enqueue(clause: string) {
+    if (this.aborted) return;
+    const clean = sanitizeSpeechText(clause);
+    if (!clean) return;
+    this.pendingTexts.push(clean);
+    if (!this.isRunning) {
+      void this.runLoop();
+    }
+  }
+
+  markStreamFinished() {
+    this.streamDone = true;
+    if (!this.isRunning && this.pendingTexts.length === 0 && !this.nextPrefetchPromise) {
+      this.onAllDone?.();
+    }
+  }
+
+  async interrupt(): Promise<{ spokenPrefix: string; unspokenRemainder: string }> {
+    this.aborted = true;
+    this.generation++;
+    const spokenPrefix = this.spokenTexts.join(' ').trim();
+    const unspokenRemainder = this.pendingTexts.join(' ').trim();
+    this.pendingTexts = [];
+    this.nextPrefetchPromise = null;
+    this.isRunning = false;
+    await stopSpeaking();
+    return { spokenPrefix, unspokenRemainder };
+  }
+
+  private async prepareClause(text: string, myGen: number): Promise<PreparedClause> {
+    if (this.aborted || myGen !== this.generation) {
+      return { text, uri: null, tempFile: null, useFallbackSpeech: false };
+    }
+
+    try {
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+        shouldPlayInBackground: true,
+      });
+
+      const snap = await MobileVoiceModelManager.initialize().catch(() => MobileVoiceModelManager.getSnapshot());
+      const resolvedVoice = resolveKokoroVoice(this.voice || snap.localVoice);
+      const cloudVoice =
+        this.voice && !this.voice.startsWith('bm_') && !this.voice.startsWith('af_')
+          ? this.voice
+          : resolvedVoice.edgeVoice;
+
+      // 1. Try local Kokoro-82M Int8 first when ready
+      try {
+        const { synthesizeLocalSpeech } = await import('../services/localVoice/MobileLocalVoiceRuntime');
+        const localSynth = await synthesizeLocalSpeech(text, resolvedVoice.id);
+        if (this.aborted || myGen !== this.generation) {
+          return { text, uri: null, tempFile: null, useFallbackSpeech: false };
+        }
+        if (localSynth?.uri) {
+          return { text, uri: localSynth.uri, tempFile: null, useFallbackSpeech: false };
+        }
+      } catch {
+        // Fall through to cloud TTS
+      }
+
+      // 2. Cloud streaming /voice/tts with 8s timeout
+      let userName: string | undefined;
+      let phoneticName: string | undefined;
+      try {
+        const session = await getSecureSession();
+        const storedName = session?.userName || (await AsyncStorage.getItem('user_name'));
+        const storedPhonetic = await AsyncStorage.getItem('user_phonetic_name');
+        if (storedName) userName = storedName;
+        if (storedPhonetic) phoneticName = storedPhonetic;
+      } catch (_) {}
+
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      try {
+        const response = await fetchWithAuth('/voice/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller?.signal,
+          body: JSON.stringify({
+            text,
+            voice: cloudVoice,
+            localVoice: resolvedVoice.id,
+            ...(userName ? { userName } : {}),
+            ...(phoneticName ? { phoneticName } : {}),
+          }),
+        });
+        if (!response.ok) throw new Error(`TTS HTTP ${response.status}`);
+        const audioBuffer = await response.arrayBuffer();
+        if (this.aborted || myGen !== this.generation) {
+          return { text, uri: null, tempFile: null, useFallbackSpeech: false };
+        }
+        const bytes = new Uint8Array(audioBuffer);
+        if (bytes.byteLength === 0) throw new Error('Empty TTS audio');
+
+        const contentType = response.headers.get('content-type') || '';
+        const ext = contentType.includes('wav') ? 'wav' : 'mp3';
+        const { File, Paths } = await import('expo-file-system');
+        const tempFile = new File(
+          Paths.cache,
+          `tts_q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
+        );
+        tempFile.create({ intermediates: true, overwrite: true });
+        tempFile.write(bytes);
+        return { text, uri: tempFile.uri, tempFile, useFallbackSpeech: false };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {
+      return { text, uri: null, tempFile: null, useFallbackSpeech: true };
+    }
+  }
+
+  private async playPrepared(item: PreparedClause, myGen: number): Promise<void> {
+    if (this.aborted || myGen !== this.generation) {
+      if (item.tempFile) {
+        try { if (item.tempFile.exists) item.tempFile.delete(); } catch (_) {}
+      }
+      return;
+    }
+
+    this.spokenTexts.push(item.text);
+
+    if (item.uri && !item.useFallbackSpeech) {
+      await new Promise<void>((resolve) => {
+        const player = createAudioPlayer(item.uri!);
+        activePlayer = player;
+        activeTempFile = item.tempFile;
+        let done = false;
+        let failsafe: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (failsafe) clearTimeout(failsafe);
+          if (activeSubscription) {
+            activeSubscription.remove();
+            activeSubscription = null;
+          }
+          if (activePlayer === player) {
+            try { player.remove(); } catch (_) {}
+            activePlayer = null;
+          }
+          cleanupActiveTempFile();
+          resolve();
+        };
+        failsafe = setTimeout(finish, Math.max(12000, item.text.length * 140));
+        activeSubscription = player.addListener('playbackStatusUpdate', (status) => {
+          if (status.didJustFinish || status.playbackState === 'finished') {
+            finish();
+          }
+        });
+        player.play();
+      });
+      return;
+    }
+
+    // Fallback to expo-speech
+    await new Promise<void>((resolve) => {
+      Speech.speak(item.text, {
+        language: 'en-GB',
+        rate: 1.0,
+        pitch: 0.9,
+        onDone: () => resolve(),
+        onError: () => resolve(),
+        onStopped: () => resolve(),
+      });
+    });
+  }
+
+  private async runLoop() {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    const myGen = this.generation;
+
+    while (!this.aborted && myGen === this.generation) {
+      let currentPromise = this.nextPrefetchPromise;
+      this.nextPrefetchPromise = null;
+
+      if (!currentPromise) {
+        const nextText = this.pendingTexts.shift();
+        if (!nextText) break;
+        currentPromise = this.prepareClause(nextText, myGen);
+      }
+
+      // Immediately start prefetching clause N+1 in parallel while clause N prepares/plays
+      const upcomingText = this.pendingTexts.shift();
+      if (upcomingText) {
+        this.nextPrefetchPromise = this.prepareClause(upcomingText, myGen);
+      }
+
+      const prepared = await currentPromise;
+      if (this.aborted || myGen !== this.generation) {
+        if (prepared.tempFile) {
+          try { if (prepared.tempFile.exists) prepared.tempFile.delete(); } catch (_) {}
+        }
+        break;
+      }
+
+      this.onStartSpeaking?.();
+      await this.playPrepared(prepared, myGen);
+    }
+
+    this.isRunning = false;
+    if (!this.aborted && myGen === this.generation && this.streamDone && this.pendingTexts.length === 0 && !this.nextPrefetchPromise) {
+      this.onAllDone?.();
+    }
+  }
 }

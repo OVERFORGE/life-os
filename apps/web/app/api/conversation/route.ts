@@ -53,6 +53,8 @@ export async function POST(req: Request) {
       streamFormat,
       surfaceContext,
       incognito,
+      interactionChannel,
+      voiceTurnContext,
       requestId: bodyRequestId,
     } = body;
     const requestId =
@@ -95,6 +97,8 @@ export async function POST(req: Request) {
       mode,
       surfaceContext,
       incognito: typeof incognito === "boolean" ? incognito : undefined,
+      interactionChannel: interactionChannel === "voice" ? "voice" : "text",
+      voiceTurnContext,
       timezone: userTimezone || "UTC",
       referenceTimeMs: Date.now(),
       abortSignal: req.signal,

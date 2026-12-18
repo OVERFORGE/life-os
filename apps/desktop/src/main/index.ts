@@ -674,6 +674,7 @@ app.whenReady().then(() => {
   // Completely disable Electron default application menu across all windows
   Menu.setApplicationMenu(null);
   ambientPrefs = loadAmbientPrefs(resolveAmbientPrefsPath(app.getPath("userData")));
+  void desktopLocalVoice.warmUpIfReady();
 
   const initialDeepLink = process.argv.find(
     (arg) => arg.startsWith(`${AUTH_SCHEME}://`) || arg.startsWith("lifeos://")

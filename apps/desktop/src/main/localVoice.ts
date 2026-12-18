@@ -849,6 +849,12 @@ class DesktopLocalVoiceEngine {
     return run;
   }
 
+  public async warmUpIfReady(): Promise<void> {
+    if (this.isTtsReady()) {
+      void this.getOrLoadTtsInstance().catch(() => {});
+    }
+  }
+
   public shutdown(): void {
     this.stopSttServer();
     this.ttsInstance = null;

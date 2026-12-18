@@ -32,12 +32,21 @@ export interface AvenMissingConnection {
   connectUrl: string;
 }
 
+export interface VoiceTurnContext {
+  wasInterrupted?: boolean;
+  spokenPrefix?: string;
+  unspokenRemainder?: string;
+  sessionState?: 'active' | 'interrupted' | 'holding';
+}
+
 export interface StreamConversationParams {
   message: string;
   conversationId?: string;
   model?: string;
   mode?: string;
   incognito?: boolean;
+  interactionChannel?: 'text' | 'voice';
+  voiceTurnContext?: VoiceTurnContext;
   surfaceContext?: Record<string, unknown>;
   onDelta?: (delta: string, fullVisibleText: string) => void;
   onConversationId?: (conversationId: string) => void;
@@ -268,6 +277,8 @@ export function streamAvenConversation(params: StreamConversationParams): Active
           model: params.model || 'openai/gpt-oss-120b',
           mode: params.mode || 'general',
           incognito: Boolean(params.incognito),
+          interactionChannel: params.interactionChannel,
+          voiceTurnContext: params.voiceTurnContext,
           surfaceContext: params.surfaceContext,
           streamFormat: 'events',
           clientPlatform: 'mobile',

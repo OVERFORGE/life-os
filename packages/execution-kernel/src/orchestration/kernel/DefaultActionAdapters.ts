@@ -1420,6 +1420,8 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
     RescheduleOccurrenceAdapter,
     CancelOccurrenceAdapter,
     CreateTemporalSeriesAdapter,
+    DeleteTemporalSeriesAdapter,
+    CancelScheduleRangeAdapter,
     LogExecutionIntervalAdapter,
   } = require("../../temporal/adapters/TemporalActionAdapters");
 
@@ -1427,6 +1429,8 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
   const rescheduleOccAdapter = new RescheduleOccurrenceAdapter();
   const cancelOccAdapter = new CancelOccurrenceAdapter();
   const createSeriesAdapter = new CreateTemporalSeriesAdapter();
+  const deleteSeriesAdapter = new DeleteTemporalSeriesAdapter();
+  const cancelRangeAdapter = new CancelScheduleRangeAdapter();
   const logExecAdapter = new LogExecutionIntervalAdapter();
 
   if (!registry.has("create_task")) registry.register("create_task", taskAdapter);
@@ -1455,6 +1459,8 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
   if (!registry.has("reschedule_occurrence")) registry.register("reschedule_occurrence", rescheduleOccAdapter);
   if (!registry.has("cancel_occurrence")) registry.register("cancel_occurrence", cancelOccAdapter);
   if (!registry.has("create_temporal_series")) registry.register("create_temporal_series", createSeriesAdapter);
+  if (!registry.has("delete_temporal_series")) registry.register("delete_temporal_series", deleteSeriesAdapter);
+  if (!registry.has("cancel_schedule_range")) registry.register("cancel_schedule_range", cancelRangeAdapter);
   if (!registry.has("log_execution_interval")) registry.register("log_execution_interval", logExecAdapter);
 
   // Sovereign External Capability Adapter

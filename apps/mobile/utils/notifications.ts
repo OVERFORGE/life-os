@@ -72,10 +72,10 @@ export async function registerForPushNotificationsAsync() {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
       name: 'default',
-      importance: Notifications.AndroidImportance.MAX,
+      importance: (Notifications as any).AndroidImportance?.MAX ?? 5,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#D98B2B',
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+      lockscreenVisibility: (Notifications as any).AndroidNotificationVisibility?.PRIVATE ?? 0,
     });
     await ensureReminderChannel();
     await ensureCheckinChannel();

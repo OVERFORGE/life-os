@@ -136,7 +136,9 @@ export default function GymHub({ embedded = false }: { embedded?: boolean } = {}
 
   useEffect(() => {
     if (routines.length > 0 && (!selectedRoutineId || !routines.some((r) => r._id === selectedRoutineId))) {
-      setSelectedRoutineId(routines[0]._id);
+      const targetId = routines[0]._id;
+      const id = setTimeout(() => setSelectedRoutineId(targetId), 0);
+      return () => clearTimeout(id);
     }
   }, [routines, selectedRoutineId]);
 

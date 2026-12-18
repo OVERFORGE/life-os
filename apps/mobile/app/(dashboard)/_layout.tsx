@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
+import { View } from 'react-native';
 import { Stack } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchWithAuth } from '../../utils/api';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
 
@@ -22,7 +22,7 @@ export default function DashboardLayout() {
   }, []);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113' }} edges={['top']}>
+    <View style={{ flex: 1, backgroundColor: '#111113' }}>
       <Stack
         screenOptions={{
           headerShown: false,
@@ -30,6 +30,6 @@ export default function DashboardLayout() {
           animation: 'fade_from_bottom',
         }}
       />
-    </SafeAreaView>
+    </View>
   );
 }

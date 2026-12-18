@@ -45,6 +45,8 @@ export type DomainActionType =
   | "reschedule_occurrence"
   | "cancel_occurrence"
   | "create_temporal_series"
+  | "delete_temporal_series"
+  | "cancel_schedule_range"
   | "log_execution_interval"
   // Ambient Interaction Layer (V2.1.1)
   | "start_execution"
@@ -88,7 +90,7 @@ export interface DomainActionCapability {
   | "RESUME"
   | "COMPENSATE";
   requiresTargetEntity: boolean;
-  targetEntityType?: "task" | "goal" | "meal" | "workout" | "activity" | "context_mode" | "weight" | "alarm" | "sleep_session";
+  targetEntityType?: "task" | "goal" | "meal" | "workout" | "activity" | "context_mode" | "weight" | "alarm" | "sleep_session" | "schedule_block";
   supportsContinuation: boolean;
   duplicatePolicy: "DETECT_AND_CLARIFY" | "IDEMPOTENT_IGNORE" | "APPEND_TO_EXISTING" | "ALLOW_ALWAYS" | "DUPLICATE_DETECTED" | "UPDATE_EXISTING";
   idempotencyScope: "GLOBAL_CONTENT" | "TEMPORAL_SLOT" | "TRANSACTION_KEY" | "DAILY_SLOT";
@@ -410,6 +412,7 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     domain: "productivity",
     operationKind: "RESCHEDULE",
     requiresTargetEntity: true,
+    targetEntityType: "schedule_block",
     supportsContinuation: true,
     duplicatePolicy: "ALLOW_ALWAYS",
     idempotencyScope: "TRANSACTION_KEY",
@@ -420,6 +423,7 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     domain: "productivity",
     operationKind: "CANCEL",
     requiresTargetEntity: true,
+    targetEntityType: "schedule_block",
     supportsContinuation: false,
     duplicatePolicy: "ALLOW_ALWAYS",
     idempotencyScope: "TRANSACTION_KEY",
@@ -434,6 +438,28 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     duplicatePolicy: "DETECT_AND_CLARIFY",
     idempotencyScope: "GLOBAL_CONTENT",
     verbalization: { entityNoun: "recurring schedule", actionVerbPast: "created" },
+  },
+  delete_temporal_series: {
+    actionType: "delete_temporal_series",
+    domain: "productivity",
+    operationKind: "DELETE",
+    requiresTargetEntity: true,
+    targetEntityType: "schedule_block",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "recurring schedule", actionVerbPast: "removed" },
+  },
+  cancel_schedule_range: {
+    actionType: "cancel_schedule_range",
+    domain: "productivity",
+    operationKind: "CANCEL",
+    requiresTargetEntity: false,
+    targetEntityType: "schedule_block",
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "schedule blocks", actionVerbPast: "cancelled" },
   },
   log_execution_interval: {
     actionType: "log_execution_interval",

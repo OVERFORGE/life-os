@@ -5,6 +5,7 @@ import { SseStreamParser } from "../chat/sseStreamParser";
 import { encodeAudioBlobToWav16k } from "./audioWav";
 import { getCacheEntry } from "@/lib/clientCache";
 import { base64ToWavBlob, blobToBase64 } from "@/lib/voiceModelsClient";
+import { cleanTextForSpeech, extractSpokenClauses } from "./spokenClauseChunker";
 
 export type VoiceStatus =
   | "idle"
@@ -24,79 +25,6 @@ export interface VoiceOption {
 export const AVAILABLE_VOICES: VoiceOption[] = [
   { id: "en-GB-RyanNeural", name: "LifeOS Voice", gender: "male", accent: "Polished British (Jarvis)" },
 ];
-
-/**
- * Normalizes text for speech: expands abbreviations, removes markdown/syntax symbols,
- * and formats parentheses as natural spoken clauses so Edge TTS never truncates.
- */
-function cleanTextForSpeech(raw: string): string {
-  return raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .replace(/<planning>[\s\S]*?<\/planning>/gi, "")
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/\be\.g\.,?\s*/gi, "for example, ")
-    .replace(/\bi\.e\.,?\s*/gi, "that is, ")
-    .replace(/\betc\.\s*/gi, "and so on. ")
-    .replace(/\bvs\.\s*/gi, "versus ")
-    // Strip markdown table rows and pipes cleanly
-    .replace(/\|[\s\-:|]+\|/g, " ")
-    .replace(/\|/g, ", ")
-    .replace(/^[-=*]{3,}\s*$/gm, "")
-    .replace(/^[\s*\-•]+\s*/gm, "")
-    .replace(/[*#_~>]/g, "")
-    .replace(/["""]/g, "")
-    .replace(/\(([^)]+)\)/g, ", $1, ")
-    .replace(/,\s*,+/g, ",")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/**
- * Extracts complete spoken chunks (sentences, bullet items, recipe steps) from a streaming buffer.
- * Supports standard punctuation (. ! ?) as well as newline-separated bullets and instructions.
- */
-function extractNextSpokenSentences(rawBuffer: string): { sentences: string[]; remainder: string } {
-  const normalized = rawBuffer
-    .replace(/\be\.g\.,?\s*/gi, "for example, ")
-    .replace(/\bi\.e\.,?\s*/gi, "that is, ")
-    .replace(/\betc\.\s*/gi, "and so on. ")
-    .replace(/\bvs\.\s*/gi, "versus ");
-
-  // Matches either:
-  // 1. A sentence ending in . ! ? followed by whitespace or end of string
-  // 2. A distinct line / bullet item ending in \n (at least 8 chars)
-  const sentenceRegex = /([^.!?\n]{3,}[.!?]+(?:\s+|$)|[^\n]{8,}\n+)/g;
-  const sentences: string[] = [];
-  let match;
-  let lastIdx = 0;
-
-  while ((match = sentenceRegex.exec(normalized)) !== null) {
-    const s = match[1].trim();
-    if (s.length > 0) {
-      sentences.push(s);
-    }
-    lastIdx = sentenceRegex.lastIndex;
-  }
-
-  let remainder = lastIdx > 0 ? normalized.slice(lastIdx) : normalized;
-
-  // Safety break: if remainder exceeds 160 characters without a line or sentence break,
-  // split at the nearest comma or space so voice synthesis never pauses awkwardly.
-  if (remainder.length > 160) {
-    const splitIdx = Math.max(remainder.lastIndexOf(",", 160), remainder.lastIndexOf(" ", 160));
-    if (splitIdx > 20) {
-      const chunk = remainder.slice(0, splitIdx).trim();
-      if (chunk.length > 0) {
-        sentences.push(chunk + ".");
-      }
-      remainder = remainder.slice(splitIdx + 1);
-    }
-  }
-
-  return { sentences, remainder };
-}
 
 /**
  * Detects the best natively supported audio recording mime-type in the browser
@@ -195,16 +123,25 @@ export function useRealtimeVoice({
 
   // Playback & Strictly Ordered Sentence Playback Queue
   const reusableAudioRef = useRef<HTMLAudioElement | null>(null);
-  const audioQueueRef = useRef<string[]>([]);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const activeBufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioQueueRef = useRef<Array<{ url: string; text: string }>>([]);
   const isPlayingQueueRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const streamEndedRef = useRef<boolean>(false);
   const inFlightTTSCountRef = useRef<number>(0);
 
-  // Strictly Ordered Sentence Playback Slot Buffer
-  const pendingTTSSlotsRef = useRef<Map<number, string>>(new Map());
+  // Strictly Ordered Sentence Playback Slot Buffer & Semantic Barge-In Context
+  const pendingTTSSlotsRef = useRef<Map<number, { url: string; text: string }>>(new Map());
   const nextPlayIndexRef = useRef<number>(0);
   const totalSentencesRef = useRef<number>(0);
+  const spokenClausesRef = useRef<string[]>([]);
+  const pendingInterruptionContextRef = useRef<{
+    wasInterrupted: boolean;
+    spokenPrefix: string;
+    unspokenRemainder: string;
+    sessionState: "interrupted";
+  } | null>(null);
 
   useEffect(() => {
     activeStatusRef.current = status;
@@ -213,9 +150,29 @@ export function useRealtimeVoice({
   const handleBargeInRef = useRef<(text?: string) => void>(() => { });
 
   /**
-   * Stop any playing audio, clear queue, and release object URLs
+   * Stop any playing audio, clear queue, and return semantic interruption snapshot
    */
-  const stopAudioPlayback = useCallback(() => {
+  const stopAudioPlayback = useCallback((): { spokenPrefix: string; unspokenRemainder: string } => {
+    const spokenPrefix = spokenClausesRef.current.join(" ").trim();
+    const remainingTexts: string[] = [];
+    for (const item of audioQueueRef.current) {
+      if (item.text) remainingTexts.push(item.text);
+    }
+    const sortedPendingKeys = Array.from(pendingTTSSlotsRef.current.keys()).sort((a, b) => a - b);
+    for (const k of sortedPendingKeys) {
+      const slot = pendingTTSSlotsRef.current.get(k);
+      if (slot?.text) remainingTexts.push(slot.text);
+    }
+
+    if (activeBufferSourceRef.current) {
+      try {
+        activeBufferSourceRef.current.onended = null;
+        activeBufferSourceRef.current.stop();
+        activeBufferSourceRef.current.disconnect();
+      } catch (_) { }
+      activeBufferSourceRef.current = null;
+    }
+
     if (reusableAudioRef.current) {
       try {
         reusableAudioRef.current.pause();
@@ -223,16 +180,16 @@ export function useRealtimeVoice({
       } catch (_) { }
     }
 
-    audioQueueRef.current.forEach((url) => {
+    audioQueueRef.current.forEach((item) => {
       try {
-        URL.revokeObjectURL(url);
+        URL.revokeObjectURL(item.url);
       } catch (_) { }
     });
 
-    pendingTTSSlotsRef.current.forEach((url) => {
-      if (url) {
+    pendingTTSSlotsRef.current.forEach((item) => {
+      if (item.url) {
         try {
-          URL.revokeObjectURL(url);
+          URL.revokeObjectURL(item.url);
         } catch (_) { }
       }
     });
@@ -242,6 +199,11 @@ export function useRealtimeVoice({
     nextPlayIndexRef.current = 0;
     totalSentencesRef.current = 0;
     isPlayingQueueRef.current = false;
+
+    return {
+      spokenPrefix,
+      unspokenRemainder: remainingTexts.join(" ").trim(),
+    };
   }, []);
 
   /**
@@ -413,16 +375,13 @@ export function useRealtimeVoice({
       } catch (_) { }
     }
 
-    const nextAudioUrl = audioQueueRef.current.shift()!;
-    let audio = reusableAudioRef.current;
-    if (!audio) {
-      audio = new Audio();
-      reusableAudioRef.current = audio;
+    const nextItem = audioQueueRef.current.shift()!;
+    const nextAudioUrl = nextItem.url;
+    if (nextItem.text) {
+      spokenClausesRef.current.push(nextItem.text);
     }
 
-    audio.src = nextAudioUrl;
-
-    audio.onended = () => {
+    const onSegmentDone = () => {
       lastPlaybackEndedAtRef.current = performance.now();
       try {
         URL.revokeObjectURL(nextAudioUrl);
@@ -430,18 +389,55 @@ export function useRealtimeVoice({
       playNextInQueue();
     };
 
-    audio.onerror = (e) => {
-      lastPlaybackEndedAtRef.current = performance.now();
-      console.warn("[VOICE] Audio playback error for segment:", e);
-      try {
-        URL.revokeObjectURL(nextAudioUrl);
-      } catch (_) { }
-      playNextInQueue();
+    // Prefer Web Audio API AudioBufferSourceNode for gapless playback & <20ms barge-in cutoff
+    const tryWebAudio = async () => {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) throw new Error("No AudioContext");
+      if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
+        playbackCtxRef.current = new AudioCtx();
+      }
+      const ctx = playbackCtxRef.current;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      const resp = await fetch(nextAudioUrl);
+      const arrBuf = await resp.arrayBuffer();
+      if (!isPlayingQueueRef.current) return;
+      const decoded = await ctx.decodeAudioData(arrBuf);
+      if (!isPlayingQueueRef.current) return;
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(ctx.destination);
+      activeBufferSourceRef.current = src;
+      src.onended = () => {
+        if (activeBufferSourceRef.current === src) {
+          activeBufferSourceRef.current = null;
+        }
+        if (isPlayingQueueRef.current) {
+          onSegmentDone();
+        }
+      };
+      src.start(0);
     };
 
-    audio.play().catch((playErr) => {
-      console.warn("[VOICE] Audio play() exception:", playErr);
-      playNextInQueue();
+    tryWebAudio().catch(() => {
+      if (!isPlayingQueueRef.current) return;
+      let audio = reusableAudioRef.current;
+      if (!audio) {
+        audio = new Audio();
+        reusableAudioRef.current = audio;
+      }
+
+      audio.src = nextAudioUrl;
+      audio.onended = onSegmentDone;
+      audio.onerror = (e) => {
+        console.warn("[VOICE] Audio playback error for segment:", e);
+        onSegmentDone();
+      };
+      audio.play().catch((playErr) => {
+        console.warn("[VOICE] Audio play() exception:", playErr);
+        onSegmentDone();
+      });
     });
   }, [checkIfTurnFullyComplete]);
 
@@ -450,12 +446,12 @@ export function useRealtimeVoice({
    */
   const drainOrderedSlots = useCallback(() => {
     while (pendingTTSSlotsRef.current.has(nextPlayIndexRef.current)) {
-      const url = pendingTTSSlotsRef.current.get(nextPlayIndexRef.current)!;
+      const slot = pendingTTSSlotsRef.current.get(nextPlayIndexRef.current)!;
       pendingTTSSlotsRef.current.delete(nextPlayIndexRef.current);
       nextPlayIndexRef.current++;
 
-      if (url && url.length > 0) {
-        audioQueueRef.current.push(url);
+      if (slot?.url) {
+        audioQueueRef.current.push(slot);
       }
     }
 
@@ -471,7 +467,7 @@ export function useRealtimeVoice({
     async (sentence: string, index: number, voice: string, signal?: AbortSignal) => {
       const clean = cleanTextForSpeech(sentence);
       if (!clean) {
-        pendingTTSSlotsRef.current.set(index, "");
+        pendingTTSSlotsRef.current.set(index, { url: "", text: "" });
         drainOrderedSlots();
         return;
       }
@@ -490,7 +486,7 @@ export function useRealtimeVoice({
             const localBlob = base64ToWavBlob(localRes.wavBase64);
             setActiveEngine("local");
             const audioUrl = URL.createObjectURL(localBlob);
-            pendingTTSSlotsRef.current.set(index, audioUrl);
+            pendingTTSSlotsRef.current.set(index, { url: audioUrl, text: clean });
             drainOrderedSlots();
             return;
           } catch {
@@ -511,7 +507,17 @@ export function useRealtimeVoice({
         if (cachedProfile?.name) {
           params.set("userName", cachedProfile.name);
         }
-        const res = await fetch(`/api/voice/tts?${params.toString()}`, { signal });
+        const chunkAbort = new AbortController();
+        const timeoutId = setTimeout(() => chunkAbort.abort(), 10000);
+        const onParentAbort = () => chunkAbort.abort();
+        signal?.addEventListener("abort", onParentAbort, { once: true });
+        let res: Response;
+        try {
+          res = await fetch(`/api/voice/tts?${params.toString()}`, { signal: chunkAbort.signal });
+        } finally {
+          clearTimeout(timeoutId);
+          signal?.removeEventListener("abort", onParentAbort);
+        }
 
         const responseEngine = res.headers.get("x-lifeos-voice-engine");
         if (responseEngine === "local" || responseEngine === "cloud") {
@@ -520,7 +526,7 @@ export function useRealtimeVoice({
 
         if (!res.ok) {
           console.warn("[VOICE_TTS] TTS fetch returned status:", res.status);
-          pendingTTSSlotsRef.current.set(index, "");
+          pendingTTSSlotsRef.current.set(index, { url: "", text: "" });
           drainOrderedSlots();
           return;
         }
@@ -529,13 +535,13 @@ export function useRealtimeVoice({
         if (signal?.aborted) return;
 
         const audioUrl = URL.createObjectURL(blob);
-        pendingTTSSlotsRef.current.set(index, audioUrl);
+        pendingTTSSlotsRef.current.set(index, { url: audioUrl, text: clean });
         drainOrderedSlots();
       } catch (err: any) {
         if (err.name !== "AbortError") {
           console.error("[VOICE_TTS] Failed to synthesize chunk:", err);
         }
-        pendingTTSSlotsRef.current.set(index, "");
+        pendingTTSSlotsRef.current.set(index, { url: "", text: "" });
         drainOrderedSlots();
       } finally {
         inFlightTTSCountRef.current = Math.max(0, inFlightTTSCountRef.current - 1);
@@ -569,6 +575,9 @@ export function useRealtimeVoice({
       pendingTTSSlotsRef.current.clear();
       nextPlayIndexRef.current = 0;
       totalSentencesRef.current = 0;
+      spokenClausesRef.current = [];
+      const interruptionContext = pendingInterruptionContextRef.current;
+      pendingInterruptionContextRef.current = null;
 
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
@@ -598,6 +607,8 @@ export function useRealtimeVoice({
             message: cleanTranscript,
             mode: "general",
             streamFormat: "events",
+            interactionChannel: "voice",
+            voiceTurnContext: interruptionContext || undefined,
             timezone: localTz,
           }),
           signal: abortController.signal,
@@ -634,8 +645,11 @@ export function useRealtimeVoice({
               sentenceBuffer += ev.text;
               setAssistantTranscript((prev) => prev + ev.text);
 
-              const { sentences, remainder } = extractNextSpokenSentences(sentenceBuffer);
-              for (const s of sentences) {
+              const { clauses, remainder } = extractSpokenClauses(
+                sentenceBuffer,
+                sentenceIndex === 0
+              );
+              for (const s of clauses) {
                 const idx = sentenceIndex++;
                 totalSentencesRef.current = sentenceIndex;
                 fetchAndQueueSentenceTTS(s, idx, currentVoice, abortController.signal);
@@ -711,7 +725,15 @@ export function useRealtimeVoice({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
-    stopAudioPlayback();
+    const interruptedSnapshot = stopAudioPlayback();
+    if (interruptedSnapshot.spokenPrefix || interruptedSnapshot.unspokenRemainder) {
+      pendingInterruptionContextRef.current = {
+        wasInterrupted: true,
+        spokenPrefix: interruptedSnapshot.spokenPrefix,
+        unspokenRemainder: interruptedSnapshot.unspokenRemainder,
+        sessionState: "interrupted",
+      };
+    }
     streamEndedRef.current = true;
     inFlightTTSCountRef.current = 0;
     isProcessingTurnRef.current = false;
@@ -1019,11 +1041,8 @@ export function useRealtimeVoice({
             const vocalDurationMs = (lastSpokenTimestampRef.current || now) - (speechStartTimeRef.current || now);
             const totalTurnMs = now - (speechStartTimeRef.current || now);
 
-            // Natural conversational pause:
-            // Allow breathing / thinking pauses so user is NEVER cut off mid-thought.
-            // Short utterances (< 1.5s vocal duration) require 1200ms silence.
-            // Longer utterances require 1050ms silence.
-            const requiredSilenceMs = vocalDurationMs < 1500 ? 1200 : 1050;
+            // Crisp adaptive silence threshold for low-latency turn handoff
+            const requiredSilenceMs = vocalDurationMs < 1200 ? 600 : 500;
 
             if (silenceMs >= requiredSilenceMs) {
               if (vocalDurationMs >= 300) {

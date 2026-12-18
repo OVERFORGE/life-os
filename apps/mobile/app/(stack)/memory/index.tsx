@@ -119,7 +119,9 @@ export default function MemorySpaceScreen() {
 
   useEffect(() => {
     if (params.tab === 'review' || params.tab === 'timeline' || params.tab === 'all' || params.tab === 'overview') {
-      setTab(params.tab);
+      const nextTab = params.tab;
+      const id = setTimeout(() => setTab(nextTab), 0);
+      return () => clearTimeout(id);
     }
   }, [params.tab]);
   const [graphScope, setGraphScope] = useState<MapScope>('all');

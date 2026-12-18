@@ -411,8 +411,8 @@ export async function scheduleAlarmsForUser(
     (linkedEventTitle
       ? `Before ${linkedEventTitle}`
       : purpose === "NAP_WAKE"
-      ? "Nap wake-up"
-      : "Wake up");
+        ? "Nap wake-up"
+        : "Wake up");
 
   const docsToCreate: IUserAlarm[] = triggerPoints.map((pt) => ({
     userId,
@@ -756,8 +756,8 @@ export async function classifySleepVsNapContext(
     typeof input.durationHintMinutes === "number" && input.durationHintMinutes > 0
       ? input.durationHintMinutes
       : typeof input.alarmTriggerAtUtc === "number" && input.alarmTriggerAtUtc > nowUtc
-      ? (input.alarmTriggerAtUtc - nowUtc) / 60_000
-      : null;
+        ? (input.alarmTriggerAtUtc - nowUtc) / 60_000
+        : null;
 
   if (horizonMin !== null) {
     if (horizonMin <= 210) score -= 4;

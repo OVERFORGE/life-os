@@ -15,7 +15,7 @@
 
 import { SemanticTurn, SemanticOperation } from "../contracts/SemanticTurnContracts";
 import { ActionProposal } from "../contracts/ActionProposalContracts";
-import { CapabilityRegistry } from "../capabilities/CapabilityRegistry";
+import { CapabilityRegistry, resolveCanonicalCapabilityURN } from "../capabilities/CapabilityRegistry";
 import { hasStructuralDataDependencies } from "./StructuralDependencyAnalyzer";
 
 export type RoutingCategory =
@@ -89,17 +89,22 @@ export function evaluateOperationalRouting(semanticTurn: SemanticTurn): RoutingE
     };
   }
 
-  // Gate 4: Capability Existence Check (Fail Closed)
+  // Gate 4: Capability Existence Check (Fail Closed) & URN Alias Normalization
   for (const op of semanticTurn.operations) {
-    const urn = op.capabilityURN || op.actionType;
-    const desc = registry.getCapability(urn);
+    const rawUrn = op.capabilityURN || op.actionType;
+    const canonicalUrn = resolveCanonicalCapabilityURN(rawUrn);
+    const desc = registry.getCapability(canonicalUrn);
     if (!desc) {
       return {
         category: "UNREGISTERED_CAPABILITY",
         eligibleForImmediateExecution: false,
         rejectionCode: "UNREGISTERED_CAPABILITY",
-        userExplanation: `The capability '${urn}' is not registered in the LifeOS capability catalog.`,
+        userExplanation: `The capability '${rawUrn}' is not registered in the LifeOS capability catalog.`,
       };
+    }
+    if (canonicalUrn !== rawUrn) {
+      op.actionType = canonicalUrn as any;
+      if (op.capabilityURN) op.capabilityURN = canonicalUrn;
     }
   }
 
@@ -196,6 +201,9 @@ export function evaluateOperationalRouting(semanticTurn: SemanticTurn): RoutingE
       const targetId =
         op.targetReference?.resolvedEntityId ||
         (payload as any)?.taskId ||
+        (payload as any)?.seriesId ||
+        (payload as any)?.occurrenceId ||
+        (op.actionType === "delete_temporal_series" ? (payload as any)?.title : undefined) ||
         (payload as any)?.id ||
         (payload as any)?.targetEntityId;
 
