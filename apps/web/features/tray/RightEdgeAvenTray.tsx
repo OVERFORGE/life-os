@@ -401,10 +401,21 @@ export function RightEdgeAvenTray({
     window.addEventListener("lifeos:invalidate", onLocalInvalidate);
     window.addEventListener("lifeos:dev-tray-preview", onWindowDevPreview);
 
+    let es: EventSource | null = null;
+    try {
+      if (typeof window !== "undefined" && typeof EventSource !== "undefined") {
+        es = new EventSource("/api/surface/events");
+        es.onmessage = () => {
+          void fetchPending();
+        };
+      }
+    } catch {}
+
     return () => {
       unsubWake();
       unsubState();
       bc?.close();
+      es?.close();
       window.removeEventListener("lifeos:invalidate", onLocalInvalidate);
       window.removeEventListener("lifeos:dev-tray-preview", onWindowDevPreview);
       if (nextTimerRef.current) clearTimeout(nextTimerRef.current);

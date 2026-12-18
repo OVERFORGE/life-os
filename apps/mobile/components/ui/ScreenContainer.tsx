@@ -14,6 +14,7 @@ export interface ScreenContainerProps {
   scrollable?: boolean;
   hasBottomDock?: boolean;
   keyboardAvoiding?: boolean;
+  disableTopInset?: boolean;
   style?: ViewStyle;
   contentContainerStyle?: ViewStyle;
 }
@@ -23,6 +24,7 @@ export function ScreenContainer({
   scrollable = false,
   hasBottomDock = false,
   keyboardAvoiding = false,
+  disableTopInset = false,
   style,
   contentContainerStyle,
 }: ScreenContainerProps) {
@@ -53,7 +55,7 @@ export function ScreenContainer({
         {
           flex: 1,
           backgroundColor: darkTheme.colors.background.base,
-          paddingTop: insets.top,
+          paddingTop: disableTopInset ? 0 : insets.top,
         },
         style,
       ]}

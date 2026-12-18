@@ -28,6 +28,12 @@ if [ -d ".git" ]; then
   git pull --ff-only
 fi
 
+if command -v systemctl >/dev/null 2>&1; then
+  if ! systemctl is-enabled --quiet docker 2>/dev/null; then
+    sudo systemctl enable docker >/dev/null 2>&1 || true
+  fi
+fi
+
 echo "[2/4] Building and starting containers..."
 docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build --remove-orphans
 

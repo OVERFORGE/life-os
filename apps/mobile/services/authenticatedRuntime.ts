@@ -1,5 +1,7 @@
 import { AppState, type AppStateStatus, type NativeEventSubscription } from 'react-native';
 import { ActiveExecutionNotificationManager } from './ActiveExecutionNotificationManager';
+import { syncAlarmsFromServer } from './AlarmSyncService';
+import { syncCheckinScheduleFromServer } from './CheckinSyncService';
 import { flushOfflineActionQueue } from './HeadlessActionReceiver';
 import { InteractionEventTransport } from './InteractionEventTransport';
 import { flushOfflineWorkoutQueue } from './offlineWorkoutQueue';
@@ -33,6 +35,8 @@ export function activateAuthenticatedRuntime(): InteractionEventTransport | null
     void scheduleAllTaskReminders().catch(() => {});
     void flushOfflineActionQueue().catch(() => {});
     void flushOfflineWorkoutQueue().catch(() => {});
+    void syncAlarmsFromServer().catch(() => {});
+    void syncCheckinScheduleFromServer().catch(() => {});
 
     if (!activeTransportHolder.current) {
       const transport = new InteractionEventTransport({ endpoint: '/surface/events' });
@@ -40,10 +44,16 @@ export function activateAuthenticatedRuntime(): InteractionEventTransport | null
         .onInvalidation((tags) => {
           void invalidateQueriesForTags(tags);
           void ActiveExecutionNotificationManager.getInstance().refreshState();
+          if (tags.includes('surface') || tags.includes('dashboard') || tags.includes('settings')) {
+            void syncAlarmsFromServer();
+            void syncCheckinScheduleFromServer();
+          }
         })
         .onResyncRequired(() => {
           void queryClient.invalidateQueries();
           void ActiveExecutionNotificationManager.getInstance().refreshState();
+          void syncAlarmsFromServer();
+          void syncCheckinScheduleFromServer();
         });
       activeTransportHolder.current = transport;
       void transport.connect();
@@ -54,6 +64,8 @@ export function activateAuthenticatedRuntime(): InteractionEventTransport | null
         if (!runtimeActive) return;
         if (nextState === 'active') {
           void activeTransportHolder.current?.connect();
+          void syncAlarmsFromServer();
+          void syncCheckinScheduleFromServer();
         } else {
           activeTransportHolder.current?.disconnect();
         }

@@ -135,6 +135,12 @@ const KNOWN_INTERNAL_ACTION_TYPES = new Set([
   "update_weight",
   "record_mental_estimate",
   "apply_recovery_constraint",
+  "schedule_alarm",
+  "list_alarms",
+  "update_alarm",
+  "cancel_alarm",
+  "record_sleep_transition",
+  "record_morning_checkin",
   "set_context_mode",
   "clear_context_mode",
   "external_capability_action",
@@ -608,6 +614,10 @@ export class LifeOSOrchestrationGraph {
       log_meal: ["Got it, logging your meal now."],
       log_workout: ["Understood, recording your workout session now."],
       record_mental_estimate: ["Understood, logging your energy and recovery state."],
+      schedule_alarm: ["Got it, scheduling your alarm now."],
+      cancel_alarm: ["Understood, updating your alarms now."],
+      record_sleep_transition: ["Got it, logging your rest transition now."],
+      record_morning_checkin: ["Good morning, logging your check-in now."],
       set_context_mode: ["Understood, switching your context mode now."],
     };
     const candidates =
@@ -2592,11 +2602,59 @@ export class LifeOSOrchestrationGraph {
           }
         }
 
+        const refMs = req.referenceTimeMs || Date.now();
+        const tz = req.timezone || "UTC";
+        let todayLocal = new Date(refMs).toISOString().slice(0, 10);
+        let localNowStr = todayLocal;
+        try {
+          todayLocal = new Intl.DateTimeFormat("en-CA", {
+            timeZone: tz,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date(refMs));
+          localNowStr = new Intl.DateTimeFormat("en-CA", {
+            timeZone: tz,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          }).format(new Date(refMs));
+        } catch (_) { }
+
         const historyMessages: { role: "system" | "user" | "assistant"; content: string }[] =
-          (state.loadedState?.recentMessages || []).slice(-14).map((m: any) => ({
-            role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
-            content: m.content || "",
-          }));
+          (state.loadedState?.recentMessages || []).slice(-14).map((m: any) => {
+            let prefix = "";
+            if (m.createdAt) {
+              const dt = new Date(m.createdAt);
+              if (!Number.isNaN(dt.getTime())) {
+                try {
+                  const msgDate = new Intl.DateTimeFormat("en-CA", {
+                    timeZone: tz,
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                  }).format(dt);
+                  const msgHm = new Intl.DateTimeFormat("en-GB", {
+                    timeZone: tz,
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: false,
+                  }).format(dt);
+                  prefix =
+                    msgDate === todayLocal
+                      ? `[Today ${msgHm}] `
+                      : `[Earlier conversation on ${msgDate} ${msgHm} — NOT today] `;
+                } catch (_) { }
+              }
+            }
+            return {
+              role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
+              content: `${prefix}${m.content || ""}`,
+            };
+          });
 
         let resolvedUserName = req.userName?.trim();
         const genericNames = new Set(["mobile", "mobile user", "user", "client", "guest"]);
@@ -2681,6 +2739,8 @@ export class LifeOSOrchestrationGraph {
 
         const systemPrompt =
           buildSupervisorPersonaPrompt(activeUserName) +
+          `\n\nCURRENT USER LOCAL TIME: ${localNowStr} (${tz})\n` +
+          "CRITICAL TEMPORAL GROUNDING: Messages labeled '[Earlier conversation on YYYY-MM-DD ... — NOT today]' are from past days. NEVER report events from earlier dates as Today's Execution or evening debrief items.\n" +
           contextProjection +
           "\n\nCRITICAL FORMATTING RULES:\n" +
           "1. NEVER output markdown tables, pipe grids (|), or ASCII divider lines (---).\n" +
@@ -2844,9 +2904,36 @@ export class LifeOSOrchestrationGraph {
 
         let contextualGoal = req.message;
         if (state.loadedState?.recentMessages?.length > 0) {
+          const tzGoal = req.timezone || "UTC";
+          let todayGoal = new Date(req.referenceTimeMs || Date.now()).toISOString().slice(0, 10);
+          try {
+            todayGoal = new Intl.DateTimeFormat("en-CA", {
+              timeZone: tzGoal,
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+            }).format(new Date(req.referenceTimeMs || Date.now()));
+          } catch (_) { }
           const recent = state.loadedState.recentMessages
             .slice(-14)
-            .map((m: any) => `${m.role === "assistant" ? "Assistant" : "User"}: ${m.content}`)
+            .map((m: any) => {
+              let tag = "";
+              if (m.createdAt) {
+                const dt = new Date(m.createdAt);
+                if (!Number.isNaN(dt.getTime())) {
+                  try {
+                    const md = new Intl.DateTimeFormat("en-CA", {
+                      timeZone: tzGoal,
+                      year: "numeric",
+                      month: "2-digit",
+                      day: "2-digit",
+                    }).format(dt);
+                    tag = md === todayGoal ? "[Today] " : `[${md} — NOT today] `;
+                  } catch (_) { }
+                }
+              }
+              return `${tag}${m.role === "assistant" ? "Assistant" : "User"}: ${m.content}`;
+            })
             .join("\n");
           if (recent.trim().length > 0) {
             contextualGoal = `Recent conversation context:\n${recent}\n\nCurrent User Request: ${req.message}`;

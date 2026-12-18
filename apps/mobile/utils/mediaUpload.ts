@@ -1,4 +1,5 @@
 import { fetchWithAuth } from './api';
+import { createUploadFormDataPart } from './formDataFile';
 
 export interface UploadImageUriParams {
   uri: string;
@@ -19,11 +20,8 @@ export async function uploadImageUri({
 }: UploadImageUriParams): Promise<string> {
   const formData = new FormData();
   formData.append('folder', folder);
-  formData.append('file', {
-    uri,
-    name: fileName,
-    type: mimeType,
-  } as any);
+  const filePart = await createUploadFormDataPart(uri, fileName, mimeType);
+  formData.append('file', filePart as any);
 
   const res = await fetchWithAuth('/upload', {
     method: 'POST',

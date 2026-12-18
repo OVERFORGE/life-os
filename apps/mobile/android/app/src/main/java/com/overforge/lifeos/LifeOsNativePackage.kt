@@ -17,7 +17,8 @@ class LifeOsNativePackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(
             LifeOsWidgetBridgeModule(reactContext),
-            AvenWakeWordBridgeModule(reactContext)
+            AvenWakeWordBridgeModule(reactContext),
+            LifeOsAlarmBridgeModule(reactContext)
         )
     }
 

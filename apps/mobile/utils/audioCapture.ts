@@ -341,6 +341,7 @@ export async function transcribeAudio(
     }
 
     const { fetchWithAuth } = await import('./api');
+    const { createUploadFormDataPart } = await import('./formDataFile');
 
     const formData = new FormData();
     const filename = uri.split('/').pop() || 'audio.wav';
@@ -350,11 +351,8 @@ export async function transcribeAudio(
         ? 'audio/webm'
         : 'audio/wav';
 
-    formData.append('file', {
-      uri,
-      name: filename,
-      type: mimeType,
-    } as any);
+    const filePart = await createUploadFormDataPart(uri, filename, mimeType);
+    formData.append('file', filePart as any);
 
     const res = await fetchWithAuth('/voice/transcribe', {
       method: 'POST',

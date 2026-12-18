@@ -622,6 +622,59 @@ export class CapabilityRegistry {
       required: ["workoutType", "durationMinutes"],
     }, { isIdempotent: false, isReversible: true, verificationMethod: "READ_BACK" });
 
+    seed("schedule_alarm", "INTERNAL_ADAPTER", "wellness", "Schedule Alarm", "Schedules one or more device alarms (explicit times, range/interval cascade, relative minutes, or offset before a scheduled event)", {
+      type: "object",
+      properties: {
+        times: { type: "array", items: { type: "string" } },
+        range: { type: "object" },
+        date: { type: "string" },
+        relativeMinutesFromNow: { type: "number" },
+        relativeToEventTitle: { type: "string" },
+        offsetMinutes: { type: "number" },
+        count: { type: "number" },
+        intervalMinutes: { type: "number" },
+        label: { type: "string" },
+        purpose: { type: "string", enum: ["WAKE_UP", "NAP_WAKE", "REMINDER"] },
+      },
+    }, { operationKind: "CREATE", targetEntityType: "alarm", isIdempotent: false, isReversible: true, compensationCapabilityURN: "cancel_alarm", verificationMethod: "READ_BACK" });
+
+    seed("list_alarms", "INTERNAL_ADAPTER", "wellness", "List Alarms", "Lists active and upcoming device alarms", {
+      type: "object",
+      properties: { includeHistory: { type: "boolean" } },
+    }, { operationKind: "READ", targetEntityType: "alarm", isIdempotent: true, isReversible: false });
+
+    seed("update_alarm", "INTERNAL_ADAPTER", "wellness", "Update Alarm", "Updates an existing alarm time, label, or enabled state", {
+      type: "object",
+      properties: { alarmId: { type: "string" }, localTime: { type: "string" }, localDate: { type: "string" }, label: { type: "string" }, enabled: { type: "boolean" } },
+      required: ["alarmId"],
+    }, { operationKind: "UPDATE", targetEntityType: "alarm", isIdempotent: true, isReversible: true });
+
+    seed("cancel_alarm", "INTERNAL_ADAPTER", "wellness", "Cancel Alarm", "Cancels one or more scheduled alarms by ID, group, purpose, or date", {
+      type: "object",
+      properties: { alarmId: { type: "string" }, groupId: { type: "string" }, purpose: { type: "string" }, localDate: { type: "string" }, cancelAllUpcoming: { type: "boolean" } },
+    }, { operationKind: "CANCEL", targetEntityType: "alarm", isIdempotent: true, isReversible: false });
+
+    seed("record_sleep_transition", "INTERNAL_ADAPTER", "wellness", "Record Sleep Transition", "Records bedtime or nap transition with semantic 1-5 mood, stress, and energy", {
+      type: "object",
+      properties: {
+        sleepKind: { type: "string", enum: ["MAIN_SLEEP", "NAP", "AUTO"] },
+        durationHintMinutes: { type: "number" },
+        eodMood: { type: "number" },
+        eodStrain: { type: "number" },
+        eodEnergy: { type: "number" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "sleep_session", isIdempotent: true, isReversible: false });
+
+    seed("record_morning_checkin", "INTERNAL_ADAPTER", "wellness", "Record Morning Check-in", "Logs morning sleep quality and energy (auto-computes sleep hours and disarms wake cascade) or nap wake recovery", {
+      type: "object",
+      properties: {
+        wakeKind: { type: "string", enum: ["MAIN_WAKE", "NAP_WAKE"] },
+        sleepQuality: { type: "number" },
+        morningEnergy: { type: "number" },
+        refreshedScore: { type: "number" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "sleep_session", isIdempotent: true, isReversible: false });
+
     seed("synthesis", "INTERNAL_ADAPTER", "synthesis", "Synthesize Information", "Synthesizes data across steps", {
       type: "object",
       properties: { targetPrompt: { type: "string" }, sourceStepId: { type: "string" } },

@@ -1,0 +1,441 @@
+package com.overforge.lifeos
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.TimeZone
+import java.util.concurrent.Executors
+
+/**
+ * Lightweight pure-Kotlin floating popup Activity for answering LifeOS check-ins
+ * directly over any app without cold-booting or opening the main React Native app.
+ */
+class LifeOsCheckinPopupActivity : Activity() {
+    private val executor = Executors.newSingleThreadExecutor()
+    private var promptId: String = ""
+    private var kind: String = "ENERGY_STRESS_PULSE"
+    private var dateStr: String = ""
+    private var slotIndex: Int = 0
+    private var promptTitle: String = "Check-in"
+    private var taskId: String = ""
+    private var occurrenceId: String = ""
+
+    private var energyVal = 3
+    private var stressVal = 3
+    private var moodVal = 3
+    private var sleepHours = 7.0
+
+    private val closeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val targetId = intent?.getStringExtra("promptId") ?: ""
+            if (targetId.isEmpty() || targetId == promptId) {
+                finish()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        readExtras(intent)
+
+        val filter = IntentFilter(LifeOsCheckinScheduler.ACTION_CLOSE_CHECKIN_POPUP)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(closeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(closeReceiver, filter)
+        }
+
+        renderPopup()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            readExtras(intent)
+            renderPopup()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        try {
+            unregisterReceiver(closeReceiver)
+        } catch (_: Exception) {}
+    }
+
+    private fun readExtras(i: Intent?) {
+        promptId = i?.getStringExtra(LifeOsCheckinReceiver.EXTRA_PROMPT_ID) ?: ""
+        kind = i?.getStringExtra(LifeOsCheckinReceiver.EXTRA_KIND) ?: "ENERGY_STRESS_PULSE"
+        dateStr = i?.getStringExtra(LifeOsCheckinReceiver.EXTRA_DATE) ?: ""
+        slotIndex = i?.getIntExtra(LifeOsCheckinReceiver.EXTRA_SLOT_INDEX, 0) ?: 0
+        promptTitle = i?.getStringExtra(LifeOsCheckinReceiver.EXTRA_TITLE) ?: "LifeOS Check-In"
+        taskId = i?.getStringExtra(LifeOsCheckinReceiver.EXTRA_TASK_ID) ?: ""
+        occurrenceId = i?.getStringExtra(LifeOsCheckinReceiver.EXTRA_OCCURRENCE_ID) ?: ""
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun renderPopup() {
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#99000000"))
+            setOnClickListener { finish() }
+        }
+
+        val cardBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#17171A"))
+            cornerRadius = dp(24).toFloat()
+            setStroke(dp(1), Color.parseColor("#2A2A32"))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            setOnClickListener { /* consume tap */ }
+        }
+
+        val badge = TextView(this).apply {
+            text = when (kind) {
+                "MORNING_WAKE_CHECKIN" -> "MORNING WAKE"
+                "EOD_REFLECTION" -> "WIND DOWN"
+                "TASK_START_PROMPT" -> "UP NEXT"
+                else -> "ENERGY PULSE"
+            }
+            setTextColor(Color.parseColor("#D98B2B"))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+        }
+        card.addView(badge)
+
+        val titleTv = TextView(this).apply {
+            text = promptTitle
+            setTextColor(Color.parseColor("#F5E6C8"))
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(4), 0, dp(12))
+        }
+        card.addView(titleTv)
+
+        when (kind) {
+            "MORNING_WAKE_CHECKIN" -> {
+                card.addView(buildSleepStepper())
+                card.addView(buildScaleRow("Morning Energy", energyVal) { energyVal = it })
+                card.addView(buildScaleRow("Morning Stress", stressVal) { stressVal = it })
+                card.addView(buildActionRow("Log Morning", "Dismiss") { submitMorning() })
+            }
+            "EOD_REFLECTION" -> {
+                card.addView(buildScaleRow("Day Mood", moodVal) { moodVal = it })
+                card.addView(buildScaleRow("Stress / Strain", stressVal) { stressVal = it })
+                card.addView(buildScaleRow("Evening Energy", energyVal) { energyVal = it })
+                card.addView(buildActionRow("Wind Down", "Later") { submitEod() })
+            }
+            "TASK_START_PROMPT" -> {
+                val hint = TextView(this).apply {
+                    text = "Ready to start this block?"
+                    setTextColor(Color.parseColor("#9A9AA2"))
+                    textSize = 13f
+                    setPadding(0, 0, 0, dp(14))
+                }
+                card.addView(hint)
+                card.addView(buildActionRow("Start Now", "Defer 15m", onPrimary = { submitTask("start_execution") }, onSecondary = { submitTask("defer_execution") }))
+            }
+            else -> {
+                card.addView(buildScaleRow("Energy", energyVal) { energyVal = it })
+                card.addView(buildScaleRow("Stress", stressVal) { stressVal = it })
+                card.addView(buildActionRow("Log Pulse", "Snooze 15m", onPrimary = { submitPulse("complete") }, onSecondary = { submitPulse("snooze") }))
+            }
+        }
+
+        val lp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.BOTTOM
+            setMargins(dp(16), dp(16), dp(16), dp(32))
+        }
+        backdrop.addView(card, lp)
+        setContentView(backdrop)
+    }
+
+    private fun buildSleepStepper(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(12))
+        }
+        val label = TextView(this).apply {
+            text = "Sleep Hours"
+            setTextColor(Color.parseColor("#C7C5BE"))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val valueTv = TextView(this).apply {
+            text = String.format("%.1fh", sleepHours)
+            setTextColor(Color.parseColor("#F5E6C8"))
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        val minusBtn = makeSmallPill("-") {
+            sleepHours = maxOf(1.0, sleepHours - 0.5)
+            valueTv.text = String.format("%.1fh", sleepHours)
+        }
+        val plusBtn = makeSmallPill("+") {
+            sleepHours = minOf(14.0, sleepHours + 0.5)
+            valueTv.text = String.format("%.1fh", sleepHours)
+        }
+        row.addView(label)
+        row.addView(minusBtn)
+        row.addView(valueTv)
+        row.addView(plusBtn)
+        return row
+    }
+
+    private fun makeSmallPill(txt: String, onClick: () -> Unit): TextView {
+        val bg = GradientDrawable().apply {
+            setColor(Color.parseColor("#24242A"))
+            cornerRadius = dp(10).toFloat()
+        }
+        return TextView(this).apply {
+            text = txt
+            setTextColor(Color.parseColor("#F5E6C8"))
+            textSize = 15f
+            gravity = Gravity.CENTER
+            background = bg
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun buildScaleRow(labelText: String, initial: Int, onChange: (Int) -> Unit): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(12))
+        }
+        val lbl = TextView(this).apply {
+            text = labelText
+            setTextColor(Color.parseColor("#C7C5BE"))
+            textSize = 12f
+            setPadding(0, 0, 0, dp(6))
+        }
+        wrap.addView(lbl)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val buttons = mutableListOf<TextView>()
+        var current = initial
+        fun refresh() {
+            buttons.forEachIndexed { idx, tv ->
+                val active = (idx + 1) == current
+                val bg = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (active) "#D98B2B" else "#232329"))
+                    cornerRadius = dp(10).toFloat()
+                }
+                tv.background = bg
+                tv.setTextColor(Color.parseColor(if (active) "#111113" else "#E5E4DE"))
+            }
+        }
+        for (i in 1..5) {
+            val tv = TextView(this).apply {
+                text = "$i"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(0, dp(9), 0, dp(9))
+                val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                if (i < 5) p.marginEnd = dp(6)
+                layoutParams = p
+                setOnClickListener {
+                    current = i
+                    onChange(i)
+                    refresh()
+                }
+            }
+            buttons.add(tv)
+            btnRow.addView(tv)
+        }
+        refresh()
+        wrap.addView(btnRow)
+        return wrap
+    }
+
+    private fun buildActionRow(
+        primaryText: String,
+        secondaryText: String,
+        onSecondary: (() -> Unit)? = null,
+        onPrimary: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val secBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#232329"))
+            cornerRadius = dp(12).toFloat()
+        }
+        val secBtn = TextView(this).apply {
+            text = secondaryText
+            setTextColor(Color.parseColor("#C7C5BE"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = secBg
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                if (onSecondary != null) onSecondary() else finish()
+            }
+        }
+        val priBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#D98B2B"))
+            cornerRadius = dp(12).toFloat()
+        }
+        val priBtn = TextView(this).apply {
+            text = primaryText
+            setTextColor(Color.parseColor("#111113"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = priBg
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f)
+            setOnClickListener { onPrimary() }
+        }
+        row.addView(secBtn)
+        row.addView(priBtn)
+        return row
+    }
+
+    private fun submitPulse(action: String) {
+        val body = JSONObject().apply {
+            put("date", dateStr)
+            put("slotIndex", slotIndex)
+            put("action", action)
+            if (action == "complete") {
+                put("energy", energyVal)
+                put("strain", stressVal)
+            } else if (action == "snooze") {
+                put("snoozeMinutes", 15)
+            }
+        }
+        postToApi("/checkins/respond", body, dismissOnSuccess = action != "snooze")
+    }
+
+    private fun submitMorning() {
+        val body = JSONObject().apply {
+            put("date", dateStr)
+            put("slotIndex", 0)
+            put("sleepHours", sleepHours)
+            put("morningEnergy", energyVal)
+            put("sleepQuality", Math.max(1, 6 - stressVal))
+            put("timezone", TimeZone.getDefault().id)
+        }
+        postToApi("/daily-session/wake", body, dismissOnSuccess = true)
+    }
+
+    private fun submitEod() {
+        val body = JSONObject().apply {
+            put("date", dateStr)
+            put("fromPrompt", true)
+            put("eodMood", moodVal)
+            put("eodStrain", stressVal)
+            put("eodEnergy", energyVal)
+        }
+        postToApi("/daily-session/sleep", body, dismissOnSuccess = true)
+    }
+
+    private fun submitTask(action: String) {
+        val body = JSONObject().apply {
+            put("action", action)
+            if (occurrenceId.isNotEmpty()) put("occurrenceId", occurrenceId)
+            if (taskId.isNotEmpty()) put("taskId", taskId)
+        }
+        postToApi("/kernel/dispatch", body, dismissOnSuccess = true)
+    }
+
+    private fun postToApi(path: String, payload: JSONObject, dismissOnSuccess: Boolean) {
+        executor.execute {
+            try {
+                val session = LifeOsSecureVault.getActiveSession(applicationContext)
+                if (session == null || session.isExpired) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Sign in to LifeOS first", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@execute
+                }
+                val prefs = getSharedPreferences(GlanceWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
+                val baseUrl = (prefs.getString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
+                    ?: WidgetActionReceiver.DEFAULT_API_URL).trimEnd('/')
+
+                val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer ${session.token}")
+                    setRequestProperty("x-timezone", TimeZone.getDefault().id)
+                    setRequestProperty("x-client-surface", "android_popup")
+                }
+                OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use {
+                    it.write(payload.toString())
+                }
+                val code = conn.responseCode
+                val respText = try {
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    stream?.let { BufferedReader(InputStreamReader(it)).readText() } ?: "{}"
+                } catch (_: Exception) {
+                    "{}"
+                }
+                conn.disconnect()
+
+                val alreadyResolved = try {
+                    JSONObject(respText).optBoolean("alreadyResolved", false)
+                } catch (_: Exception) {
+                    false
+                }
+
+                runOnUiThread {
+                    if (alreadyResolved) {
+                        Toast.makeText(this, "Already logged from your other device", Toast.LENGTH_SHORT).show()
+                    }
+                    if (dismissOnSuccess || alreadyResolved) {
+                        LifeOsCheckinScheduler.dismissPrompt(applicationContext, promptId)
+                    }
+                    finish()
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Could not sync check-in right now", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+            }
+        }
+    }
+}
+

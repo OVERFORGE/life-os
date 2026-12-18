@@ -70,7 +70,7 @@ export interface EntityReference {
   kind?: SemanticReferenceKind;
   rawExpression: string;      // "the presentation", "it", "that project budget task"
   semanticDescriptor?: string;// Clean descriptive concept extracted by Aven: "project budget"
-  entityType: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "weight" | "context_mode";
+  entityType: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "weight" | "context_mode" | "alarm" | "sleep_session";
   domain?: "productivity" | "health" | "wellness" | "context";
   temporalConstraint?: {
     dateAnchor?: string;
@@ -107,7 +107,7 @@ export interface IPendingOperationContext {
   partialPayload: Record<string, any>;
   missingRequirement: {
     kind: "TARGET_ENTITY_RESOLUTION" | "TEMPORAL_SPECIFICATION" | "PARAMETER_VALUE" | "DUPLICATE_CONFIRMATION" | "CONFIRMATION" | "HITL_CONFIRMATION" | "TASK_SCHEMA_REVIEW";
-    targetEntityType?: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "weight" | "context_mode" | "storage";
+    targetEntityType?: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "weight" | "context_mode" | "storage" | "alarm" | "sleep_session";
     parameterName?: string;
   };
   clarificationQuestion: string;
@@ -138,7 +138,7 @@ export interface IPendingOperationContext {
 }
 
 export interface IContextEntityRef {
-  entityType: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "incident" | "context_mode" | "weight" | "file" | "email" | "contact" | "email_draft";
+  entityType: "task" | "goal" | "meal" | "workout" | "schedule_block" | "activity" | "incident" | "context_mode" | "weight" | "file" | "email" | "contact" | "email_draft" | "alarm" | "sleep_session";
   entityId: string;
   displayName: string;
   domain: "productivity" | "health" | "wellness" | "context";

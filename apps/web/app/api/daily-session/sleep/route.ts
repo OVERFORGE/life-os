@@ -7,6 +7,7 @@ import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinSchedu
 import { DailyLog } from "@/server/db/models/DailyLog";
 import { upsertDailyLogWithOutbox } from "@/features/daily-log/services/dailyLogEngine";
 import { upsertDailySessionWithOutbox } from "@/features/dailySession/services/dailySessionEngine";
+import { broadcastCheckinResolved } from "@/server/services/checkinSyncService";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -43,6 +44,19 @@ export async function POST(req: Request) {
 
   const date =
     openSession?.date || (typeof body?.date === "string" ? body.date : getTodayDateString());
+
+  if (!openSession && body?.fromPrompt) {
+    const alreadyClosed: any = await DailySession.findOne({ userId, date, isComplete: true }).lean();
+    if (alreadyClosed) {
+      return NextResponse.json({
+        ok: true,
+        alreadyResolved: true,
+        date,
+        sleepTimestampUtc: alreadyClosed.sleepTimestampUtc,
+        isComplete: true,
+      });
+    }
+  }
 
   const clientMutationId =
     typeof body?.clientMutationId === "string" && body.clientMutationId.trim()
@@ -127,6 +141,13 @@ export async function POST(req: Request) {
       },
     });
   }
+
+  broadcastCheckinResolved(userId, {
+    promptId: `eod_${date}`,
+    kind: "EOD_REFLECTION",
+    date,
+    resolvedBy: req.headers.get("x-client-surface") || "web",
+  });
 
   return NextResponse.json({
     success: true,

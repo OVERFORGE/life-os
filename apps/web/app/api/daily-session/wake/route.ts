@@ -4,6 +4,12 @@ import { connectDB } from "@/server/db/connect";
 import { User } from "@/server/db/models/User";
 import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
 import { DailyLog } from "@/server/db/models/DailyLog";
+import { DailySession } from "@/features/dailySession/models/DailySession";
+import { cancelWakeCascadeAfterCheckin } from "@/server/services/alarmService";
+import {
+  broadcastCheckinResolved,
+  broadcastCheckinScheduleUpdated,
+} from "@/server/services/checkinSyncService";
 import {
   autoClosePriorSessionsWithOutbox,
   upsertDailySessionWithOutbox,
@@ -75,6 +81,24 @@ export async function POST(req: Request) {
     checkinIntervalHours,
   });
 
+  const resolvedBy = req.headers.get("x-client-surface") || "web";
+  const existingWakeSchedule: any = await DailyCheckinScheduleModel.findOne({
+    userId,
+    date: computed.date,
+  }).lean();
+  const existingSlot0 = Array.isArray(existingWakeSchedule?.slots)
+    ? existingWakeSchedule.slots.find((s: any) => s.slotIndex === 0)
+    : null;
+  if (existingSlot0?.status === "COMPLETED" && body?.slotIndex === 0) {
+    return NextResponse.json({
+      ok: true,
+      alreadyResolved: true,
+      date: computed.date,
+      wakeTimestampUtc: existingWakeSchedule.wakeTimestampUtc,
+      schedule: existingWakeSchedule,
+    });
+  }
+
   // Auto-close any prior incomplete DailySession via Outbox
   await autoClosePriorSessionsWithOutbox(userId, computed.date);
 
@@ -134,10 +158,24 @@ export async function POST(req: Request) {
   }
 
   // Optional initial morning answers (Sleep Hours, Sleep Quality 1-5, Morning Energy 1-5)
-  const sleepHours =
+  let sleepHours =
     typeof body?.sleepHours === "number" && body.sleepHours >= 1 && body.sleepHours <= 16
       ? Number(body.sleepHours.toFixed(2))
       : undefined;
+  if (sleepHours === undefined) {
+    const prevSession: any = await DailySession.findOne({
+      userId,
+      sleepTimestampUtc: { $ne: null, $lt: wakeTimestampUtc },
+    })
+      .sort({ sleepTimestampUtc: -1 })
+      .lean();
+    if (prevSession?.sleepTimestampUtc) {
+      const autoHours = (wakeTimestampUtc - prevSession.sleepTimestampUtc) / 3_600_000;
+      if (autoHours >= 1 && autoHours <= 16) {
+        sleepHours = Number(autoHours.toFixed(2));
+      }
+    }
+  }
   const sleepQuality =
     typeof body?.sleepQuality === "number" && body.sleepQuality >= 1 && body.sleepQuality <= 5
       ? Math.round(body.sleepQuality)
@@ -202,9 +240,27 @@ export async function POST(req: Request) {
         },
       });
     }
+
+    if (sleepQuality !== undefined || morningEnergy !== undefined) {
+      await cancelWakeCascadeAfterCheckin(userId, wakeTimestampUtc, {
+        activeAlarmId: typeof body?.alarmId === "string" ? body.alarmId : undefined,
+        purpose: "WAKE_UP",
+      });
+    }
+
+    broadcastCheckinResolved(userId, {
+      promptId: `wake_${computed.date}`,
+      kind: "MORNING_WAKE_CHECKIN",
+      date: computed.date,
+      slotIndex: 0,
+      resolvedBy,
+    });
   }
 
+  broadcastCheckinScheduleUpdated(userId);
+
   return NextResponse.json({
+    ok: true,
     date: computed.date,
     wakeTimestampUtc,
     schedule: scheduleDoc?.toObject ? scheduleDoc.toObject() : scheduleDoc,

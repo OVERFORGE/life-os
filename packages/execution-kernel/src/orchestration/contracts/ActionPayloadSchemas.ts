@@ -329,6 +329,12 @@ export interface DomainActionPayloadMap {
   cancel_occurrence: CancelOccurrencePayload;
   create_temporal_series: CreateTemporalSeriesPayload;
   log_execution_interval: LogExecutionIntervalPayload;
+  schedule_alarm: ScheduleAlarmPayload;
+  list_alarms: ListAlarmsPayload;
+  update_alarm: UpdateAlarmPayload;
+  cancel_alarm: CancelAlarmPayload;
+  record_sleep_transition: RecordSleepTransitionPayload;
+  record_morning_checkin: RecordMorningCheckinPayload;
   "lifeos.tasks.query": QueryTasksPayload;
   "lifeos.goals.query": QueryGoalsPayload;
   "lifeos.schedule.query_occurrences": QueryScheduleOccurrencesPayload;
@@ -359,5 +365,65 @@ export interface CorrectMemoryPayload {
   summary?: string;
   domain?: "productivity" | "health" | "wellness" | "identity" | "general";
   reason?: string;
+}
+
+export interface ScheduleAlarmPayload {
+  times?: string[];
+  range?: { start: string; end: string; intervalMinutes: number };
+  date?: string;
+  relativeMinutesFromNow?: number;
+  relativeToEventTitle?: string;
+  linkedOccurrenceId?: string;
+  offsetMinutes?: number;
+  count?: number;
+  intervalMinutes?: number;
+  label?: string;
+  purpose?: "WAKE_UP" | "NAP_WAKE" | "REMINDER";
+  recurrenceDays?: number[];
+  timezone?: string;
+}
+
+export interface ListAlarmsPayload {
+  includeHistory?: boolean;
+}
+
+export interface UpdateAlarmPayload {
+  alarmId: string;
+  localTime?: string;
+  localDate?: string;
+  label?: string;
+  purpose?: "WAKE_UP" | "NAP_WAKE" | "REMINDER";
+  enabled?: boolean;
+  recurrenceDays?: number[];
+  timezone?: string;
+}
+
+export interface CancelAlarmPayload {
+  alarmId?: string;
+  groupId?: string;
+  purpose?: "WAKE_UP" | "NAP_WAKE" | "REMINDER";
+  localDate?: string;
+  cancelAllUpcoming?: boolean;
+}
+
+export interface RecordSleepTransitionPayload {
+  sleepKind?: "MAIN_SLEEP" | "NAP" | "AUTO";
+  sleepTimestampUtc?: number;
+  durationHintMinutes?: number;
+  alarmTriggerAtUtc?: number;
+  eodMood?: number;
+  eodStrain?: number;
+  eodEnergy?: number;
+  timezone?: string;
+}
+
+export interface RecordMorningCheckinPayload {
+  wakeKind?: "MAIN_WAKE" | "NAP_WAKE";
+  alarmId?: string;
+  wakeTimestampUtc?: number;
+  sleepQuality?: number;
+  morningEnergy?: number;
+  refreshedScore?: number;
+  timezone?: string;
 }
 

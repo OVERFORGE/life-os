@@ -43,6 +43,17 @@ const DailyLogSchema = new Schema(
       regularityDeltaMin: Number,
       sleepTime: String,
       wakeTime: String,
+      naps: [
+        {
+          napId: String,
+          startUtc: Number,
+          endUtc: Number,
+          durationMinutes: Number,
+          refreshedScore: Number,
+          alarmId: String,
+          promotedToMainSleep: Boolean,
+        },
+      ],
     },
 
     physical: {

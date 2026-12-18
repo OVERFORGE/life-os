@@ -15,6 +15,8 @@ import {
   activateAuthenticatedRuntime,
   stopAuthenticatedRuntime,
 } from '../services/authenticatedRuntime';
+import { syncAlarmsFromServer } from '../services/AlarmSyncService';
+import { dismissLocalCheckinPrompt, syncCheckinScheduleFromServer } from '../services/CheckinSyncService';
 import { flushOfflineActionQueue } from '../services/HeadlessActionReceiver';
 import { InteractionEventTransport } from '../services/InteractionEventTransport';
 import { flushOfflineWorkoutQueue } from '../services/offlineWorkoutQueue';
@@ -90,7 +92,20 @@ export default function RootLayout() {
 
     // Single root notification tap listener
     const notifResponseSub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const route = resolveNotificationRoute(response.notification.request.content.data as Record<string, unknown>);
+      const data = response.notification.request.content.data as Record<string, unknown> | undefined;
+      if (data?.type === 'ALARM_SYNC') {
+        void syncAlarmsFromServer();
+        return;
+      }
+      if (data?.type === 'CHECKIN_RESOLVED' && typeof data?.promptId === 'string') {
+        void dismissLocalCheckinPrompt(data.promptId);
+        return;
+      }
+      if (data?.type === 'CHECKIN_SCHEDULE_SYNC') {
+        void syncCheckinScheduleFromServer();
+        return;
+      }
+      const route = resolveNotificationRoute(data);
       if (route) {
         router.push(route as any);
       }

@@ -182,17 +182,16 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                     else -> {
                         views.setTextViewText(R.id.widget_clear_title, primaryTitle)
                         views.setTextViewText(R.id.txt_action_start, "Start")
+                        val nextAlarm = LifeOsAlarmStore.getAlarms(context)
+                            .filter { it.enabled && (it.status == "SCHEDULED" || it.status == "SNOOZED") && it.triggerAtUtc > nowMs }
+                            .minByOrNull { it.triggerAtUtc }
                         if (nextStartMs > 0 && nextTitle.isNotEmpty()) {
                             val timeStr = DateFormat.getTimeFormat(context).format(Date(nextStartMs))
-                            views.setTextViewText(R.id.widget_clear_subtitle, "Nothing scheduled right now")
-                            views.setTextViewText(R.id.widget_clear_next_title, nextTitle)
-                            views.setTextViewText(R.id.widget_clear_next_time, timeStr)
-                            views.setViewVisibility(R.id.widget_clear_next_card, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_clear_subtitle, "Next · $nextTitle · $timeStr")
+                        } else if (nextAlarm != null) {
+                            views.setTextViewText(R.id.widget_clear_subtitle, "Alarm · ${nextAlarm.localTime} · ${nextAlarm.label}")
                         } else {
                             views.setTextViewText(R.id.widget_clear_subtitle, "All commitments clear")
-                            views.setTextViewText(R.id.widget_clear_next_title, "No upcoming commitments")
-                            views.setTextViewText(R.id.widget_clear_next_time, "")
-                            views.setViewVisibility(R.id.widget_clear_next_card, View.VISIBLE)
                         }
                     }
                 }
@@ -281,28 +280,24 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                 "PAUSED" -> {
                     views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
                     views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#D98B2B"))
-                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_active)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
                 "PROPOSAL", "ATTENTION" -> {
                     views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
                     views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#D98B2B"))
-                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_active)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
                 "UPCOMING" -> {
                     views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_amber)
                     views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#F5E6C8"))
-                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_muted)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }
                 else -> {
                     views.setImageViewResource(R.id.widget_status_dot, R.drawable.widget_dot_sage)
                     views.setTextColor(R.id.widget_mode_badge, Color.parseColor("#6B8E7B"))
-                    views.setInt(R.id.widget_mode_badge, "setBackgroundResource", R.drawable.widget_badge_bg_muted)
                     views.setTextViewText(R.id.widget_mode_badge, badgeText)
                     views.setViewVisibility(R.id.widget_mode_badge, View.VISIBLE)
                 }

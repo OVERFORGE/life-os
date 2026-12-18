@@ -292,13 +292,15 @@ describe("Device Session Deduplication, 5-Device Cap & Winding Down Energy", () 
       { "user-agent": "Mozilla/5.0 Chrome/126.0.0.0" },
       { lifeos_desktop_handoff: "1" },
       () =>
-        authOptions.callbacks!.session!({
-          session: { user: { id: userId, email: testUser.email, name: testUser.name }, expires: "" } as any,
-          token: { id: userId, email: testUser.email, sessionId: handoffSessionToken } as any,
-          user: { id: userId, email: testUser.email } as any,
-          newSession: undefined,
-          trigger: "update",
-        })
+        Promise.resolve(
+          authOptions.callbacks!.session!({
+            session: { user: { id: userId, email: testUser.email, name: testUser.name }, expires: "" } as any,
+            token: { id: userId, email: testUser.email, sessionId: handoffSessionToken } as any,
+            user: { id: userId, email: testUser.email } as any,
+            newSession: undefined,
+            trigger: "update",
+          })
+        )
     );
 
     assert.equal(sess.isDesktopHandoff, true);
@@ -336,13 +338,15 @@ describe("Device Session Deduplication, 5-Device Cap & Winding Down Energy", () 
       { "user-agent": uaChrome, "x-lifeos-device-id": "web_6th_device" },
       {},
       () =>
-        authOptions.callbacks!.session!({
-          session: { user: { id: userId, email: testUser.email, name: testUser.name }, expires: "" } as any,
-          token: { id: userId, email: testUser.email, sessionId: overLimitToken } as any,
-          user: { id: userId, email: testUser.email } as any,
-          newSession: undefined,
-          trigger: "update",
-        })
+        Promise.resolve(
+          authOptions.callbacks!.session!({
+            session: { user: { id: userId, email: testUser.email, name: testUser.name }, expires: "" } as any,
+            token: { id: userId, email: testUser.email, sessionId: overLimitToken } as any,
+            user: { id: userId, email: testUser.email } as any,
+            newSession: undefined,
+            trigger: "update",
+          })
+        )
     );
     assert.equal(limitedSess.deviceLimitReached, true);
     assert.equal(limitedSess.deviceLimitInfo?.maxDevices, 5);

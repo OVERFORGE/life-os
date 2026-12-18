@@ -292,11 +292,27 @@ export async function GET(req: Request) {
     futureTimestamps.length > 0 ? Math.min(...futureTimestamps) : nowMs + 60_000;
   const nextCheckAtUtc = Math.min(earliestFuture, nowMs + 60_000);
 
+  const scheduleSlots = Array.isArray(scheduleDoc?.slots)
+    ? scheduleDoc.slots
+        .filter((s: any) => s.status === "PENDING" || s.status === "SNOOZED")
+        .map((s: any) => ({
+          slotIndex: s.slotIndex,
+          kind: s.kind,
+          scheduledAtUtc: s.scheduledAtUtc,
+          expireAtUtc: s.expireAtUtc,
+          status: s.status,
+          snoozeCount: s.snoozeCount ?? 0,
+        }))
+    : [];
+
   return NextResponse.json({
     visible: queue.length > 0,
     activePrompt: queue[0] ?? null,
     queuedCount: Math.max(0, queue.length - 1),
     activeExecution: activeExec ?? null,
     nextCheckAtUtc,
+    date: todayDate,
+    eodPromptAtUtc: effectiveEodPromptAtUtc,
+    scheduleSlots,
   });
 }

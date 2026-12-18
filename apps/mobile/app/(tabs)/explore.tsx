@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
+  AlarmClock,
   CheckCircle2,
   ChevronRight,
   Compass,
@@ -138,6 +139,13 @@ export default function ExploreScreen() {
             subtitle: 'Macros, AI meal scan & templates',
             route: '/(dashboard)/nutrition',
             icon: <Utensils size={17} color={darkTheme.colors.status.success} />,
+          },
+          {
+            id: 'alarms',
+            title: 'Alarms & Wake',
+            subtitle: 'Smart alarms, naps & wake check-in',
+            route: '/(dashboard)/alarms',
+            icon: <AlarmClock size={17} color={darkTheme.colors.brand.primary} />,
           },
         ],
       },

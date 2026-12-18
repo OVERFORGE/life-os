@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -97,6 +97,7 @@ export function AvenWorkspace({
   const flatListRef = useRef<FlatList<AvenWorkspaceMessage>>(null);
   const initialLoadDoneRef = useRef(false);
   const initialPromptSentRef = useRef(false);
+  const displayMessages = useMemo(() => [...messages].reverse(), [messages]);
 
   const loadConversation = useCallback(async (convId: string) => {
     setHistoryLoading(true);
@@ -373,7 +374,8 @@ export function AvenWorkspace({
       ) : (
         <FlatList
           ref={flatListRef}
-          data={messages}
+          data={displayMessages}
+          inverted={displayMessages.length > 0}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={

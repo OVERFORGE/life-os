@@ -1482,6 +1482,56 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
   if (!registry.has("lifeos.memory.save_explicit")) registry.register("lifeos.memory.save_explicit", new SaveExplicitMemoryAdapter());
   if (!registry.has("lifeos.memory.correct")) registry.register("lifeos.memory.correct", new CorrectMemoryAdapter());
 
+  // Smart Alarm & Sleep/Wake Lifecycle Adapters
+  const makeAlarmBridgeAdapter = (
+    handlerName:
+      | "scheduleAlarmsForUser"
+      | "listAlarmsForUser"
+      | "updateAlarmForUser"
+      | "cancelAlarmsForUser"
+      | "recordSleepTransitionForUser"
+      | "recordMorningWakeCheckinForUser",
+    actionType: string
+  ): IKernelActionAdapter => ({
+    async validatePreconditions() {
+      return { valid: true };
+    },
+    async execute(proposal: ActionProposal, userId: string): Promise<any> {
+      if (!isDbConnected()) {
+        if (process.env.LIFEOS_ALLOW_TEST_MOCKS === "true") {
+          return { success: true, mocked: true, actionType, payload: proposal.payload || {} };
+        }
+        assertDatabaseConnected(actionType);
+      }
+      const svc = await import("@/server/services/alarmService");
+      const p = proposal.payload || {};
+      switch (handlerName) {
+        case "scheduleAlarmsForUser":
+          return await svc.scheduleAlarmsForUser(userId, { ...p, source: "aven" });
+        case "listAlarmsForUser":
+          return await svc.listAlarmsForUser(userId, p);
+        case "updateAlarmForUser":
+          return await svc.updateAlarmForUser(userId, String(p.alarmId || proposal.targetEntityId || ""), p);
+        case "cancelAlarmsForUser":
+          return await svc.cancelAlarmsForUser(userId, {
+            ...p,
+            alarmId: p.alarmId || (proposal.targetEntityId ? String(proposal.targetEntityId) : undefined),
+          });
+        case "recordSleepTransitionForUser":
+          return await svc.recordSleepTransitionForUser(userId, { ...p, source: "aven_sleep_conversation" });
+        case "recordMorningWakeCheckinForUser":
+          return await svc.recordMorningWakeCheckinForUser(userId, { ...p, source: "aven_morning_checkin" });
+      }
+    },
+  });
+
+  if (!registry.has("schedule_alarm")) registry.register("schedule_alarm", makeAlarmBridgeAdapter("scheduleAlarmsForUser", "schedule_alarm"));
+  if (!registry.has("list_alarms")) registry.register("list_alarms", makeAlarmBridgeAdapter("listAlarmsForUser", "list_alarms"));
+  if (!registry.has("update_alarm")) registry.register("update_alarm", makeAlarmBridgeAdapter("updateAlarmForUser", "update_alarm"));
+  if (!registry.has("cancel_alarm")) registry.register("cancel_alarm", makeAlarmBridgeAdapter("cancelAlarmsForUser", "cancel_alarm"));
+  if (!registry.has("record_sleep_transition")) registry.register("record_sleep_transition", makeAlarmBridgeAdapter("recordSleepTransitionForUser", "record_sleep_transition"));
+  if (!registry.has("record_morning_checkin")) registry.register("record_morning_checkin", makeAlarmBridgeAdapter("recordMorningWakeCheckinForUser", "record_morning_checkin"));
+
   return registry;
 }
 

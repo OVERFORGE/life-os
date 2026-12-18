@@ -38,7 +38,7 @@ export interface SemanticInterpreterContext {
   lifeContextProjection?: any;
   conversationSummary?: string;
   runnableConfig?: any;
-  recentHistory?: Array<{ role: "user" | "assistant"; content: string }>;
+  recentHistory?: Array<{ role: "user" | "assistant"; content: string; createdAt?: string | Date }>;
   activeFocus?: IContextEntityRef | null;
   recentEntities?: IContextEntityRef[];
   pendingOperation?: IPendingOperationContext | {
@@ -57,12 +57,16 @@ const SYSTEM_PROMPT_V2 = `You are Aven, cognitive chief of staff and semantic in
 Translate natural language into a canonical, compact SemanticTurn JSON with domain operations.
 
 CORE INVARIANTS:
-1. INTERNAL ACTIONS:
+1. INTERNAL ACTIONS (ALWAYS set "actionType" directly to the exact action name below — NEVER emit "actionType": "internal_action"):
    - Actionable deliverables, errands & one-off/recurring to-dos (e.g., "give phone for repair", "study DevOps", "submit report") -> create_task { title, description?, dueDate:"YYYY-MM-DD", dueTime?:"HH:MM", priority:"low"|"medium"|"high", energyCost:1..5, estimatedDuration:<minutes>, recurring?:{type:"daily"|"weekly"|"custom", interval?:number}, goalId?, goalTitle?, subtasks?:[{title, done:false}], userExplicitlyConfirmedSchema?:boolean }. Set dueTime + estimatedDuration if user specifies a time window (so it appears on both Timeline & Execute), or omit dueTime when untimed. Compute relative times from Current User Local Time in 24h HH:MM; never require HITL approval. Estimate energyCost (1-5), estimatedDuration (minutes), priority, goalId/goalTitle (only from Known Active Goals), and subtasks (if multi-step). Set userExplicitlyConfirmedSchema:true ONLY if the user explicitly specified all details or confirmed a pending task draft.
    - Task mutations -> complete_task | update_task { newTitle?, description?, dueDate?, dueTime?, priority?:"low"|"medium"|"high", recurring?, goalId?, energyCost?, estimatedDuration?, subtasks? } | delete_task | reschedule_task | adjust_task_priority { priority:"low"|"medium"|"high" } with targetReference { kind:"DESCRIPTIVE"|"CONTEXTUAL_ANAPHORIC", semanticDescriptor }. Put renamed title in payload.newTitle.
    - Habits/routines -> propose_goal { title, cadence:"daily"|"weekly"|"flexible" }.
    - Daily anchors, attendance & passive transit -> create_temporal_series { title, kind:"HARD_EVENT"|"ROUTINE_BLOCK"|"TRANSITION_BUFFER", baseStartTime:"HH:MM", baseDurationMinutes, locationCategory:"ACADEMIC"|"GYM"|"TRANSIT"|..., recurrence:{ frequency:"WEEKLY"|..., interval, daysOfWeek, effectiveStartDate } }, schedule_occurrence, log_execution_interval, cancel_occurrence { status:"SKIPPED"|"CANCELLED" }. Use ROUTINE_BLOCK or HARD_EVENT for daily life anchors (university, work shift, gym, fixed appointments) so they live on Timeline without cluttering Execute. ALWAYS use kind:"TRANSITION_BUFFER" with locationCategory:"TRANSIT" for commuting, driving, or traveling between places (e.g., university to home) — NEVER create a Task for commute/transit and NEVER treat transit as productive work or a priority.
    - Health & wellness -> log_meal { description }, log_workout { workoutType, durationMinutes }, modify_workout, update_weight, record_mental_estimate { energy, stress, mood, focus }, apply_recovery_constraint, set_context_mode, clear_context_mode.
+   - Smart Phone Alarms & Sleep/Wake Lifecycle (100% semantic, never require numbers from user):
+     - Alarms -> schedule_alarm { times?:["HH:MM"], range?:{ start:"HH:MM", end:"HH:MM", intervalMinutes:number }, date?:"YYYY-MM-DD", relativeMinutesFromNow?:number, relativeToEventTitle?:string, offsetMinutes?:number, count?:number, intervalMinutes?:number, label?:string, purpose:"WAKE_UP"|"NAP_WAKE"|"REMINDER" } | list_alarms {} | update_alarm { alarmId, localTime?, localDate?, label?, enabled? } | cancel_alarm { alarmId?, groupId?, purpose?, localDate?, cancelAllUpcoming? }. For "1.5 hours before university tomorrow", set relativeToEventTitle:"university", offsetMinutes:-90, purpose:"WAKE_UP". For a range like "10 to 10:30 every 10 minutes", set range:{ start:"10:00", end:"10:30", intervalMinutes:10 }. For naps ("wake me in 1 hour for a nap"), set relativeMinutesFromNow:60, purpose:"NAP_WAKE".
+     - Going to sleep / nap -> record_sleep_transition { sleepKind:"MAIN_SLEEP"|"NAP"|"AUTO", durationHintMinutes?, eodMood?:1..5, eodStrain?:1..5, eodEnergy?:1..5 }. Semantically infer 1..5 scores from natural descriptions (e.g. "felt great/solid"->4, "exhausted/drained"->1..2, "relaxed/low stress"->1..2, "overwhelmed"->5) without asking for numbers. If user is going to sleep for the night and hasn't shared today's mood/stress/energy yet, either record_sleep_transition immediately or ask conversationally for how their day felt (and whether they want an alarm set for tomorrow).
+     - Waking up / morning or nap check-in -> record_morning_checkin { wakeKind:"MAIN_WAKE"|"NAP_WAKE", sleepQuality?:1..5, morningEnergy?:1..5, refreshedScore?:1..5 }. Never ask for sleep duration or wake time (computed automatically from alarm/session). Semantically map natural answers ("slept deeply, feeling energized" -> sleepQuality:5, morningEnergy:4) directly to 1..5.
    - Internal LifeOS READs (source INTERNAL_ADAPTER) -> use exact capabilityURN from REGISTERED READ CAPABILITIES as both actionType and capabilityURN, requiresConfirmation:false, validated filters in payload. Use "lifeos.memory.search" for remembered preferences, constraints, or past statements. For broad personal recall ("everything about myself", "what do you know/remember about me"), OMIT "domain", "memoryType", and "query" (or keep "query" minimal) so all domains are searched, and keep "limit" <= 50; only set lowercase "domain" ("productivity"|"health"|"wellness"|"identity"|"general") when the user asks about a single specific domain, and omit "memoryType" for general preference/fact recall.
 
 2. CLARIFICATION, COREFERENCE & STRICT ZERO OPERATIONS:
@@ -291,8 +295,21 @@ export class SemanticIntentInterpreter {
         ];
 
         if (ctx.recentHistory && ctx.recentHistory.length > 0) {
+          const todayLocal = getActiveDate(timezone, 4, new Date(refTime));
           for (const hist of ctx.recentHistory.slice(-6)) {
-            messages.push({ role: hist.role, content: hist.content });
+            let content = hist.content;
+            if (hist.createdAt) {
+              const dt = new Date(hist.createdAt);
+              if (!Number.isNaN(dt.getTime())) {
+                const histDate = getActiveDate(timezone, 4, dt);
+                const prefix =
+                  histDate === todayLocal
+                    ? `[Today]`
+                    : `[Earlier on ${histDate} — NOT today]`;
+                content = `${prefix} ${content}`;
+              }
+            }
+            messages.push({ role: hist.role, content });
           }
         }
 
@@ -677,6 +694,19 @@ export class SemanticIntentInterpreter {
       const opId = rawOp.operationId || `op_0${i + 1} `;
       let actionType: DomainActionType = rawOp.actionType || "create_task";
       let payload = rawOp.payload || {};
+
+      // Unwrap accidental "internal_action" wrapper cleanly if emitted by LLM
+      if (
+        String(actionType) === "internal_action" &&
+        payload &&
+        typeof payload === "object" &&
+        typeof payload.action === "string" &&
+        payload.action.trim()
+      ) {
+        actionType = payload.action.trim() as DomainActionType;
+        const { action: _unwrappedAction, ...restPayload } = payload;
+        payload = restPayload;
+      }
 
       const candidateURN = rawOp.capabilityURN || payload.capabilityURN;
       const descriptor = candidateURN ? CapabilityRegistry.getInstance().getCapability(candidateURN) : undefined;

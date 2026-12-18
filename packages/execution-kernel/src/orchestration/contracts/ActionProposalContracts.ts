@@ -31,6 +31,12 @@ export type DomainActionType =
   | "log_activity"
   | "record_mental_estimate"
   | "apply_recovery_constraint"
+  | "schedule_alarm"
+  | "list_alarms"
+  | "update_alarm"
+  | "cancel_alarm"
+  | "record_sleep_transition"
+  | "record_morning_checkin"
   // Context / Life Season actions
   | "set_context_mode"
   | "clear_context_mode"
@@ -82,7 +88,7 @@ export interface DomainActionCapability {
   | "RESUME"
   | "COMPENSATE";
   requiresTargetEntity: boolean;
-  targetEntityType?: "task" | "goal" | "meal" | "workout" | "activity" | "context_mode" | "weight";
+  targetEntityType?: "task" | "goal" | "meal" | "workout" | "activity" | "context_mode" | "weight" | "alarm" | "sleep_session";
   supportsContinuation: boolean;
   duplicatePolicy: "DETECT_AND_CLARIFY" | "IDEMPOTENT_IGNORE" | "APPEND_TO_EXISTING" | "ALLOW_ALWAYS" | "DUPLICATE_DETECTED" | "UPDATE_EXISTING";
   idempotencyScope: "GLOBAL_CONTENT" | "TEMPORAL_SLOT" | "TRANSACTION_KEY" | "DAILY_SLOT";
@@ -299,6 +305,72 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     duplicatePolicy: "UPDATE_EXISTING",
     idempotencyScope: "DAILY_SLOT",
     verbalization: { entityNoun: "recovery constraint", actionVerbPast: "applied" },
+  },
+  schedule_alarm: {
+    actionType: "schedule_alarm",
+    domain: "wellness",
+    operationKind: "CREATE",
+    requiresTargetEntity: false,
+    targetEntityType: "alarm",
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "alarm", actionVerbPast: "scheduled" },
+  },
+  list_alarms: {
+    actionType: "list_alarms",
+    domain: "wellness",
+    operationKind: "READ",
+    requiresTargetEntity: false,
+    targetEntityType: "alarm",
+    supportsContinuation: false,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "alarms", actionVerbPast: "retrieved" },
+  },
+  update_alarm: {
+    actionType: "update_alarm",
+    domain: "wellness",
+    operationKind: "UPDATE",
+    requiresTargetEntity: false,
+    targetEntityType: "alarm",
+    supportsContinuation: false,
+    duplicatePolicy: "UPDATE_EXISTING",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "alarm", actionVerbPast: "updated" },
+  },
+  cancel_alarm: {
+    actionType: "cancel_alarm",
+    domain: "wellness",
+    operationKind: "CANCEL",
+    requiresTargetEntity: false,
+    targetEntityType: "alarm",
+    supportsContinuation: false,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "alarm", actionVerbPast: "cancelled" },
+  },
+  record_sleep_transition: {
+    actionType: "record_sleep_transition",
+    domain: "wellness",
+    operationKind: "UPDATE",
+    requiresTargetEntity: false,
+    targetEntityType: "sleep_session",
+    supportsContinuation: false,
+    duplicatePolicy: "UPDATE_EXISTING",
+    idempotencyScope: "DAILY_SLOT",
+    verbalization: { entityNoun: "sleep transition", actionVerbPast: "recorded" },
+  },
+  record_morning_checkin: {
+    actionType: "record_morning_checkin",
+    domain: "wellness",
+    operationKind: "UPDATE",
+    requiresTargetEntity: false,
+    targetEntityType: "sleep_session",
+    supportsContinuation: false,
+    duplicatePolicy: "UPDATE_EXISTING",
+    idempotencyScope: "DAILY_SLOT",
+    verbalization: { entityNoun: "morning check-in", actionVerbPast: "logged" },
   },
   set_context_mode: {
     actionType: "set_context_mode",

@@ -5,6 +5,10 @@ import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinSchedu
 import { DailyLog } from "@/server/db/models/DailyLog";
 import { upsertDailyLogWithOutbox } from "@/features/daily-log/services/dailyLogEngine";
 import { dailyCheckinScheduler, CheckinSlotDTO } from "@life-os/execution-kernel";
+import {
+  broadcastCheckinResolved,
+  broadcastCheckinScheduleUpdated,
+} from "@/server/services/checkinSyncService";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -42,9 +46,35 @@ export async function POST(req: Request) {
   const nowUtc = Date.now();
 
   if (action === "skip") {
-    currentSlot.status = "SKIPPED";
-    await doc.save();
-    return NextResponse.json({ schedule: doc.toObject(), slot: currentSlot.toObject() });
+    const skippedDoc: any = await DailyCheckinScheduleModel.findOneAndUpdate(
+      {
+        userId,
+        date: doc.date,
+        slots: { $elemMatch: { slotIndex, status: { $in: ["PENDING", "SNOOZED"] } } },
+      },
+      { $set: { "slots.$.status": "SKIPPED" } },
+      { new: true }
+    );
+    if (!skippedDoc) {
+      return NextResponse.json({
+        ok: true,
+        alreadyResolved: true,
+        schedule: doc.toObject(),
+        slot: currentSlot.toObject(),
+      });
+    }
+    const updatedSlot = skippedDoc.slots.find((s: any) => s.slotIndex === slotIndex);
+    broadcastCheckinResolved(userId, {
+      promptId: `slot_${doc.date}_${slotIndex}`,
+      kind: "ENERGY_STRESS_PULSE",
+      date: doc.date,
+      slotIndex,
+      resolvedBy: req.headers.get("x-client-surface") || "web",
+    });
+    return NextResponse.json({
+      schedule: skippedDoc.toObject(),
+      slot: updatedSlot?.toObject ? updatedSlot.toObject() : updatedSlot,
+    });
   }
 
   if (action === "snooze") {
@@ -72,6 +102,7 @@ export async function POST(req: Request) {
     currentSlot.snoozeCount = updated.snoozeCount;
     currentSlot.status = updated.status;
     await doc.save();
+    broadcastCheckinScheduleUpdated(userId);
 
     return NextResponse.json({ schedule: doc.toObject(), slot: currentSlot.toObject() });
   }
@@ -95,13 +126,36 @@ export async function POST(req: Request) {
       ? Number(sleepHours.toFixed(2))
       : undefined;
 
-  currentSlot.status = "COMPLETED";
-  currentSlot.completedAtUtc = nowUtc;
-  currentSlot.energyValue = clampedEnergy;
+  const slotSet: Record<string, any> = {
+    "slots.$.status": "COMPLETED",
+    "slots.$.completedAtUtc": nowUtc,
+    "slots.$.energyValue": clampedEnergy,
+  };
   if (clampedSleepQuality !== undefined) {
-    currentSlot.sleepQualityValue = clampedSleepQuality;
+    slotSet["slots.$.sleepQualityValue"] = clampedSleepQuality;
   }
-  await doc.save();
+
+  // Atomic compare-and-swap: only the first device to submit wins
+  const updatedDoc: any = await DailyCheckinScheduleModel.findOneAndUpdate(
+    {
+      userId,
+      date: doc.date,
+      slots: { $elemMatch: { slotIndex, status: { $in: ["PENDING", "SNOOZED"] } } },
+    },
+    { $set: slotSet },
+    { new: true }
+  );
+
+  if (!updatedDoc) {
+    return NextResponse.json({
+      ok: true,
+      alreadyResolved: true,
+      schedule: doc.toObject(),
+      slot: currentSlot.toObject(),
+    });
+  }
+
+  const completedSlot = updatedDoc.slots.find((s: any) => s.slotIndex === slotIndex);
 
   // Append to DailyLog.mental.energyCheckins and update latest energy / sleep quality via Outbox
   const existingLog: any = await DailyLog.findOne({ userId, date: doc.date }).lean();
@@ -149,8 +203,17 @@ export async function POST(req: Request) {
     },
   });
 
+  broadcastCheckinResolved(userId, {
+    promptId: `slot_${doc.date}_${slotIndex}`,
+    kind: "ENERGY_STRESS_PULSE",
+    date: doc.date,
+    slotIndex,
+    resolvedBy: req.headers.get("x-client-surface") || "web",
+  });
+
   return NextResponse.json({
-    schedule: doc.toObject(),
-    slot: currentSlot.toObject(),
+    ok: true,
+    schedule: updatedDoc.toObject(),
+    slot: completedSlot?.toObject ? completedSlot.toObject() : completedSlot,
   });
 }

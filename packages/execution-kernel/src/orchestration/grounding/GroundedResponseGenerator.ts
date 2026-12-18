@@ -427,6 +427,71 @@ STRICT GROUNDING RULES:
         return `Applied recovery constraint for today.`;
       }
 
+      case "schedule_alarm": {
+        const alarms = Array.isArray(data?.alarms) ? data.alarms : [];
+        if (alarms.length === 0) return `Scheduled your alarm.`;
+        const times = alarms.map((a: any) => a.localTime).filter(Boolean).join(", ");
+        const linked = data?.linkedEventTitle ? ` before ${data.linkedEventTitle}` : "";
+        return `Set ${alarms.length === 1 ? "an alarm" : `${alarms.length} alarms`} for ${times}${linked} — synced to your phone.`;
+      }
+
+      case "list_alarms": {
+        const alarms = Array.isArray(data) ? data : Array.isArray(data?.alarms) ? data.alarms : [];
+        if (alarms.length === 0) return `You have no upcoming alarms scheduled.`;
+        const list = alarms
+          .slice(0, 6)
+          .map((a: any) => `${a.localTime}${a.label ? ` (${a.label})` : ""}`)
+          .join(", ");
+        return `Upcoming alarms: ${list}.`;
+      }
+
+      case "update_alarm": {
+        const timeStr = data?.localTime ? ` to ${data.localTime}` : "";
+        return `Updated your alarm${timeStr} and synced to your phone.`;
+      }
+
+      case "cancel_alarm": {
+        const count = Number(data?.cancelledCount ?? 0);
+        return count > 0
+          ? `Cancelled ${count === 1 ? "your alarm" : `${count} alarms`} and updated your phone.`
+          : `No matching upcoming alarms found to cancel.`;
+      }
+
+      case "record_sleep_transition": {
+        if (data?.needsClarification && data?.clarificationQuestion) {
+          return String(data.clarificationQuestion);
+        }
+        if (data?.classification === "NAP") {
+          return `Got it — enjoy your nap. I'll keep today's session open and check in when you wake up.`;
+        }
+        const summary = data?.todayExecutionSummary;
+        if (summary && summary.totalCount > 0) {
+          const donePart =
+            summary.completedTitles?.length > 0
+              ? `Completed today: ${summary.completedTitles.slice(0, 4).join(", ")}.`
+              : `No tasks marked completed today.`;
+          const openPart =
+            summary.openTitles?.length > 0
+              ? ` Still open: ${summary.openTitles.slice(0, 3).join(", ")}.`
+              : "";
+          return `Goodnight. Closed out ${data?.date || "today"} and saved your check-in. ${donePart}${openPart}`;
+        }
+        return `Goodnight. Closed out ${data?.date || "today"} and saved your evening check-in.`;
+      }
+
+      case "record_morning_checkin": {
+        if (data?.wakeKind === "NAP_WAKE") {
+          const mins = data?.napDurationMinutes ? ` (${data.napDurationMinutes}m)` : "";
+          return `Welcome back from your nap${mins}. Logged your energy update.`;
+        }
+        const hoursStr = data?.sleepHours ? ` (~${data.sleepHours}h sleep)` : "";
+        const cleared =
+          typeof data?.cancelledBackupAlarms === "number" && data.cancelledBackupAlarms > 0
+            ? ` Cleared ${data.cancelledBackupAlarms} remaining backup alarm${data.cancelledBackupAlarms > 1 ? "s" : ""}.`
+            : "";
+        return `Morning! Logged your check-in${hoursStr}.${cleared}`;
+      }
+
       case "set_context_mode": {
         const mode = data?.mode || "focus";
         return `Switched context mode to ${mode}.`;

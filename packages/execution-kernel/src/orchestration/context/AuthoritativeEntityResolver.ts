@@ -15,7 +15,7 @@ export interface EntityResolutionRequest {
   semanticDescriptor?: string;
   kind?: SemanticReferenceKind;
   contextualRelation?: "ACTIVE_FOCUS" | "PENDING_OPERATION" | "RECENT_OPERATION" | "GENERAL_SEARCH";
-  entityType?: "task" | "goal" | "workout" | "meal" | "activity" | "weight" | "context_mode" | "schedule_block" | "contact" | "relationship";
+  entityType?: "task" | "goal" | "workout" | "meal" | "activity" | "weight" | "context_mode" | "schedule_block" | "contact" | "relationship" | "alarm" | "sleep_session";
   statusFilter?: string; // e.g. "pending"
   activeFocus?: IContextEntityRef | null;
   recentEntities?: IContextEntityRef[];

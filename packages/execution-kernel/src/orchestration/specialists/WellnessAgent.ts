@@ -10,6 +10,12 @@ export class WellnessAgent extends BaseSpecialistAgent {
     "log_activity",
     "record_mental_estimate",
     "apply_recovery_constraint",
+    "schedule_alarm",
+    "list_alarms",
+    "update_alarm",
+    "cancel_alarm",
+    "record_sleep_transition",
+    "record_morning_checkin",
   ];
 
   buildSystemPrompt(task: AgentTask, context: WellnessContextProjection): string {
@@ -23,7 +29,7 @@ You must output ONLY a valid JSON object matching this schema:
   "hypotheses": [{ "payload": { "hypothesis": string }, "confidence": number, "falsificationCriteria": string[] }],
   "proposals": [
     {
-      "actionType": "log_activity" | "record_mental_estimate" | "apply_recovery_constraint",
+      "actionType": "log_activity" | "record_mental_estimate" | "apply_recovery_constraint" | "schedule_alarm" | "list_alarms" | "update_alarm" | "cancel_alarm" | "record_sleep_transition" | "record_morning_checkin",
       "targetEntityId": string,
       "payload": object,
       "rationale": string
