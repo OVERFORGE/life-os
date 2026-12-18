@@ -346,7 +346,7 @@ export async function scheduleAlarmsForUser(
     const endParsed = parseHourMinute(input.range.end);
     const interval = Math.max(1, Math.min(120, Math.round(input.range.intervalMinutes || 10)));
     if (startParsed && endParsed) {
-      let startMin = startParsed.hour * 60 + startParsed.minute;
+      const startMin = startParsed.hour * 60 + startParsed.minute;
       let endMin = endParsed.hour * 60 + endParsed.minute;
       if (endMin < startMin) endMin += 24 * 60;
       const targetDate = input.date || todayLocal;

@@ -88,11 +88,13 @@ export async function GET(req: Request) {
   const todayDate = getActiveDate(timezone, dayRolloverHour, new Date(nowMs));
   const calendarDate = getActiveDate(timezone, 0, new Date(nowMs));
 
-  let [sessionDoc, scheduleDoc, surfaceProjection] = await Promise.all([
+  const initialResults = await Promise.all([
     DailySession.findOne({ userId, date: todayDate }).lean() as Promise<any>,
     DailyCheckinScheduleModel.findOne({ userId, date: todayDate }),
     fetchAuthoritativeSurfaceProjection(userId, timezone),
   ]);
+  let [sessionDoc, scheduleDoc] = initialResults;
+  const surfaceProjection = initialResults[2];
 
   // Bridge pre-rollover midnight sessions recorded under calendarDate (00:00..dayRolloverHour)
   if ((!sessionDoc || !scheduleDoc) && calendarDate !== todayDate) {
