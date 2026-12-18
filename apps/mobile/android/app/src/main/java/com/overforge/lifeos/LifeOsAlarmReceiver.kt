@@ -200,7 +200,7 @@ class LifeOsAlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         executor.execute {
             try {
-                val session = LifeOsSecureVault.readSession(context)
+                val session = LifeOsSecureVault.getActiveSession(context)
                 if (session != null && !session.isExpired) {
                     val prefs = context.getSharedPreferences(GlanceWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
                     val baseUrl = (prefs.getString("api_base_url", WidgetActionReceiver.DEFAULT_API_URL)
