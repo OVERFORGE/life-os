@@ -90,6 +90,18 @@ export default function RootLayout() {
       transportRef.current = null;
     });
 
+    // Handle silent FCM data pushes immediately on receipt
+    const notifReceivedSub = Notifications.addNotificationReceivedListener((notification) => {
+      const data = notification.request.content.data as Record<string, unknown> | undefined;
+      if (data?.type === 'ALARM_SYNC') {
+        void syncAlarmsFromServer();
+      } else if (data?.type === 'CHECKIN_RESOLVED' && typeof data?.promptId === 'string') {
+        void dismissLocalCheckinPrompt(data.promptId);
+      } else if (data?.type === 'CHECKIN_SCHEDULE_SYNC') {
+        void syncCheckinScheduleFromServer();
+      }
+    });
+
     // Single root notification tap listener
     const notifResponseSub = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data as Record<string, unknown> | undefined;
@@ -166,6 +178,7 @@ export default function RootLayout() {
     return () => {
       active = false;
       appStateSub.remove();
+      notifReceivedSub.remove();
       notifResponseSub.remove();
       notifeeUnsub?.();
       unregisterSignOut();
