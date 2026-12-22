@@ -16,7 +16,7 @@ import { FoodItem } from "../../../../apps/web/server/db/models/FoodItem";
 import { LifeSystemSettings } from "../../../../apps/web/features/settings/models/LifeSystemSettings";
 import { Task } from "../../../../apps/web/server/db/models/Task";
 import { TemporalOccurrence } from "../../../../apps/web/server/db/models/TemporalOccurrence";
-import { handleUpdateWeight } from "../dispatch/executionHandlers/handleUpdateWeight";
+import { handleUpdateWeight } from "../orchestration/kernel/adapters/handleUpdateWeight";
 import { upsertCatalogDocWithOutbox, createCatalogDocWithOutbox } from "../../../../apps/web/features/catalog/services/catalogMutationEngine";
 import { updateUserProfileWithOutbox } from "../../../../apps/web/features/user/services/userProfileEngine";
 

@@ -85,7 +85,7 @@ export class DurableMemoryJobQueue {
 
   private async allocateCausalSeq(userId: string): Promise<number> {
     if (this.isDbConnected()) {
-      const { MemoryCausalCounter } = await import("@/server/db/models/MemoryCausalCounter");
+      const { MemoryCausalCounter } = await import("../server/db/models/MemoryCausalCounter");
       const counter = await MemoryCausalCounter.findOneAndUpdate(
         { userId, scope: "memory_ledger" },
         { $inc: { nextSeq: 1 } },
@@ -107,7 +107,7 @@ export class DurableMemoryJobQueue {
     if (!this.isDbConnected()) {
       return { partitionKey: `${userId}:memory_ledger:primary`, leaseGeneration: 1 };
     }
-    const { PartitionLeaseModel } = await import("@/server/db/models/PartitionLeaseModel");
+    const { PartitionLeaseModel } = await import("../server/db/models/PartitionLeaseModel");
     const partitionKey = `${userId}:memory_ledger:primary`;
     const nowDate = new Date();
     const leaseExpiresAt = new Date(nowDate.getTime() + ttlMs);
@@ -150,7 +150,7 @@ export class DurableMemoryJobQueue {
   ): Promise<void> {
     if (!this.isDbConnected()) return;
     try {
-      const { PartitionLeaseModel } = await import("@/server/db/models/PartitionLeaseModel");
+      const { PartitionLeaseModel } = await import("../server/db/models/PartitionLeaseModel");
       await PartitionLeaseModel.updateOne(
         {
           partitionKey,
@@ -218,7 +218,7 @@ export class DurableMemoryJobQueue {
 
     if (this.isDbConnected() && turn.conversationId) {
       try {
-        const { Conversation } = await import("@/server/db/models/Conversation");
+        const { Conversation } = await import("../server/db/models/Conversation");
         const conv = await Conversation.findOne({
           conversationId: turn.conversationId,
           userId: turn.userId,
@@ -266,7 +266,7 @@ export class DurableMemoryJobQueue {
     }
 
     if (this.isDbConnected()) {
-      const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+      const { MemoryJob } = await import("../server/db/models/MemoryJob");
       const doc = await MemoryJob.findOne({ jobId }).lean();
       if (doc) {
         const mapped = this.mapDocToJob(doc);
@@ -334,7 +334,7 @@ export class DurableMemoryJobQueue {
     this.jobs.set(jobId, job);
 
     if (this.isDbConnected()) {
-      const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+      const { MemoryJob } = await import("../server/db/models/MemoryJob");
       await MemoryJob.findOneAndUpdate(
         { jobId },
         {
@@ -393,7 +393,7 @@ export class DurableMemoryJobQueue {
     let job: MemoryTurnJob | undefined = undefined;
 
     if (this.isDbConnected()) {
-      const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+      const { MemoryJob } = await import("../server/db/models/MemoryJob");
       const nowDate = new Date(now);
       const staleThreshold = new Date(now - staleTimeoutMs);
 
@@ -475,7 +475,7 @@ export class DurableMemoryJobQueue {
     const lease = await this.acquireUserPartitionLease(job.userId, staleTimeoutMs);
     if (!lease) {
       if (this.isDbConnected()) {
-        const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+        const { MemoryJob } = await import("../server/db/models/MemoryJob");
         await MemoryJob.updateOne(
           { jobId, workerId: this.workerId },
           {
@@ -510,7 +510,7 @@ export class DurableMemoryJobQueue {
       job.nextRetryTimestamp = undefined;
 
       if (this.isDbConnected()) {
-        const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+        const { MemoryJob } = await import("../server/db/models/MemoryJob");
         await MemoryJob.updateOne(
           { jobId, workerId: this.workerId },
           {
@@ -545,7 +545,7 @@ export class DurableMemoryJobQueue {
       }
 
       if (this.isDbConnected()) {
-        const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+        const { MemoryJob } = await import("../server/db/models/MemoryJob");
         await MemoryJob.updateOne(
           { jobId, workerId: this.workerId },
           {
@@ -582,7 +582,7 @@ export class DurableMemoryJobQueue {
       return Boolean(inMem);
     }
 
-    const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+    const { MemoryJob } = await import("../server/db/models/MemoryJob");
     const res = await MemoryJob.updateOne(
       { jobId, status: "DEAD_LETTER" },
       {
@@ -627,7 +627,7 @@ export class DurableMemoryJobQueue {
       options.maxAgeMs && options.maxAgeMs > 0 ? now - options.maxAgeMs : undefined;
 
     if (this.isDbConnected()) {
-      const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+      const { MemoryJob } = await import("../server/db/models/MemoryJob");
       const nowDate = new Date(now);
       const dueQuery: Record<string, any> = {
         $or: [
@@ -742,7 +742,7 @@ export class DurableMemoryJobQueue {
     if (!this.isDbConnected()) return 0;
     const now = Date.now();
     try {
-      const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+      const { MemoryJob } = await import("../server/db/models/MemoryJob");
       const threshold = new Date(now - timeoutMs);
 
       // Reset stale PROCESSING jobs to PENDING when attempts < maxAttempts
@@ -792,7 +792,7 @@ export class DurableMemoryJobQueue {
     }
 
     try {
-      const { MemoryJob } = await import("@/server/db/models/MemoryJob");
+      const { MemoryJob } = await import("../server/db/models/MemoryJob");
       const threshold = new Date(Date.now() - timeoutMs);
 
       const docs = await MemoryJob.find({

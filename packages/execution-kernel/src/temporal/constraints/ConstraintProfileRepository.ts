@@ -31,7 +31,7 @@ export class ConstraintProfileRepository {
   private async ensureModel(): Promise<void> {
     if (!this.constraintProfileModel) {
       const { ConstraintProfile } = await import(
-        "../../../../../apps/web/server/db/models/ConstraintProfile"
+        "../../server/db/models/ConstraintProfile"
       );
       this.constraintProfileModel = ConstraintProfile;
     }

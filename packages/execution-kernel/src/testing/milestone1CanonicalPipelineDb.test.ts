@@ -302,7 +302,9 @@ describe("Milestone 1 Canonical Pipeline Integration (mongodb-memory-server)", (
     const existingCount = await StateDailySnapshotModel.countDocuments({ userId });
     assert.equal(existingCount, 1, "Failed validation must leave existing history intact");
 
-    // Journey D: retired counterfactual routes must not exist
+    // Journey D: retired legacy simulate route must not exist.
+    // Note: simulate-compound is actively consumed by apps/web/features/insights/PhasesAndErasPanel.tsx
+    // and verified by MOB-API-007 in phase1ContractParityDb.test.ts.
     const repoRoot = path.resolve(__dirname, "../../../..");
     assert.equal(
       fs.existsSync(path.join(repoRoot, "apps/web/app/api/insights/phases/[id]/simulate/route.ts")),
@@ -310,7 +312,7 @@ describe("Milestone 1 Canonical Pipeline Integration (mongodb-memory-server)", (
     );
     assert.equal(
       fs.existsSync(path.join(repoRoot, "apps/web/app/api/insights/phases/[id]/simulate-compound/route.ts")),
-      false
+      true
     );
   });
 });

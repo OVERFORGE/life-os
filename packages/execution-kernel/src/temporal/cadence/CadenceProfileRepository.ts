@@ -33,7 +33,7 @@ export class CadenceProfileRepository {
   private async ensureModel(): Promise<void> {
     if (!this.cadenceProfileModel) {
       const { CadenceProfile } = await import(
-        "../../../../../apps/web/server/db/models/CadenceProfile"
+        "../../server/db/models/CadenceProfile"
       );
       this.cadenceProfileModel = CadenceProfile;
     }

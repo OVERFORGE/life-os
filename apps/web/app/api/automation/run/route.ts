@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { Kernel } from "@life-os/execution-kernel";
+import { runAutomation } from "@life-os/execution-kernel";
 import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 
@@ -25,8 +25,8 @@ export async function POST(req: Request) {
             return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
         }
 
-        // 2. Fire Engine via Kernel
-        const result = await Kernel.runAutomation(userId);
+        // 2. Fire authoritative automation engine directly
+        const result = await runAutomation(userId);
 
         return NextResponse.json(result);
     } catch (error: any) {

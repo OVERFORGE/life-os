@@ -1,8 +1,8 @@
-import { Task } from "@/server/db/models/Task";
-import { Goal } from "@/features/goals/models/Goal";
-import { GoalProposal } from "@/server/db/models/GoalProposal";
-import { ExecutionGraphDerivedModel, IGraphNodeSubdoc } from "@/server/db/models/ExecutionGraphDerivedModel";
-import { OutboxEventModel } from "@/server/db/models/OutboxEventModel";
+import { Task } from "../server/db/models/Task";
+import { Goal } from "../server/db/models/Goal";
+import { GoalProposal } from "../server/db/models/GoalProposal";
+import { ExecutionGraphDerivedModel, IGraphNodeSubdoc } from "../server/db/models/ExecutionGraphDerivedModel";
+import { OutboxEventModel } from "../server/db/models/OutboxEventModel";
 import { GraphVersion, createGraphVersion } from "./GraphVersion";
 
 // ──────────────────────────────────────────────

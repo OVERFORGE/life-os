@@ -322,7 +322,7 @@ export class ProactivePolicyDaemon {
     userLogs.push(logEntry);
 
     try {
-      const { ProactiveActionLogModel } = await import("../../../../apps/web/server/db/models/ProactiveActionLogModel");
+      const { ProactiveActionLogModel } = await import("../server/db/models/ProactiveActionLogModel");
       await ProactiveActionLogModel.create(logEntry);
     } catch {
       // Database not connected or model in isolation test

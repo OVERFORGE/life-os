@@ -62,12 +62,12 @@ export class MemoryOwnershipService {
       { MemoryRetrievalSnapshotModel },
       { MemorySourceRecord },
     ] = await Promise.all([
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
-      import("../../../../apps/web/server/db/models/MemorySuppressionTombstone"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryRetrievalSnapshotModel"),
-      import("../../../../apps/web/server/db/models/MemorySourceRecord"),
+      import("../server/db/models/PersonalMemory"),
+      import("../server/db/models/MemorySuppressionTombstone"),
+      import("../server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryRetrievalSnapshotModel"),
+      import("../server/db/models/MemorySourceRecord"),
     ]);
 
     const contentHash = existing.contentHash || sha256Lower(existing.content);
@@ -241,9 +241,9 @@ export class MemoryOwnershipService {
 
     const tenantUserId = castTenantUserId(userId);
     const [{ MemorySourceRecord }, { PersonalMemory }, { MemoryJob }] = await Promise.all([
-      import("../../../../apps/web/server/db/models/MemorySourceRecord"),
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
-      import("../../../../apps/web/server/db/models/MemoryJob"),
+      import("../server/db/models/MemorySourceRecord"),
+      import("../server/db/models/PersonalMemory"),
+      import("../server/db/models/MemoryJob"),
     ]);
 
     const src = await MemorySourceRecord.findOne({
@@ -338,16 +338,16 @@ export class MemoryOwnershipService {
       { MemoryCausalCounter },
       { PartitionLeaseModel },
     ] = await Promise.all([
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
-      import("../../../../apps/web/server/db/models/MemorySourceRecord"),
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-      import("../../../../apps/web/server/db/models/MemoryJob"),
-      import("../../../../apps/web/server/db/models/MemoryRetrievalSnapshotModel"),
-      import("../../../../apps/web/server/db/models/MemorySuppressionTombstone"),
-      import("../../../../apps/web/server/db/models/CoreMemoryBlockModel"),
-      import("../../../../apps/web/server/db/models/MemoryCausalCounter"),
-      import("../../../../apps/web/server/db/models/PartitionLeaseModel"),
+      import("../server/db/models/PersonalMemory"),
+      import("../server/db/models/MemorySourceRecord"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/MemoryJob"),
+      import("../server/db/models/MemoryRetrievalSnapshotModel"),
+      import("../server/db/models/MemorySuppressionTombstone"),
+      import("../server/db/models/CoreMemoryBlockModel"),
+      import("../server/db/models/MemoryCausalCounter"),
+      import("../server/db/models/PartitionLeaseModel"),
     ]);
 
     const [mRes, sRes, eRes, edRes, jRes, snRes, tRes, bRes, cRes, pRes] = await Promise.all([
@@ -383,9 +383,9 @@ export class MemoryOwnershipService {
     if (includeConversations) {
       const [{ Conversation }, { ConversationMessage }, { ConversationShortTermMemory }] =
         await Promise.all([
-          import("../../../../apps/web/server/db/models/Conversation"),
-          import("../../../../apps/web/server/db/models/ConversationMessage"),
-          import("../../../../apps/web/server/db/models/ConversationShortTermMemory"),
+          import("../server/db/models/Conversation"),
+          import("../server/db/models/ConversationMessage"),
+          import("../server/db/models/ConversationShortTermMemory"),
         ]);
       const [convRes, msgRes, stmRes] = await Promise.all([
         Conversation.deleteMany({ userId: String(userId) }),
@@ -446,11 +446,11 @@ export class MemoryOwnershipService {
       { MemoryEdgeModel },
       { CoreMemoryBlockModel },
     ] = await Promise.all([
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
-      import("../../../../apps/web/server/db/models/MemorySourceRecord"),
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-      import("../../../../apps/web/server/db/models/CoreMemoryBlockModel"),
+      import("../server/db/models/PersonalMemory"),
+      import("../server/db/models/MemorySourceRecord"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/CoreMemoryBlockModel"),
     ]);
 
     const [rawMemories, rawSources, rawEntities, rawEdges, rawBlocks] = await Promise.all([
@@ -584,10 +584,10 @@ export class MemoryOwnershipService {
       { MemoryEntityModel },
       { MemoryEdgeModel },
     ] = await Promise.all([
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
-      import("../../../../apps/web/server/db/models/MemorySourceRecord"),
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/PersonalMemory"),
+      import("../server/db/models/MemorySourceRecord"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryEdgeModel"),
     ]);
 
     const [totalMemories, activeMemories, quarantinedMemories, entitiesCount, edgesCount, sourcesCount] =

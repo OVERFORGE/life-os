@@ -111,14 +111,14 @@ export class WorldModelBridge {
           return { converged: false, status: "PERSISTENCE_UNAVAILABLE" };
         }
         const { OutboxEventModel } = await import(
-          "../../../../apps/web/server/db/models/OutboxEventModel"
+          "../server/db/models/OutboxEventModel"
         );
         this.outboxModel = OutboxEventModel;
       }
       if (!this.ledgerModel) {
         if (mongoose.connection?.readyState === 1) {
           const { ConsumerProcessingLedgerModel } = await import(
-            "../../../../apps/web/server/db/models/ConsumerProcessingLedgerModel"
+            "../server/db/models/ConsumerProcessingLedgerModel"
           );
           this.ledgerModel = ConsumerProcessingLedgerModel;
         }
@@ -216,7 +216,7 @@ export class WorldModelBridge {
           return "PERSISTENCE_UNAVAILABLE";
         }
         const { OutboxEventModel } = await import(
-          "../../../../apps/web/server/db/models/OutboxEventModel"
+          "../server/db/models/OutboxEventModel"
         );
         this.outboxModel = OutboxEventModel;
       } else if (this.outboxModel?.modelName && mongoose.connection?.readyState !== 1) {

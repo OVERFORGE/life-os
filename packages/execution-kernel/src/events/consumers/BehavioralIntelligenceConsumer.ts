@@ -151,7 +151,7 @@ export class BehavioralIntelligenceConsumer implements ICanonicalConsumer {
     try {
       const BehavioralProfile =
         this.profileModel ||
-        (await import("../../../../../apps/web/server/db/models/BehavioralProfile")).BehavioralProfile;
+        (await import("../../server/db/models/BehavioralProfile")).BehavioralProfile;
       const profile = (await BehavioralProfile.findOne({ userId })
         .select("learnedTaskArchetypes")
         .lean()) as { learnedTaskArchetypes?: LearnedArchetypeStats[] } | null;

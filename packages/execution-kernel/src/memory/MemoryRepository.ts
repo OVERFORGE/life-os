@@ -154,7 +154,7 @@ export class MemoryRepository {
 
     // Persist to MongoDB first if connected; never swallow genuine write errors
     if (this.isDbConnected()) {
-      const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+      const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
       const filter = this.buildTenantRecordFilter(record.id, record.userId);
       const setFields: Record<string, any> = {
         userId: this.castTenantUserId(record.userId),
@@ -266,7 +266,7 @@ export class MemoryRepository {
     }
 
     if (this.isDbConnected()) {
-      const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+      const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
       const doc = await PersonalMemory.findOne(this.buildTenantRecordFilter(id, userId)).lean();
       if (doc) {
         return this.mapDocToRecord(doc);
@@ -395,7 +395,7 @@ export class MemoryRepository {
     }
 
     if (this.isDbConnected()) {
-      const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+      const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
       const res = await PersonalMemory.updateOne(
         this.buildTenantRecordFilter(targetMemoryId, userId),
         {
@@ -447,7 +447,7 @@ export class MemoryRepository {
     if (inMem && inMem.userId !== userId) return false;
 
     if (this.isDbConnected()) {
-      const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+      const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
       const res = await PersonalMemory.updateOne(
         this.buildTenantRecordFilter(memoryId, userId),
         {
@@ -533,7 +533,7 @@ export class MemoryRepository {
     // 1. Try real Atlas Vector Search if DB is connected
     if (this.isDbConnected()) {
       try {
-        const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+        const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
         const pipeline = [
           {
             $vectorSearch: {
@@ -646,7 +646,7 @@ export class MemoryRepository {
     }
 
     if (this.isDbConnected()) {
-      const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+      const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
       const res = await PersonalMemory.updateOne(
         this.buildTenantRecordFilter(id, userId),
         { $set: { isArchived: true, lifecycleStatus: "archived", updatedAt: new Date() } }
@@ -792,7 +792,7 @@ export class MemoryRepository {
       process.env.LIFEOS_ENABLE_ATLAS_VECTOR_SEARCH !== "false"
     ) {
       try {
-        const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+        const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
         const is384 = queryVector.length === 384;
         const vectorDocs = await PersonalMemory.aggregate([
           {
@@ -1004,7 +1004,7 @@ export class MemoryRepository {
     // Query MongoDB when connected
     if (this.isDbConnected()) {
       try {
-        const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+        const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
         const filter: any = { userId: this.castTenantUserId(query.userId) };
         if (!query.includeArchived) filter.isArchived = false;
         const excludedStatuses: string[] = [];
@@ -1124,7 +1124,7 @@ export class MemoryRepository {
     }
 
     if (this.isDbConnected() && processed < limit) {
-      const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+      const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
       const query: Record<string, any> = { embeddingStatus: "PENDING_EMBEDDING" };
       if (userId) {
         query.userId = this.castTenantUserId(userId);
@@ -1339,7 +1339,7 @@ export class MemoryRepository {
     // 2. Backfill MongoDB documents if connected
     if (this.isDbConnected()) {
       try {
-        const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+        const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
         const query: any = {
           $or: [
             { embedding384: { $exists: false } },
@@ -1390,7 +1390,7 @@ export class MemoryRepository {
       return { scanned, backfilled, skipped };
     }
 
-    const { PersonalMemory } = await import("@/server/db/models/PersonalMemory");
+    const { PersonalMemory } = await import("../server/db/models/PersonalMemory");
     const missingFilter: Record<string, any> = {
       $or: [{ memoryId: { $exists: false } }, { memoryId: null }, { memoryId: "" }],
     };

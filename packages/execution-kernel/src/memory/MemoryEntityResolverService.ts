@@ -178,7 +178,7 @@ export class MemoryEntityResolverService {
     } = extractGenericNameVariants(params.name, params.aliases);
 
     const { MemoryEntityModel } = await import(
-      "../../../../apps/web/server/db/models/MemoryEntityModel"
+      "../server/db/models/MemoryEntityModel"
     );
     const tenantUserId = castUserId(params.userId);
     let matches = await MemoryEntityModel.find({
@@ -295,7 +295,7 @@ export class MemoryEntityResolverService {
     if (lookupKeys.length === 0) return null;
 
     const { MemoryEntityModel } = await import(
-      "../../../../apps/web/server/db/models/MemoryEntityModel"
+      "../server/db/models/MemoryEntityModel"
     );
     const tenantUserId = castUserId(userId);
     const matches = await MemoryEntityModel.find({
@@ -345,8 +345,8 @@ export class MemoryEntityResolverService {
     }
 
     const [{ MemoryEdgeModel }, { PersonalMemory }] = await Promise.all([
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
+      import("../server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/PersonalMemory"),
     ]);
     const tenantUserId = castUserId(userId);
 
@@ -426,7 +426,7 @@ export class MemoryEntityResolverService {
       throw new Error("[SECURITY_VIOLATION]: userId required to upsert memory edge");
     }
     const { MemoryEdgeModel } = await import(
-      "../../../../apps/web/server/db/models/MemoryEdgeModel"
+      "../server/db/models/MemoryEdgeModel"
     );
     const tenantUserId = castUserId(params.userId);
     const nowMs = Date.now();
@@ -517,7 +517,7 @@ export class MemoryEntityResolverService {
       throw new Error("[SECURITY_VIOLATION]: userId required to query memory edge");
     }
     const { MemoryEdgeModel } = await import(
-      "../../../../apps/web/server/db/models/MemoryEdgeModel"
+      "../server/db/models/MemoryEdgeModel"
     );
     const asOfDate = new Date(asOfMs);
     const doc = await MemoryEdgeModel.findOne({
@@ -554,9 +554,9 @@ export class MemoryEntityResolverService {
       { MemoryEdgeModel },
       { PersonalMemory },
     ] = await Promise.all([
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/PersonalMemory"),
     ]);
 
     const tenantUserId = castUserId(userId);

@@ -3,8 +3,6 @@
  * Milestone B — Phase B2: Unified Causal Integration
  */
 
-export * from "./Event";
-export * from "./EventBus";
 export * from "./contracts/CanonicalEventContracts";
 export * from "./schemas/CanonicalEventSchemas";
 export * from "./persistence/OutboxStorageService";

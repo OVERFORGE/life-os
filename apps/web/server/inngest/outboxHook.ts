@@ -71,6 +71,10 @@ export function registerOutboxInngestHook(): void {
           aggregateVersion: event.aggregateVersion,
           payload: event.payload || {},
           occurredAt: (event.occurredAt || new Date()).toISOString(),
+          traceId: event.metadata?.traceId,
+          parentTraceId: event.metadata?.parentTraceId,
+          executionId: event.metadata?.executionId,
+          requestId: event.metadata?.requestId,
         },
       }));
 

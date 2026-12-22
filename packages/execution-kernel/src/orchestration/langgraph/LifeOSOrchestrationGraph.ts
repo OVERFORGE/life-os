@@ -7,6 +7,8 @@ import { evaluateOperationalRouting, RoutingEvaluationResult } from "../supervis
 import { CapabilityRegistry } from "../capabilities/CapabilityRegistry";
 import { ReActOrchestrator, ReActLoopResult } from "../react/ReActOrchestrator";
 import { ExecutionWorkspace } from "../workspace/ExecutionWorkspace";
+import { ContextHydrator } from "../runtime/ContextHydrator";
+import { createRequestContext } from "../runtime/RequestContext";
 import { ProductionTracer } from "../observability/ProductionTracer";
 import { generateId } from "../../shared/ids";
 import { cleanLLMResponse, createAbortError, isAbortError } from "../../shared/groq";
@@ -376,7 +378,7 @@ export class LifeOSOrchestrationGraph {
 
     if (mongoose.connection && mongoose.connection.readyState === 1) {
       try {
-        const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+        const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
         await ConversationShortTermMemory.updateOne(
           { conversationId, userId },
           { $set: stmUpdates },
@@ -390,7 +392,7 @@ export class LifeOSOrchestrationGraph {
           previousPendingOp?.missingRequirement?.kind === "TASK_SCHEMA_REVIEW" &&
           previousPendingOp.operationId
         ) {
-          const { ConversationMessage } = await import("@/server/db/models/ConversationMessage");
+          const { ConversationMessage } = await import("../../server/db/models/ConversationMessage");
           const createdData = createdTaskRes.data || {};
           await ConversationMessage.updateMany(
             {
@@ -537,7 +539,7 @@ export class LifeOSOrchestrationGraph {
     const stmUpdates = { pendingOperation: newPendingOp };
     try {
       if (mongoose.connection && mongoose.connection.readyState === 1) {
-        const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+        const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
         await ConversationShortTermMemory.updateOne(
           { conversationId, userId: req.userId },
           { $set: stmUpdates },
@@ -667,11 +669,69 @@ export class LifeOSOrchestrationGraph {
           throw createAbortError();
         }
 
-        let loadedState: any = null;
-        try {
-          loadedState = await ConversationManager.getInstance().load(state.conversationId, req.userId);
-        } catch (_) { }
+        const bridge = WorldModelBridge.getInstance();
+        const hydrationCtx = createRequestContext({
+          userId: req.userId,
+          userName: req.userName,
+          conversationId: state.conversationId,
+          requestId: state.requestId,
+          executionId: state.executionId,
+          timezone: req.timezone || "UTC",
+          referenceTimeMs: req.referenceTimeMs,
+          abortSignal: req.abortSignal,
+        });
+        const hydrator = new ContextHydrator({
+          loadConversation: (convId, uid) => ConversationManager.getInstance().load(convId, uid),
+          loadWorldProjection: (uid, opts) => bridge.getProjection(uid, opts),
+          loadTasks: async (uid) => {
+            if (req.knownTasks && req.knownTasks.length > 0) return req.knownTasks;
+            if (!mongoose.connection || mongoose.connection.readyState !== 1) return [];
+            const { Task } = await import("../../server/db/models/Task");
+            const userObjId = mongoose.isValidObjectId(uid) ? new mongoose.Types.ObjectId(uid) : uid;
+            const taskDocs = await Task.find({ userId: { $in: [uid, userObjId] }, status: "pending" })
+              .sort({ updatedAt: -1, createdAt: -1 })
+              .limit(15)
+              .select("_id title dueDate dueTime priority")
+              .lean();
+            return taskDocs.map((t: any) => ({
+              id: String(t._id),
+              title: t.title,
+              dueDate: t.dueDate,
+              dueTime: t.dueTime,
+              priority: t.priority,
+            }));
+          },
+          loadGoals: async (uid) => {
+            if (!mongoose.connection || mongoose.connection.readyState !== 1) return [];
+            const { Goal } = await import("../../server/db/models/Goal");
+            const userObjId = mongoose.isValidObjectId(uid) ? new mongoose.Types.ObjectId(uid) : uid;
+            const goalDocs = await Goal.find({ userId: { $in: [uid, userObjId] }, status: "active" })
+              .sort({ updatedAt: -1 })
+              .limit(15)
+              .select("_id title cadence")
+              .lean();
+            return goalDocs.map((g: any) => ({
+              id: String(g._id),
+              title: g.title,
+              cadence: g.cadence,
+            }));
+          },
+        });
+        const hydrated = await hydrator.hydrate(hydrationCtx);
 
+        const loadedState: any = hydrated.conversation
+          ? {
+            conversation: hydrated.conversation,
+            recentMessages: hydrated.recentMessages,
+            stm: hydrated.stm,
+          }
+          : hydrated.stm || hydrated.recentMessages.length > 0
+            ? {
+              conversation: null,
+              recentMessages: hydrated.recentMessages,
+              stm: hydrated.stm,
+            }
+            : null;
         const stm = loadedState?.stm || null;
         let pendingOp: IPendingOperationContext | null = stm?.pendingOperation || null;
         let pendingOpExpired = false;
@@ -686,7 +746,7 @@ export class LifeOSOrchestrationGraph {
         if (pendingOpExpired) {
           try {
             if (mongoose.connection && mongoose.connection.readyState === 1) {
-              const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+              const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
               await ConversationShortTermMemory.updateOne(
                 { conversationId: state.conversationId, userId: req.userId },
                 { $set: { pendingOperation: null } },
@@ -696,65 +756,24 @@ export class LifeOSOrchestrationGraph {
           } catch (_) { }
         }
 
-        const bridge = WorldModelBridge.getInstance();
-        const lifeContext = await bridge.getProjection(req.userId, { timezone: req.timezone });
-
-        // Hydrate knownTasks and knownGoals from MongoDB so interpreter & resolver have live ground truth
-        let knownTasks: Array<{ id: string; title: string; dueDate?: string; dueTime?: string; priority?: string }> = req.knownTasks || [];
-        let knownGoals: Array<{ id: string; title: string; cadence?: string }> = [];
-        if (mongoose.connection && mongoose.connection.readyState === 1) {
-          try {
-            const [{ Task }, { Goal }] = await Promise.all([
-              import("@/server/db/models/Task"),
-              import("@/features/goals/models/Goal"),
-            ]);
-            const userObjId = mongoose.isValidObjectId(req.userId) ? new mongoose.Types.ObjectId(req.userId) : req.userId;
-            const [taskDocs, goalDocs] = await Promise.all([
-              knownTasks.length === 0
-                ? Task.find({ userId: { $in: [req.userId, userObjId] }, status: "pending" })
-                  .sort({ updatedAt: -1, createdAt: -1 })
-                  .limit(15)
-                  .select("_id title dueDate dueTime priority")
-                  .lean()
-                : Promise.resolve(null),
-              Goal.find({ userId: { $in: [req.userId, userObjId] }, status: "active" })
-                .sort({ updatedAt: -1 })
-                .limit(15)
-                .select("_id title cadence")
-                .lean(),
-            ]);
-            if (Array.isArray(taskDocs)) {
-              knownTasks = taskDocs.map((t: any) => ({
-                id: String(t._id),
-                title: t.title,
-                dueDate: t.dueDate,
-                dueTime: t.dueTime,
-                priority: t.priority,
-              }));
-            }
-            if (Array.isArray(goalDocs)) {
-              knownGoals = goalDocs.map((g: any) => ({
-                id: String(g._id),
-                title: g.title,
-                cadence: g.cadence,
-              }));
-            }
-          } catch (_) { }
-        }
+        const lifeContext = hydrated.lifeContext;
+        const knownTasks = hydrated.knownTasks;
+        const knownGoals = hydrated.knownGoals;
 
         recordTraceStep({
           layer: "context",
-          component: "WorldModelBridge",
-          operation: "getProjection",
+          component: "ContextHydrator",
+          operation: "hydrateParallel",
           status: "COMPLETED",
           startedAtMs: state.startTime,
-          durationMs: Math.max(0, Date.now() - state.startTime),
+          durationMs: hydrated.totalDurationMs,
           inputs: { timezone: req.timezone || "UTC", hasPendingOp: Boolean(pendingOp) },
           outputs: {
             hasSummary: Boolean(lifeContext?.systemPromptContextSummary),
             pendingOpExpired,
             knownTasksCount: knownTasks.length,
             knownGoalsCount: knownGoals.length,
+            freshness: hydrated.freshness,
           },
         });
 
@@ -1044,7 +1063,7 @@ export class LifeOSOrchestrationGraph {
             const stmUpdates = { pendingOperation: newPendingOp };
             if (mongoose.connection && mongoose.connection.readyState === 1) {
               try {
-                const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+                const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
                 await ConversationShortTermMemory.updateOne(
                   { conversationId: state.conversationId, userId: req.userId },
                   { $set: stmUpdates },
@@ -1371,7 +1390,7 @@ export class LifeOSOrchestrationGraph {
           stmUpdates = { pendingOperation: wfResult.pendingOperation };
           try {
             if (mongoose.connection && mongoose.connection.readyState === 1) {
-              const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+              const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
               await ConversationShortTermMemory.updateOne(
                 { conversationId: state.conversationId, userId: req.userId },
                 { $set: stmUpdates },
@@ -1581,7 +1600,7 @@ export class LifeOSOrchestrationGraph {
         const stmUpdates = { pendingOperation: newPendingOp };
         try {
           if (mongoose.connection && mongoose.connection.readyState === 1) {
-            const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+            const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
             await ConversationShortTermMemory.updateOne(
               { conversationId: state.conversationId, userId: req.userId },
               { $set: stmUpdates },
@@ -1687,7 +1706,7 @@ export class LifeOSOrchestrationGraph {
         let pendingOp = state.pendingOp;
         if (mongoose.connection && mongoose.connection.readyState === 1) {
           try {
-            const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+            const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
             const freshStm = await ConversationShortTermMemory.findOne({
               conversationId: state.conversationId,
               userId: req.userId,
@@ -1716,7 +1735,7 @@ export class LifeOSOrchestrationGraph {
             const tokenA = (pendingOp as any).claimFencingToken || `fnc_worker_${generateId("w")}`;
             if (mongoose.connection && mongoose.connection.readyState === 1) {
               try {
-                const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+                const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
                 const claimedDoc = await (ConversationShortTermMemory as any).findOneAndUpdate(
                   {
                     conversationId: state.conversationId,
@@ -1768,7 +1787,7 @@ export class LifeOSOrchestrationGraph {
             if (!verifyResult.valid) {
               try {
                 if (mongoose.connection && mongoose.connection.readyState === 1) {
-                  const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+                  const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
                   await ConversationShortTermMemory.updateOne(
                     { conversationId: state.conversationId, userId: req.userId },
                     { $set: { "pendingOperation.state": "INVALIDATED" } }
@@ -1793,7 +1812,7 @@ export class LifeOSOrchestrationGraph {
 
             if (mongoose.connection && mongoose.connection.readyState === 1) {
               try {
-                const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+                const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
                 const dispatchDoc = await (ConversationShortTermMemory as any).findOneAndUpdate(
                   {
                     conversationId: state.conversationId,
@@ -1853,7 +1872,7 @@ export class LifeOSOrchestrationGraph {
             const stmUpdates = { pendingOperation: null };
             try {
               if (mongoose.connection && mongoose.connection.readyState === 1) {
-                const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+                const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
                 await ConversationShortTermMemory.updateOne(
                   { conversationId: state.conversationId, userId: req.userId },
                   { $set: stmUpdates }
@@ -1946,8 +1965,8 @@ export class LifeOSOrchestrationGraph {
             desc?.requiresApproval === false && desc?.isReversible === true;
           const requiresApproval = desc
             ? desc.requiresApproval === true ||
-              (!isExplicitNoApprovalReversible &&
-                (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK"))
+            (!isExplicitNoApprovalReversible &&
+              (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK"))
             : true;
           const isReadOperation = desc
             ? (desc.operationKind === "READ" ||
@@ -2075,7 +2094,7 @@ export class LifeOSOrchestrationGraph {
           const stmUpdates = { pendingOperation: newPendingOp };
           try {
             if (mongoose.connection && mongoose.connection.readyState === 1) {
-              const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+              const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
               await ConversationShortTermMemory.updateOne(
                 { conversationId: state.conversationId, userId: req.userId },
                 { $set: stmUpdates },
@@ -2173,7 +2192,7 @@ export class LifeOSOrchestrationGraph {
           const stmUpdates = { pendingOperation: newPendingOp };
           try {
             if (mongoose.connection && mongoose.connection.readyState === 1) {
-              const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+              const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
               await ConversationShortTermMemory.updateOne(
                 { conversationId: state.conversationId, userId: req.userId },
                 { $set: stmUpdates },
@@ -2534,7 +2553,7 @@ export class LifeOSOrchestrationGraph {
         };
         try {
           if (mongoose.connection && mongoose.connection.readyState === 1) {
-            const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
+            const { ConversationShortTermMemory } = await import("../../server/db/models/ConversationShortTermMemory");
             await ConversationShortTermMemory.updateOne(
               { conversationId: state.conversationId, userId: req.userId },
               { $set: stmUpdates },
@@ -2662,7 +2681,7 @@ export class LifeOSOrchestrationGraph {
         const genericNames = new Set(["mobile", "mobile user", "user", "client", "guest"]);
         if ((!resolvedUserName || genericNames.has(resolvedUserName.toLowerCase())) && req.userId) {
           try {
-            const { User } = await import("@/server/db/models/User");
+            const { User } = await import("../../server/db/models/User");
             const user = await User.findById(req.userId).select("name").lean();
             if (user && (user as any).name) resolvedUserName = (user as any).name.trim();
           } catch (_) { }
@@ -2814,41 +2833,8 @@ export class LifeOSOrchestrationGraph {
         }
 
         let stmUpdates: Record<string, any> | undefined;
-        const asksConfirmation =
-          responseText.includes("?") &&
-          (lowerResp.includes("shall i") ||
-            lowerResp.includes("would you like me to") ||
-            lowerResp.includes("should i") ||
-            lowerResp.includes("do you want me to") ||
-            lowerResp.includes("would you like to confirm"));
-        if (asksConfirmation) {
-          stmUpdates = {
-            pendingOperation: {
-              operationId: generateId("pop"),
-              turnId: generateId("turn"),
-              actionType: (state.stm?.activeFocus?.entityType === "goal"
-                ? "confirm_goal"
-                : "create_temporal_series") as DomainActionType,
-              domain: "productivity",
-              partialPayload: {},
-              missingRequirement: { kind: "CONFIRMATION" as any },
-              clarificationQuestion: responseText,
-              state: "AWAITING_CLARIFICATION",
-              createdAt: new Date(),
-              expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-            },
-          };
-          try {
-            if (mongoose.connection && mongoose.connection.readyState === 1) {
-              const { ConversationShortTermMemory } = await import("@/server/db/models/ConversationShortTermMemory");
-              await ConversationShortTermMemory.updateOne(
-                { conversationId: state.conversationId, userId: req.userId },
-                { $set: stmUpdates },
-                { upsert: true }
-              );
-            }
-          } catch (_) { }
-        }
+        // Do not fabricate pending operations (e.g., phantom create_temporal_series) from conversational prose.
+        // Authoritative pending confirmations must originate from structured semantic operations / GovernanceGate.
 
         const durationMs = Date.now() - state.startTime;
         const traceContext = ProductionTracer.getInstance().recordTrace({

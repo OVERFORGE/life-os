@@ -1,5 +1,5 @@
 import * as crypto from "crypto";
-import { cleanLLMResponse } from "../../shared/groq";
+import { cleanLLMResponse, hasMockGroqChat } from "../../shared/groq";
 import { invokeLifeOSChat } from "../../shared/langchain/LifeOSChatModel";
 import { recordTraceStep } from "../observability/TraceContext";
 import { resolveGroqModel } from "../../shared/modelRegistry";
@@ -133,24 +133,6 @@ OUTPUT ONLY VALID JSON:
   ]
 }`;
 
-// Ensure environment variables from apps/web/.env are loaded if not already in environment
-if (!process.env.GROQ_API_KEY) {
-  try {
-    const fs = require("fs");
-    const path = require("path");
-    const envPath = path.resolve(process.cwd(), "apps/web/.env");
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const match = line.match(/^\s*([\w_]+)\s*=\s*(.*?)\s*$/);
-        if (match && !process.env[match[1]]) {
-          process.env[match[1]] = match[2].replace(/^["']|["']$/g, "");
-        }
-      }
-    }
-  } catch (_) { }
-}
-
 const PROMPT_HASH = crypto.createHash("sha256").update(SYSTEM_PROMPT_V2).digest("hex");
 
 function repairTruncatedJSON(jsonString: string): any {
@@ -235,6 +217,7 @@ export class SemanticIntentInterpreter {
     if (
       !parsedTurn &&
       (this.mockChat ||
+        hasMockGroqChat() ||
         (process.env.GROQ_API_KEY && process.env.GROQ_API_KEY !== "mock_key_for_dev") ||
         (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "mock_key_for_dev"))
     ) {
@@ -513,9 +496,13 @@ export class SemanticIntentInterpreter {
           if (continuedActionType === "propose_goal") {
             continuedActionType = "confirm_goal";
           }
+          const isGoalAction =
+            continuedActionType === "confirm_goal" ||
+            continuedActionType === "create_goal" ||
+            continuedActionType === "delete_goal";
           const confirmedEntityId = continuedPayload.goalId || pending.candidateEntities?.[0]?.entityId || ctx.activeFocus?.entityId;
           const confirmedTitle = continuedPayload.title || pending.candidateEntities?.[0]?.displayName || ctx.activeFocus?.displayName;
-          if (confirmedEntityId) {
+          if (confirmedEntityId && isGoalAction) {
             continuedPayload.goalId = confirmedEntityId;
           }
           if (confirmedTitle) {
@@ -639,9 +626,6 @@ export class SemanticIntentInterpreter {
             pending.missingRequirement?.targetEntityType === "schedule_block"
           ) {
             continuedActionType = "create_temporal_series";
-            if (!continuedPayload.title) {
-              continuedPayload.title = "University classes";
-            }
           }
 
           parsedTurn.clarification = undefined;

@@ -3,7 +3,6 @@ import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
 import { Conversation } from "@/server/db/models/Conversation";
 import "@/server/db/models/UserProviderConnection";
-import { Kernel } from "@life-os/execution-kernel";
 
 type RouteParams = { params: Promise<{ id: string }> };
 

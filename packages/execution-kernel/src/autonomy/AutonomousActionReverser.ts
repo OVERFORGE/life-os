@@ -71,7 +71,7 @@ export class AutonomousActionReverser {
       const mongoose = await import("mongoose");
       if (mongoose.default?.connection?.readyState === 1) {
         const { AutonomousExecutionLedgerModel } = await import(
-          "../../../../apps/web/server/db/models/AutonomousExecutionLedgerModel"
+          "../server/db/models/AutonomousExecutionLedgerModel"
         );
         await AutonomousExecutionLedgerModel.create(record);
       }
@@ -175,7 +175,7 @@ export class AutonomousActionReverser {
         const mongoose = await import("mongoose");
         if (mongoose.default?.connection?.readyState === 1) {
           const { AutonomousExecutionLedgerModel } = await import(
-            "../../../../apps/web/server/db/models/AutonomousExecutionLedgerModel"
+            "../server/db/models/AutonomousExecutionLedgerModel"
           );
           await AutonomousExecutionLedgerModel.updateOne(
             { executionId },

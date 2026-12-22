@@ -19,8 +19,7 @@ import {
   completeGoal,
   deleteGoal,
 } from "../../../../apps/web/features/goals/engine/goalEngine";
-import { handleUpdateGoal } from "../dispatch/executionHandlers/handleUpdateGoal";
-import { handleDeleteGoal } from "../dispatch/executionHandlers/handleDeleteGoal";
+import { handleDeleteGoal } from "../orchestration/kernel/adapters/handleDeleteGoal";
 import { GoalIntelligenceConsumer } from "../events/consumers/GoalIntelligenceConsumer";
 import { OutboxStorageService, ConcurrencyConflictError } from "../events/persistence/OutboxStorageService";
 import { matchesMongoQuery } from "./helpers/mockMongoMatcher";
@@ -286,27 +285,26 @@ describe("Step 1: Goal Mutation Integration (Dual Boundary)", () => {
     assert.equal(inDb.status, "archived");
   });
 
-  it("G-05: handleUpdateGoal kernel handler successfully invokes goalEngine", async () => {
+  it("G-05: updateGoal kernel engine path updates title and bumps version", async () => {
     const created = await createGoal(
       "user_123",
       { title: "Kernel Goal Test" },
       { outboxService, goalModel: mockGoalModel }
     );
 
-    const result = await handleUpdateGoal(
-      {
-        goalId: created.goal._id,
-        title: "Renamed by Kernel",
-        expectedVersion: 1,
-      },
+    const result = await updateGoal(
       "user_123",
+      created.goal._id,
+      {
+        title: "Renamed by Kernel",
+      },
+      1,
       {
         outboxService,
         goalModel: mockGoalModel,
       }
     );
 
-    assert.equal(result.success, true);
     assert.equal(result.goal.title, "Renamed by Kernel");
     assert.equal(result.newVersion, 2);
   });

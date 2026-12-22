@@ -20,7 +20,6 @@ import {
   SignalValue,
 } from "../pipeline/CanonicalPipelineContracts";
 import { ExecutionGraphSnapshot } from "../kernel/ExecutionGraph";
-import { RepairDiagnostics } from "../kernel/AdaptiveRepairEngine";
 import { UserBehavioralProfile } from "../learning/BehaviorProfile";
 import { LearningSignal } from "../learning/LearningSignal";
 import { Observation } from "../telemetry/Observation";
@@ -45,7 +44,6 @@ export interface ComputeWorldModelInput {
   capacity?: CapacitySnapshot | null;
   demand?: DemandSnapshot | null;
   graphSnapshot?: ExecutionGraphSnapshot | null;
-  repairDiagnostics?: RepairDiagnostics | null;
   stabilityScore?: number | null;
   profile?: UserBehavioralProfile | null;
   learningSignals?: LearningSignal[];

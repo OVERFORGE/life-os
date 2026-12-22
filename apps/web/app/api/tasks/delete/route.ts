@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
-import { deleteTask } from "@/features/tasks/engine/taskEngine";
+import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -13,8 +13,23 @@ export async function POST(req: Request) {
 
   if (!taskId) return NextResponse.json({ error: "taskId required" }, { status: 400 });
 
-  const result = await deleteTask(userId, taskId, undefined, undefined, {
-    deleteSeries: Boolean(deleteSeries),
+  const execRes = await executeRouteMutation({
+    userId,
+    domain: "productivity",
+    actionType: "delete_task",
+    targetEntityId: String(taskId),
+    payload: {
+      taskId: String(taskId),
+      deleteSeries: Boolean(deleteSeries),
+    },
+    rationale: "User task deletion via /api/tasks/delete",
+    req,
   });
-  return NextResponse.json(result);
+  if (!execRes.success) {
+    return NextResponse.json(
+      { success: false, error: execRes.error || "Failed to delete task" },
+      { status: 400 }
+    );
+  }
+  return NextResponse.json(execRes.data || { success: true, taskId });
 }

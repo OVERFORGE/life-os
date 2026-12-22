@@ -83,7 +83,7 @@ export class ContextModeService {
     // Check MongoDB if connected
     if (this.isDbConnected()) {
       try {
-        const { ContextModeModel } = await import("@/server/db/models/ContextModeModel");
+        const { ContextModeModel } = await import("../server/db/models/ContextModeModel");
         const doc = await ContextModeModel.findOne({ userId, isActive: true }).lean();
         if (doc) {
           const expiresAt = doc.expiresAt ? new Date(doc.expiresAt).getTime() : null;
@@ -142,7 +142,7 @@ export class ContextModeService {
 
     if (this.isDbConnected()) {
       try {
-        const { ContextModeModel } = await import("@/server/db/models/ContextModeModel");
+        const { ContextModeModel } = await import("../server/db/models/ContextModeModel");
         await ContextModeModel.updateMany(
           { userId: input.userId, isActive: true },
           { $set: { isActive: false, updatedAt: new Date() } }
@@ -187,7 +187,7 @@ export class ContextModeService {
 
     if (this.isDbConnected()) {
       try {
-        const { ContextModeModel } = await import("@/server/db/models/ContextModeModel");
+        const { ContextModeModel } = await import("../server/db/models/ContextModeModel");
         await ContextModeModel.create({
           _id: record.id,
           userId: record.userId,

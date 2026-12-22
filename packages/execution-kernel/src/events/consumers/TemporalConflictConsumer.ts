@@ -21,10 +21,10 @@ import {
   ScheduleConflictReportModel,
   IScheduleConflictItem,
   IProposedAdjustment,
-} from "../../../../../apps/web/server/db/models/ScheduleConflictReportModel";
+} from "../../server/db/models/ScheduleConflictReportModel";
 import {
   TemporalOccurrence,
-} from "../../../../../apps/web/server/db/models/TemporalOccurrence";
+} from "../../server/db/models/TemporalOccurrence";
 
 export interface TemporalConflictConsumerDependencies {
   conflictReportModel?: any;

@@ -71,7 +71,7 @@ test("Stage 6.3: Semantic 2.3 Compliance & Expanded AST Rules (10-14)", async (t
 
     // Rule 11
     const r11 = check(
-      "packages/execution-kernel/src/dispatch/executionHandlers/handleConfirmGoal.ts",
+      "packages/execution-kernel/src/orchestration/kernel/adapters/handleConfirmGoal.ts",
       `export function f(s: string) { return /change|modify/i.test(s); }`
     );
     assert.ok(r11.some((v) => v.ruleId === "NO_PLANNER_VERIFIER_HANDLER_REGEX"));

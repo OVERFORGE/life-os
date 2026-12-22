@@ -1,4 +1,4 @@
-import { Task } from "../../../../apps/web/server/db/models/Task";
+import { Task } from "../server/db/models/Task";
 import { QueryTasksPayload } from "../orchestration/contracts/ActionPayloadSchemas";
 import {
   assertReadDbReady,

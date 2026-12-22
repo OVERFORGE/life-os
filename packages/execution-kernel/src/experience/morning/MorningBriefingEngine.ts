@@ -58,7 +58,7 @@ export class MorningBriefingEngine {
     if (mongoose.connection && mongoose.connection.readyState === 1) {
       try {
         const { MorningBriefingModel } = await import(
-          "../../../../../apps/web/server/db/models/MorningBriefingModel"
+          "../../server/db/models/MorningBriefingModel"
         );
         const existingDoc = await MorningBriefingModel.findOne({ userId, date }).lean();
         if (existingDoc) {
@@ -272,7 +272,7 @@ export class MorningBriefingEngine {
     if (!targetBriefing && mongoose.connection && mongoose.connection.readyState === 1) {
       try {
         const { MorningBriefingModel } = await import(
-          "../../../../../apps/web/server/db/models/MorningBriefingModel"
+          "../../server/db/models/MorningBriefingModel"
         );
         const doc = await MorningBriefingModel.findOne({ briefingId, userId }).lean();
         if (doc?.proposedScheduleAdjustments?.[0]) {
@@ -320,7 +320,7 @@ export class MorningBriefingEngine {
       // Update MongoDB record
       try {
         const { MorningBriefingModel } = await import(
-          "../../../../../apps/web/server/db/models/MorningBriefingModel"
+          "../../server/db/models/MorningBriefingModel"
         );
         await MorningBriefingModel.updateOne(
           { briefingId },
@@ -379,7 +379,7 @@ export class MorningBriefingEngine {
   private async persistBriefing(briefing: IMorningBriefing): Promise<void> {
     try {
       const { MorningBriefingModel } = await import(
-        "../../../../../apps/web/server/db/models/MorningBriefingModel"
+        "../../server/db/models/MorningBriefingModel"
       );
       await MorningBriefingModel.findOneAndUpdate(
         { userId: briefing.userId, date: briefing.date },

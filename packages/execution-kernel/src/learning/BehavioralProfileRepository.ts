@@ -73,13 +73,13 @@ export class BehavioralProfileRepository {
   private async ensureModels(): Promise<void> {
     if (!this.observationModel) {
       const { BehavioralObservationModel } = await import(
-        "../../../../apps/web/server/db/models/BehavioralObservationModel"
+        "../server/db/models/BehavioralObservationModel"
       );
       this.observationModel = BehavioralObservationModel;
     }
     if (!this.profileModel) {
       const { BehavioralProfile } = await import(
-        "../../../../apps/web/server/db/models/BehavioralProfile"
+        "../server/db/models/BehavioralProfile"
       );
       this.profileModel = BehavioralProfile;
     }

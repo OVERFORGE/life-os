@@ -8,8 +8,8 @@ import {
   evaluateTaskTriage,
 } from "../validation/TaskSchemaValidator";
 import { AuthoritativeEntityResolver } from "../orchestration/context/AuthoritativeEntityResolver";
-import { handleCreateTask } from "../dispatch/executionHandlers/handleCreateTask";
-import { handleUpdateTask } from "../dispatch/executionHandlers/handleUpdateTask";
+import { handleCreateTask } from "../orchestration/kernel/adapters/handleCreateTask";
+import { handleUpdateTask } from "../orchestration/kernel/adapters/handleUpdateTask";
 import { SemanticIntentInterpreter } from "../orchestration/semantic/SemanticIntentInterpreter";
 import { setMockGroqChat } from "../shared/groq";
 

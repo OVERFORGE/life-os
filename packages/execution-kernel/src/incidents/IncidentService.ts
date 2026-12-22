@@ -61,7 +61,7 @@ export class IncidentService {
 
     if (this.isDbConnected()) {
       try {
-        const { Incident } = await import("@/server/db/models/Incident");
+        const { Incident } = await import("../server/db/models/Incident");
         await Incident.create({
           userId: record.userId,
           title: record.title,
@@ -101,7 +101,7 @@ export class IncidentService {
     // DB if connected
     if (this.isDbConnected()) {
       try {
-        const { Incident } = await import("@/server/db/models/Incident");
+        const { Incident } = await import("../server/db/models/Incident");
         const docs = await Incident.find({
           userId,
           status: { $in: ["active", "mitigating"] },
@@ -217,7 +217,7 @@ export class IncidentService {
 
     if (this.isDbConnected()) {
       try {
-        const { Incident } = await import("@/server/db/models/Incident");
+        const { Incident } = await import("../server/db/models/Incident");
         const res = await Incident.updateOne(
           { _id: id, userId },
           { $set: { status: "resolved", resolvedAt: new Date(), updatedAt: new Date() } }

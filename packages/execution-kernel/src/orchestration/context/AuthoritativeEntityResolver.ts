@@ -253,7 +253,7 @@ export class AuthoritativeEntityResolver {
         })
         .map((t) => ({ _id: t.id, title: t.title, dueDate: (t as any).dueDate, dueTime: (t as any).dueTime }));
     } else if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const { Task } = await import("@/server/db/models/Task");
+      const { Task } = await import("../../server/db/models/Task");
       const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
 
       const query: any = { userId: { $in: [userId, userObjId] } };
@@ -579,7 +579,7 @@ export class AuthoritativeEntityResolver {
       };
     }
 
-    const { Goal } = await import("@/features/goals/models/Goal");
+    const { Goal } = await import("../../server/db/models/Goal");
     const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
 
     const escaped = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -699,7 +699,7 @@ export class AuthoritativeEntityResolver {
       };
     }
 
-    const { WorkoutSession } = await import("@/server/db/models/WorkoutSession");
+    const { WorkoutSession } = await import("../../server/db/models/WorkoutSession");
     const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
 
     const query: any = { userId: { $in: [userId, userObjId] } };
@@ -833,8 +833,8 @@ export class AuthoritativeEntityResolver {
       };
     }
 
-    const { TemporalSeriesTemplate } = await import("@/server/db/models/TemporalSeriesTemplate");
-    const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+    const { TemporalSeriesTemplate } = await import("../../server/db/models/TemporalSeriesTemplate");
+    const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
 
     const stopWords = new Set(["the", "a", "an", "my", "all", "of", "for", "from", "in", "on", "to", "that", "this", "schedule", "block", "blocks", "time", "timeline", "routine", "class", "classes", "event", "events", "series"]);
     const normalizeStem = (w: string) => w.replace(/(?:ing|ed|es|s)$/i, "").toLowerCase();

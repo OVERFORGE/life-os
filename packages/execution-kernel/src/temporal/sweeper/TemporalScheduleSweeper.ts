@@ -12,9 +12,9 @@
  */
 
 import crypto from "crypto";
-import { TemporalOccurrence } from "../../../../../apps/web/server/db/models/TemporalOccurrence";
-import { ScheduleConflictReportModel, IScheduleConflictItem } from "../../../../../apps/web/server/db/models/ScheduleConflictReportModel";
-import { TemporalPartitionRevisionModel } from "../../../../../apps/web/server/db/models/TemporalPartitionRevisionModel";
+import { TemporalOccurrence } from "../../server/db/models/TemporalOccurrence";
+import { ScheduleConflictReportModel, IScheduleConflictItem } from "../../server/db/models/ScheduleConflictReportModel";
+import { TemporalPartitionRevisionModel } from "../../server/db/models/TemporalPartitionRevisionModel";
 import { TemporalPartitionRevisionService } from "./TemporalPartitionRevisionService";
 
 export interface TemporalScheduleSweeperDependencies {

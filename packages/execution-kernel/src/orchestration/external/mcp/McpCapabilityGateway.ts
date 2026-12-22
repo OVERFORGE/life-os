@@ -107,7 +107,7 @@ export class McpCapabilityGateway {
     // Persist to MongoDB if available
     try {
       const { UserMcpServerModel } = await import(
-        "../../../../../../apps/web/server/db/models/UserMcpServerModel"
+        "../../../server/db/models/UserMcpServerModel"
       );
       await UserMcpServerModel.findOneAndUpdate(
         { userId, serverId },

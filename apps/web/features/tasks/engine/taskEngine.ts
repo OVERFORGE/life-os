@@ -140,29 +140,90 @@ async function syncLinkedOccurrencesForTask(
       status: { $ne: "CANCELLED" as const },
     };
 
+    const linked = await TemporalOccurrence.find(filter);
+    const outbox = OutboxStorageService.getInstance();
+
+    const commitOccurrenceChange = async (
+      occ: any,
+      domainUpdates: Record<string, any>,
+      eventType: string,
+      payloadExtra: Record<string, any> = {}
+    ) => {
+      const occId = String(occ._id);
+      const currentVersion = typeof occ.version === "number" ? occ.version : 0;
+      const currentEpoch = typeof occ.fencingEpoch === "number" ? occ.fencingEpoch : 0;
+      const nextVersion = currentVersion + 1;
+      const clientMutationId = `mut_occ_sync_${taskId}_${occId}_${opts.action}_v${nextVersion}`;
+      const diffHash = `diff_occ_sync_${occId}_${nextVersion}`;
+
+      await outbox.persistWithStandaloneFencing({
+        userId: String(userId),
+        aggregateModel: TemporalOccurrence,
+        aggregateId: occId,
+        clientMutationId,
+        diffHash,
+        expectedVersion: currentVersion,
+        fencingEpoch: currentEpoch,
+        domainUpdates,
+        eventDrafts: [
+          {
+            userId: String(userId),
+            category: "DOMAIN_EVENT",
+            type: eventType,
+            aggregateId: occId,
+            aggregateType: "occurrence",
+            aggregateVersion: nextVersion,
+            source: "web.tasks.syncLinkedOccurrences",
+            payload: {
+              occurrenceId: occId,
+              taskId: String(taskId),
+              userId: String(userId),
+              action: opts.action,
+              ...payloadExtra,
+            },
+            occurredAt: new Date(),
+          },
+        ],
+      });
+    };
+
     if (opts.action === "delete" || (opts.action === "update" && opts.dueTime === null)) {
-      await TemporalOccurrence.updateMany(filter, { $set: { status: "CANCELLED" } });
+      for (const occ of linked) {
+        await commitOccurrenceChange(occ, { status: "CANCELLED" }, "domain.temporal.occurrence_cancelled", {
+          status: "CANCELLED",
+        });
+      }
       return;
     }
 
     if (opts.action === "complete") {
-      await TemporalOccurrence.updateMany(filter, { $set: { status: "COMPLETED" } });
+      for (const occ of linked) {
+        await commitOccurrenceChange(occ, { status: "COMPLETED" }, "domain.temporal.occurrence_completed", {
+          status: "COMPLETED",
+        });
+      }
       return;
     }
 
     if (opts.action === "uncomplete") {
-      await TemporalOccurrence.updateMany(filter, { $set: { status: "SCHEDULED" } });
+      for (const occ of linked) {
+        await commitOccurrenceChange(occ, { status: "SCHEDULED" }, "domain.temporal.occurrence_updated", {
+          status: "SCHEDULED",
+        });
+      }
       return;
     }
 
-    const linked = await TemporalOccurrence.find(filter);
     for (const occ of linked) {
+      const domainUpdates: Record<string, any> = {};
       if (opts.title) {
-        occ.title = opts.title;
-        if (occ.linkedEntity) occ.linkedEntity.taskTitle = opts.title;
+        domainUpdates.title = opts.title;
+        if (occ.linkedEntity) {
+          domainUpdates.linkedEntity = { ...occ.linkedEntity, taskTitle: opts.title };
+        }
       }
-      if (opts.status === "completed") occ.status = "COMPLETED";
-      else if (opts.status === "pending") occ.status = "SCHEDULED";
+      if (opts.status === "completed") domainUpdates.status = "COMPLETED";
+      else if (opts.status === "pending") domainUpdates.status = "SCHEDULED";
 
       const targetDate = opts.dueDate || occ.dateOnly;
       const curStart = occ.plannedInterval?.startMinute ?? 540;
@@ -191,8 +252,8 @@ async function syncLinkedOccurrencesForTask(
       const startUtc = parseLocalToUTC(targetDate, `${sh}:${sm}`, tz);
       const endUtc = new Date(startUtc.getTime() + durMin * 60_000);
 
-      occ.dateOnly = targetDate;
-      occ.plannedInterval = {
+      domainUpdates.dateOnly = targetDate;
+      domainUpdates.plannedInterval = {
         ...occ.plannedInterval,
         dateOnly: targetDate,
         startMinute: startMin,
@@ -202,7 +263,10 @@ async function syncLinkedOccurrencesForTask(
         endIsoUtc: !isNaN(endUtc.getTime()) ? endUtc.toISOString() : `${targetDate}T${String(Math.floor(endMin / 60)).padStart(2, "0")}:${String(endMin % 60).padStart(2, "0")}:00Z`,
         timezone: tz,
       };
-      await occ.save();
+      await commitOccurrenceChange(occ, domainUpdates, "domain.temporal.occurrence_updated", {
+        dateOnly: targetDate,
+        status: domainUpdates.status || occ.status,
+      });
     }
   } catch {
     // Non-blocking secondary sync

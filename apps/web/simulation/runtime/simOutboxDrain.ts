@@ -20,6 +20,7 @@ import { CadenceLearningConsumer } from "../../../../packages/execution-kernel/s
 import { BehavioralIntelligenceConsumer } from "../../../../packages/execution-kernel/src/events/consumers/BehavioralIntelligenceConsumer";
 import { CognitiveHistoryConsumer } from "../../../../packages/execution-kernel/src/events/consumers/CognitiveHistoryConsumer";
 import { StateHistoryConsumer } from "../../../../packages/execution-kernel/src/events/consumers/StateHistoryConsumer";
+import { MemoryEvidenceConsumer } from "../../../../packages/execution-kernel/src/events/consumers/MemoryEvidenceConsumer";
 
 import { DailyLogRepository } from "../../../../packages/execution-kernel/src/repositories/DailyLogRepository";
 import { TaskRepository } from "../../../../packages/execution-kernel/src/repositories/TaskRepository";
@@ -171,6 +172,14 @@ export function createSimPipelineRuntime(
       worldModel,
     })
   );
+  consumerRegistry.register(
+    new MemoryEvidenceConsumer({
+      sourceRecordModel: models.MemorySourceRecord,
+      personalMemoryModel: models.PersonalMemory,
+      entityModel: models.MemoryEntity,
+      edgeModel: models.MemoryEdge,
+    })
+  );
 
   const leaseManager = new WorkerLeaseManager({
     outboxModel: models.OutboxEvent,
@@ -230,7 +239,7 @@ export class SimOutboxDrain {
   }
 
   /**
-   * Drains all pending outbox events for `userId` through all 8 canonical consumers
+   * Drains all pending outbox events for `userId` through all 9 canonical consumers
    * and sequences delivery journals strictly on `simConn` (zero SSE/Inngest/notifications).
    */
   public async drainUserOutbox(

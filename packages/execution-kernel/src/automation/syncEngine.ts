@@ -1,8 +1,8 @@
-import { DailyLog } from "@/server/db/models/DailyLog";
-import { WorkoutSession } from "@/server/db/models/WorkoutSession";
-import { NutritionLog } from "@/server/db/models/NutritionLog";
+import { DailyLog } from "../server/db/models/DailyLog";
+import { WorkoutSession } from "../server/db/models/WorkoutSession";
+import { NutritionLog } from "../server/db/models/NutritionLog";
 import { computeSleepDelta } from "./timeUtils";
-import { updateGoalStats } from "@/features/goals/engine/updateGoalStats";
+import { getKernelAppBindings } from "../persistence/KernelAppBindings";
 
 /**
  * syncEngine.ts
@@ -117,7 +117,10 @@ export async function syncEngine(userId: string, activeDateStr: string) {
         await todayLog.save();
         
         // Recalculate all goal stats based on the freshly synced signals
-        await updateGoalStats(userId);
+        const goalEngine = getKernelAppBindings().goalEngine;
+        if (goalEngine?.updateGoalStats) {
+            await goalEngine.updateGoalStats(userId);
+        }
     }
 
     return actionsTaken;

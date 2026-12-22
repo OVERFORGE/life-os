@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import { connectDB } from "@/server/db/connect";
-import { updateTask } from "@/features/tasks/engine/taskEngine";
+import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
 import { User } from "@/server/db/models/User";
 import { validateAndNormalizeTaskUpdate } from "@life-os/execution-kernel";
 
@@ -31,18 +31,29 @@ async function handler(req: Request) {
   }
 
   const normalized = validation.data;
-  const result = await updateTask(
+  const execRes = await executeRouteMutation({
     userId,
-    taskId,
-    {
+    domain: "productivity",
+    actionType: "update_task",
+    targetEntityId: String(taskId),
+    payload: {
+      taskId: String(taskId),
       ...normalized,
       dueTime: normalized.dueTime ?? undefined,
       goalId: normalized.goalId ?? undefined,
       recurring: normalized.recurring === null ? null : (normalized.recurring ?? undefined),
       updateSeries: Boolean(updateSeries),
-    } as any
-  );
-  return NextResponse.json(result);
+    },
+    rationale: "User task update via /api/tasks/update",
+    req,
+  });
+  if (!execRes.success) {
+    return NextResponse.json(
+      { success: false, error: execRes.error || "Failed to update task" },
+      { status: 400 }
+    );
+  }
+  return NextResponse.json(execRes.data || { success: true, taskId });
 }
 
 export const PATCH = handler;

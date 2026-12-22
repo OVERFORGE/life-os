@@ -10,9 +10,9 @@
  * - Dead-letter replay with paired consumer processing ledger reset
  */
 
-import { OutboxEventModel, IOutboxEventDoc } from "../../../../../apps/web/server/db/models/OutboxEventModel";
-import { PartitionLeaseModel } from "../../../../../apps/web/server/db/models/PartitionLeaseModel";
-import { ConsumerProcessingLedgerModel } from "../../../../../apps/web/server/db/models/ConsumerProcessingLedgerModel";
+import { OutboxEventModel, IOutboxEventDoc } from "../../server/db/models/OutboxEventModel";
+import { PartitionLeaseModel } from "../../server/db/models/PartitionLeaseModel";
+import { ConsumerProcessingLedgerModel } from "../../server/db/models/ConsumerProcessingLedgerModel";
 
 export interface WorkerLeaseManagerDependencies {
   outboxModel?: any;

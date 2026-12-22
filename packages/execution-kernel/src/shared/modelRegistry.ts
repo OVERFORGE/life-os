@@ -97,9 +97,44 @@ export function resetModelCircuitBreakerForTests(): void {
 
 export function recordProviderTelemetry(telemetry: ProviderExecutionTelemetry): void {
   lastProviderTelemetry = telemetry;
+  try {
+    // Store per-request telemetry inside ActiveTraceContext (AsyncLocalStorage) so concurrent
+    // requests never overwrite each other's provider/model/fallback metadata.
+    const { getActiveTraceContext } = require("../orchestration/observability/TraceContext");
+    const ctx = getActiveTraceContext?.();
+    if (ctx) {
+      ctx.providerTelemetry = {
+        provider: (telemetry.resolvedModel || "").includes("gemini") ? "gemini" : "groq",
+        model: telemetry.resolvedModel,
+        requestedModel: telemetry.requestedModel,
+        attemptedModels: telemetry.attemptedModels,
+        fallbackCount: telemetry.providerFallbackCount,
+        quotaDegraded: telemetry.quotaDegraded,
+        timestamp: telemetry.timestamp,
+      };
+    }
+  } catch {
+    // Non-fatal in isolated environments
+  }
 }
 
 export function getLastProviderTelemetry(): ProviderExecutionTelemetry | null {
+  try {
+    const { getActiveTraceContext } = require("../orchestration/observability/TraceContext");
+    const ctx = getActiveTraceContext?.();
+    if (ctx?.providerTelemetry) {
+      return {
+        requestedModel: ctx.providerTelemetry.requestedModel || ctx.providerTelemetry.model,
+        resolvedModel: ctx.providerTelemetry.model,
+        attemptedModels: ctx.providerTelemetry.attemptedModels || [ctx.providerTelemetry.model],
+        providerFallbackCount: ctx.providerTelemetry.fallbackCount ?? 0,
+        quotaDegraded: Boolean(ctx.providerTelemetry.quotaDegraded),
+        timestamp: ctx.providerTelemetry.timestamp ?? Date.now(),
+      };
+    }
+  } catch {
+    // Fall back to module-level snapshot when no trace context is active
+  }
   return lastProviderTelemetry;
 }
 

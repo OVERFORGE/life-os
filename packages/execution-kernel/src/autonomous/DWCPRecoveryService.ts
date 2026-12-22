@@ -12,7 +12,7 @@
  */
 
 import { DWCPRecoverySweeper, WorkflowReconciliationResult } from "./DWCPRecoverySweeper";
-import { WorkflowExecutionIntentModel } from "../../../../apps/web/server/db/models/WorkflowExecutionIntentModel";
+import { WorkflowExecutionIntentModel } from "../server/db/models/WorkflowExecutionIntentModel";
 import { AutonomousLeaseManager } from "./AutonomousLeaseManager";
 
 export interface DWCPRecoveryServiceDependencies {

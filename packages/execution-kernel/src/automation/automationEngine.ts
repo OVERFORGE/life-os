@@ -2,11 +2,11 @@ import { getActiveDate, isPastHour } from "./timeUtils";
 import { dailyLoop } from "./dailyLoop";
 import { syncEngine } from "./syncEngine";
 import { missedDayRecovery } from "./missedDayRecovery";
-import { NotificationLog } from "@/server/db/models/Notification";
-import { User } from "@/server/db/models/User";
+import { NotificationLog } from "../server/db/models/Notification";
+import { User } from "../server/db/models/User";
 import { TemporalConflictConsumer } from "../events/consumers/TemporalConflictConsumer";
 import { runOutboxDispatchBatch } from "../events/dispatch/OutboxWorkerService";
-import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinScheduleModel";
+import { DailyCheckinScheduleModel } from "../server/db/models/DailyCheckinScheduleModel";
 import { dailyCheckinScheduler } from "../worldv2/DailyCheckinScheduler";
 
 /**

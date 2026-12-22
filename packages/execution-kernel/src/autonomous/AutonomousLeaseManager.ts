@@ -5,7 +5,7 @@
  * Distributed Lease Fencing Manager for Autonomous Execution
  */
 
-import { AutonomousExecutionLeaseModel, IAutonomousExecutionLeaseDoc } from "../../../../apps/web/server/db/models/AutonomousExecutionLeaseModel";
+import { AutonomousExecutionLeaseModel, IAutonomousExecutionLeaseDoc } from "../server/db/models/AutonomousExecutionLeaseModel";
 import { FencingToken, createFencingToken, formatFencingTokenString } from "./FencingToken";
 
 export interface AutonomousLeaseManagerDependencies {

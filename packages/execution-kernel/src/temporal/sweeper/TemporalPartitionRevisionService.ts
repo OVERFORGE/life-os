@@ -9,7 +9,7 @@
  * - Invariant 4.2: Rescheduling across dates atomically increments both origin and destination date partitions.
  */
 
-import { TemporalPartitionRevisionModel, ITemporalPartitionRevisionDoc } from "../../../../../apps/web/server/db/models/TemporalPartitionRevisionModel";
+import { TemporalPartitionRevisionModel, ITemporalPartitionRevisionDoc } from "../../server/db/models/TemporalPartitionRevisionModel";
 
 export class TemporalPartitionRevisionService {
   private static instance: TemporalPartitionRevisionService;

@@ -370,8 +370,8 @@ describe("Milestone 2 Exit Gate: Isolated Full-Pipeline Simulation Infrastructur
       });
       assert.equal(delRes.verifiedZeroResiduals, true);
 
-      // Explicit check across all 24 manifest entries that Run A has 0 docs
-      assert.equal(SIM_CLEANUP_MANIFEST.length, 24);
+      // Explicit check across all 26 manifest entries (Phase 5 added memory/trace/approval/audit/replay) that Run A has 0 docs
+      assert.equal(SIM_CLEANUP_MANIFEST.length, 26);
       assert.equal(await simModels.User.countDocuments({ _id: userAObjId }), 0);
       assert.equal(await simModels.SimulationRun.countDocuments({ runUid: runAUid }), 0);
 

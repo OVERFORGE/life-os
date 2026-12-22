@@ -5,7 +5,7 @@
  * Durable Journal for Proactive Autonomous Actions & Lifecycle Tracking
  */
 
-import { ProactiveActionLogModel, IProactiveActionLogDoc } from "../../../../apps/web/server/db/models/ProactiveActionLogModel";
+import { ProactiveActionLogModel, IProactiveActionLogDoc } from "../server/db/models/ProactiveActionLogModel";
 import { AutonomyLevel, ProactiveDomain } from "./contracts/ProactiveContracts";
 
 export interface ProactiveActionDraft {

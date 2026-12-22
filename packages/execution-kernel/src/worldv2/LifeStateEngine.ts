@@ -1,5 +1,4 @@
 import { ExecutionGraphSnapshot } from "../kernel/ExecutionGraph";
-import { RepairDiagnostics } from "../kernel/AdaptiveRepairEngine";
 import { UserBehavioralProfile } from "../learning/BehaviorProfile";
 import { LearningSignal } from "../learning/LearningSignal";
 import { Observation, ObservationType } from "../telemetry/Observation";
@@ -33,7 +32,6 @@ export type {
 
 export interface LifeStateInput {
   graphSnapshot?: ExecutionGraphSnapshot | null;
-  repairDiagnostics?: RepairDiagnostics | null;
   profile?: UserBehavioralProfile | null;
   learningSignals?: LearningSignal[];
   observations?: Observation[];

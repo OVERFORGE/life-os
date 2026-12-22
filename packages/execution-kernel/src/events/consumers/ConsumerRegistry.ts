@@ -17,7 +17,7 @@ import {
 import {
   ConsumerProcessingLedgerModel,
   IConsumerProcessingLedgerDoc,
-} from "../../../../../apps/web/server/db/models/ConsumerProcessingLedgerModel";
+} from "../../server/db/models/ConsumerProcessingLedgerModel";
 
 export interface ICanonicalConsumer {
   name: string;

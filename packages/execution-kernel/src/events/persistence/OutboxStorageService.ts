@@ -20,11 +20,11 @@ import {
   OutboxEventModel,
   IOutboxEventDoc,
   OutboxDeliveryStatus,
-} from "../../../../../apps/web/server/db/models/OutboxEventModel";
+} from "../../server/db/models/OutboxEventModel";
 import {
   MutationReceiptModel,
   IMutationReceiptDoc,
-} from "../../../../../apps/web/server/db/models/MutationReceiptModel";
+} from "../../server/db/models/MutationReceiptModel";
 import { getActiveTraceContext, linkTraceOutboxEvent, recordTraceStep } from "../../orchestration/observability/TraceContext";
 
 export class ConcurrencyConflictError extends Error {
@@ -261,6 +261,7 @@ export class OutboxStorageService {
               ...(getActiveTraceContext()
                 ? {
                   traceId: getActiveTraceContext()!.traceId,
+                  parentTraceId: getActiveTraceContext()!.parentTraceId,
                   requestId: getActiveTraceContext()!.requestId,
                   executionId: getActiveTraceContext()!.executionId,
                 }
@@ -294,7 +295,7 @@ export class OutboxStorageService {
           try {
             const revModel =
               this.userGraphRevisionModel ||
-              (await import("../../../../../apps/web/server/db/models/UserGraphRevisionModel"))
+              (await import("../../server/db/models/UserGraphRevisionModel"))
                 .UserGraphRevisionModel;
             await revModel.updateOne(
               { userId: params.userId },
@@ -306,6 +307,25 @@ export class OutboxStorageService {
           }
         }
       });
+
+      for (const ev of resultEvents) {
+        linkTraceOutboxEvent(ev.eventId);
+      }
+      if (resultEvents.length > 0) {
+        recordTraceStep({
+          layer: "outbox",
+          component: "OutboxStorageService",
+          operation: "persistWithTransaction",
+          status: "COMPLETED",
+          startedAtMs: Date.now(),
+          durationMs: 0,
+          outputs: {
+            mode: "transaction",
+            eventIds: resultEvents.map((e) => e.eventId),
+            aggregateId: params.aggregateId,
+          },
+        });
+      }
 
       return {
         success: true,
@@ -388,6 +408,7 @@ export class OutboxStorageService {
           ...(getActiveTraceContext()
             ? {
               traceId: getActiveTraceContext()!.traceId,
+              parentTraceId: getActiveTraceContext()!.parentTraceId,
               requestId: getActiveTraceContext()!.requestId,
               executionId: getActiveTraceContext()!.executionId,
             }
@@ -553,7 +574,7 @@ export class OutboxStorageService {
       try {
         const revModel =
           this.userGraphRevisionModel ||
-          (await import("../../../../../apps/web/server/db/models/UserGraphRevisionModel"))
+          (await import("../../server/db/models/UserGraphRevisionModel"))
             .UserGraphRevisionModel;
         await revModel.updateOne(
           { userId: params.userId },
@@ -563,6 +584,25 @@ export class OutboxStorageService {
       } catch {
         // Safe fallback
       }
+    }
+
+    for (const ev of promotedEvents) {
+      linkTraceOutboxEvent(ev.eventId);
+    }
+    if (promotedEvents.length > 0) {
+      recordTraceStep({
+        layer: "outbox",
+        component: "OutboxStorageService",
+        operation: "persistWithStandaloneFencing",
+        status: "COMPLETED",
+        startedAtMs: Date.now(),
+        durationMs: 0,
+        outputs: {
+          mode: "standalone_fencing",
+          eventIds: promotedEvents.map((e: any) => e.eventId),
+          aggregateId: params.aggregateId,
+        },
+      });
     }
 
     if (this.postCommitHook && promotedEvents.length > 0) {

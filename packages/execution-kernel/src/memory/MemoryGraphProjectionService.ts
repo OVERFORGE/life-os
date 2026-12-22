@@ -37,8 +37,8 @@ export class MemoryGraphProjectionService {
     }
 
     const [{ MemoryEntityModel }, { MemoryEdgeModel }] = await Promise.all([
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryEdgeModel"),
     ]);
 
     const tenantUserId = castUserId(userId);

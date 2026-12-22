@@ -13,13 +13,14 @@ export class ProductivityAgent extends BaseSpecialistAgent {
     "delete_task",
     "reschedule_task",
     "adjust_task_priority",
+    "create_goal",
     "propose_goal",
     "confirm_goal",
     "delete_goal",
   ];
 
   buildSystemPrompt(task: AgentTask, context: ProductivityContextProjection): string {
-    return `${buildSpecialistPersonaPrompt("productivity", "Daksh")}
+    return `${buildSpecialistPersonaPrompt("productivity", "the user")}
 You reason about tasks, workflows, deadlines, and project execution.
 When the user asks to set, make, or create a goal (e.g. "make a goal for me to go to work every day", "create a goal to learn AI"):
 - You MUST propose an action with "actionType": "create_goal" (or "propose_goal").

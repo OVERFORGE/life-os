@@ -10,77 +10,12 @@ import {
   StepDataCorruptionError,
 } from "../contracts/WorkflowExecutionContracts";
 
-const KNOWN_CAPABILITY_URNS = new Set([
-  // Productivity Domain
-  "productivity.calendar.create_event",
-  "productivity.calendar.read_events",
-  "productivity.calendar.delete_event",
-  "productivity.calendar.update_event",
-  "productivity.email.send_message",
-  "productivity.email.create_draft",
-  "productivity.email.update_draft",
-  "productivity.email.search_messages",
-  "productivity.email.read_thread",
-  "productivity.email.read_message",
-  "productivity.task.create_external",
-  "productivity.task.sync_tasks",
-  "productivity.git.create_issue",
-  "productivity.git.list_prs",
-  "productivity.git.list_repos",
-  "productivity.git.search_code",
-  "productivity.storage.read_file",
-  "productivity.storage.write_file",
-  "productivity.storage.list_files",
-  "productivity.contacts.search_contacts",
-  "productivity.contacts.get_contact",
-  // Health Domain
-  "health.activity.record_workout",
-  "health.activity.sync_telemetry",
-  "health.biometrics.read_sleep",
-  "health.biometrics.read_daily_summary",
-  "health.nutrition.log_food",
-  // Wellness Domain
-  "wellness.media.playback_control",
-  "wellness.media.read_current_track",
-  "wellness.smarthome.set_light_state",
-  "wellness.smarthome.set_thermostat",
-  // Context Domain
-  "context.system.read_clipboard",
-  "context.system.search_web",
-  "context.system.open_url",
-  "context.environment.read_weather",
-  "context.environment.get_forecast",
-  // Travel & Mobility Domain
-  "travel.itinerary.generate",
-  "travel.places.search",
-  "travel.flights.search",
-  "travel.hotels.search",
-  "shopping.products.search",
-  "shopping.cart.add",
-  "mobility.rides.estimate",
-  "mobility.rides.request",
-  "mobility.rides.status",
-  "commerce.food.search_restaurants",
-  "commerce.quick.search_catalog",
-  // Core Action Types
-  "create_task",
-  "complete_task",
-  "update_task",
-  "delete_task",
-  "log_workout",
-  "external_capability_action",
-  "synthesis",
-  // Internal LifeOS Read Capabilities (Stage 1)
-  "lifeos.tasks.query",
-  "lifeos.goals.query",
-  "lifeos.schedule.query_occurrences",
-  "lifeos.daily_logs.query_range",
-  "lifeos.telemetry.query_state_history",
-]);
-
 /**
  * StepDataResolver
- * 
+ *
+ * Sole capability validation authority is CapabilityRegistry.getInstance().
+ * Duplicate static KNOWN_CAPABILITY_URNS removed in Phase 3.
+ *
  * Provides:
  * 1. RFC 8785 (JSON Canonicalization Scheme - JCS) canonical serialization.
  * 2. Persistent HMAC-SHA256 signature generation and dual-key rotation verification.
@@ -401,9 +336,8 @@ export class StepDataResolver {
 
     const registry = CapabilityRegistry.getInstance();
     const hasInRegistry = registry.hasCapability(capabilityURN);
-    const hasInStatic = KNOWN_CAPABILITY_URNS.has(capabilityURN);
 
-    if (!hasInRegistry && !hasInStatic) {
+    if (!hasInRegistry) {
       return {
         valid: false,
         reason: `[UNKNOWN_CAPABILITY_URN]: Capability "${capabilityURN}" is not registered in the LifeOS capability catalog.`,

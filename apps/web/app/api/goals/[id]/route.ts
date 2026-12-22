@@ -3,6 +3,7 @@ import { Goal } from "@/features/goals/models/Goal";
 import { GoalStatsModel } from "@/server/db/models/GoalStatsModel";
 import { goalEngine, type CreateGoalInput } from "@/features/goals/engine/goalEngine";
 import { getAuthSession } from "@/lib/auth";
+import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
 import { LifeOSApplication } from "@life-os/execution-kernel";
 import mongoose from "mongoose";
 
@@ -193,15 +194,21 @@ export async function DELETE(
 
   await connectDB();
 
-  const result = await goalEngine.deleteGoal(userId, id, expectedVersion, {
-    clientMutationId,
-    reason,
+  const execRes = await executeRouteMutation({
+    userId,
+    domain: "productivity",
+    actionType: "delete_goal",
+    targetEntityId: id,
+    payload: { goalId: id, expectedVersion, clientMutationId, reason },
+    rationale: "User goal archival via DELETE /api/goals/[id]",
+    req,
   });
 
-  if (!result.success) {
+  const result = execRes.data || { success: execRes.success, error: execRes.error };
+  if (!execRes.success || !result.success) {
     return Response.json(
-      { error: result.error, code: (result as any).code },
-      { status: result.statusCode || 404 }
+      { error: result.error || execRes.error, code: (result as any).code },
+      { status: result.statusCode || (execRes.success ? 404 : 400) }
     );
   }
 

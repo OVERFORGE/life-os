@@ -100,6 +100,10 @@ export function registerMemoryInngestHook(): void {
           jobId: job.jobId,
           userId: job.userId,
           conversationId: job.conversationId,
+          requestId: (job as any).requestId,
+          executionId: (job as any).executionId,
+          traceId: (job as any).traceId,
+          parentTraceId: (job as any).parentTraceId,
         },
       });
     } catch (err) {

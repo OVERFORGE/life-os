@@ -18,8 +18,8 @@ import {
 } from "../contracts/CanonicalEventContracts";
 import {
   CognitiveStateHistoryModel,
-} from "../../../../../apps/web/server/db/models/CognitiveStateHistoryModel";
-import { DailyLog } from "../../../../../apps/web/server/db/models/DailyLog";
+} from "../../server/db/models/CognitiveStateHistoryModel";
+import { DailyLog } from "../../server/db/models/DailyLog";
 import { CognitiveStateEngine } from "../../worldv2/CognitiveStateEngine";
 import { ObservationMapper } from "../../telemetry/ObservationMapper";
 import { Observation, createFrozenObservation } from "../../telemetry/Observation";

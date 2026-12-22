@@ -111,6 +111,10 @@ export function setMockGroqChat(
     mockGroqChatFn = fn;
 }
 
+export function hasMockGroqChat(): boolean {
+    return typeof mockGroqChatFn === "function";
+}
+
 let mockGroqTextStreamFn: ((params: {
     messages: { role: "system" | "user" | "assistant"; content: string }[];
     temperature?: number;

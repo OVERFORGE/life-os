@@ -329,8 +329,6 @@ export interface AdvanceSimulationPayload {
   ticks?: number;
 }
 
-export type { SimulationStepSnapshot } from "../execution/contracts/snapshotContracts";
-
 
 export interface SimulationSnapshotDTO {
   id: string;

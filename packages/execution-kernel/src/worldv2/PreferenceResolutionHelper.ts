@@ -59,10 +59,10 @@ export class PreferenceResolutionHelper {
         let userModel = (mongoose.models as any)?.User;
         if (!userModel) {
           try {
-            userModel = (await import("../../../../apps/web/server/db/models/User")).User;
+            userModel = (await import("../server/db/models/User")).User;
           } catch (_) {
             try {
-              userModel = (await import("@/server/db/models/User")).User;
+              userModel = (await import("../server/db/models/User")).User;
             } catch (_) {}
           }
         }

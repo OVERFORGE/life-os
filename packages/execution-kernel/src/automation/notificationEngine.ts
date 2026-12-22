@@ -1,4 +1,4 @@
-import { NotificationLog } from "@/server/db/models/Notification";
+import { NotificationLog } from "../server/db/models/Notification";
 
 export type NotificationType = "system" | "reminder" | "alert";
 

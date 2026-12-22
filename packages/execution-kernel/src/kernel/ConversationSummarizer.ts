@@ -1,7 +1,7 @@
 import { DefaultLLMProvider, LLMProvider } from "../shared/llmAdapter";
 import { resolveFastModel } from "../shared/modelRegistry";
-import { Conversation } from "@/server/db/models/Conversation";
-import { ConversationMessage } from "@/server/db/models/ConversationMessage";
+import { Conversation } from "../server/db/models/Conversation";
+import { ConversationMessage } from "../server/db/models/ConversationMessage";
 
 export const SUMMARIZER_CONFIG = {
   SUMMARY_TRIGGER_MESSAGE_COUNT: 40,
@@ -107,7 +107,7 @@ export class ConversationSummarizer {
       console.warn("[SUMMARIZER] Summary pass deferred:", (err as any)?.message || err);
       // Mark as summarized to prevent infinite back-to-back retries from consuming token quota
       try {
-        const { Conversation } = await import("@/server/db/models/Conversation");
+        const { Conversation } = await import("../server/db/models/Conversation");
         await Conversation.updateOne(
           { conversationId, userId },
           { $set: { lastSummarizedAt: new Date() } }

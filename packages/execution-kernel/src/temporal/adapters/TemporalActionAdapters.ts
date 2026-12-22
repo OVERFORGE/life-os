@@ -28,7 +28,7 @@ async function resolveEffectiveTimezone(
   if (explicitTz && explicitTz !== "UTC") return explicitTz;
   if (!skipDbLookup && isDbConnected()) {
     try {
-      const { User } = await import("@/server/db/models/User");
+      const { User } = await import("../../server/db/models/User");
       const userDoc: any = await User.findById(userId).select("settings").lean();
       if (userDoc?.settings?.timezone) return userDoc.settings.timezone;
     } catch {
@@ -131,9 +131,9 @@ export class ScheduleOccurrenceAdapter implements IKernelActionAdapter {
     };
 
     if (this.deps?.occurrenceModel || isDbConnected()) {
-      const TemporalOccurrence = this.deps?.occurrenceModel || (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
-      const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
-      const Task = this.deps?.taskModel || (await import("@/server/db/models/Task")).Task;
+      const TemporalOccurrence = this.deps?.occurrenceModel || (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+      const Task = this.deps?.taskModel || (await import("../../server/db/models/Task")).Task;
       const outboxService = this.deps?.outboxService || (await import("../../events/persistence/OutboxStorageService")).OutboxStorageService.getInstance();
 
       const existing = await TemporalOccurrence.findOne({ userId, occurrenceId });
@@ -251,7 +251,7 @@ export class ScheduleOccurrenceAdapter implements IKernelActionAdapter {
   ): Promise<CompensationResult> {
     const occId = previousResult?.occurrenceId || proposal.payload?.occurrenceId;
     if (occId && isDbConnected()) {
-      const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+      const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
       await TemporalOccurrence.deleteOne({ userId, occurrenceId: occId });
       return {
         compensated: true,
@@ -308,9 +308,9 @@ export class RescheduleOccurrenceAdapter implements IKernelActionAdapter {
     });
 
     if (this.deps?.occurrenceModel || isDbConnected()) {
-      const TemporalOccurrence = this.deps?.occurrenceModel || (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
-      const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
-      const Task = this.deps?.taskModel || (await import("@/server/db/models/Task")).Task;
+      const TemporalOccurrence = this.deps?.occurrenceModel || (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+      const Task = this.deps?.taskModel || (await import("../../server/db/models/Task")).Task;
       const outboxService = this.deps?.outboxService || (await import("../../events/persistence/OutboxStorageService")).OutboxStorageService.getInstance();
 
       const existing = await TemporalOccurrence.findOne({
@@ -485,7 +485,7 @@ export class RescheduleOccurrenceAdapter implements IKernelActionAdapter {
   ): Promise<CompensationResult> {
     const occId = proposal.payload?.occurrenceId;
     if (occId && previousResult?.previousInterval && isDbConnected()) {
-      const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+      const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
       await TemporalOccurrence.updateOne(
         { userId, occurrenceId: occId },
         {
@@ -536,8 +536,8 @@ export class CancelOccurrenceAdapter implements IKernelActionAdapter {
     let cancelDate: string = p.dateOnly || "";
 
     if (this.deps?.occurrenceModel || isDbConnected()) {
-      const TemporalOccurrence = this.deps?.occurrenceModel || (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
-      const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+      const TemporalOccurrence = this.deps?.occurrenceModel || (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
       const outboxService = this.deps?.outboxService || (await import("../../events/persistence/OutboxStorageService")).OutboxStorageService.getInstance();
 
       // 1. If no occurrenceId, attempt to find occurrence by exact title + dateOnly
@@ -790,7 +790,7 @@ export class CancelOccurrenceAdapter implements IKernelActionAdapter {
   ): Promise<CompensationResult> {
     const occId = proposal.payload?.occurrenceId || previousResult?.occurrenceId;
     if (occId && previousResult?.previousStatus && isDbConnected()) {
-      const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+      const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
       await TemporalOccurrence.updateOne(
         { userId, occurrenceId: occId },
         { status: previousResult.previousStatus }
@@ -878,7 +878,7 @@ export class CreateTemporalSeriesAdapter implements IKernelActionAdapter {
     };
 
     if (isDbConnected()) {
-      const { TemporalSeriesTemplate } = await import("@/server/db/models/TemporalSeriesTemplate");
+      const { TemporalSeriesTemplate } = await import("../../server/db/models/TemporalSeriesTemplate");
       await TemporalSeriesTemplate.findOneAndUpdate(
         { userId, seriesId },
         seriesData,
@@ -886,7 +886,7 @@ export class CreateTemporalSeriesAdapter implements IKernelActionAdapter {
       );
 
       // Pre-generate concrete TemporalOccurrence records for upcoming 12 weeks
-      const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+      const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
       const [sy, sm, sd] = normalizedRecurrence.effectiveStartDate.split("-").map(Number);
       const startRef = new Date(Date.UTC(sy, (sm || 1) - 1, sd || 1));
       const occurrencesToCreate: any[] = [];
@@ -955,8 +955,8 @@ export class CreateTemporalSeriesAdapter implements IKernelActionAdapter {
   ): Promise<CompensationResult> {
     const seriesId = previousResult?.seriesId || proposal.payload?.seriesId;
     if (seriesId && isDbConnected()) {
-      const { TemporalSeriesTemplate } = await import("@/server/db/models/TemporalSeriesTemplate");
-      const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+      const { TemporalSeriesTemplate } = await import("../../server/db/models/TemporalSeriesTemplate");
+      const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
       const { OutboxStorageService } = await import("../../events/persistence/OutboxStorageService");
       const outboxService = OutboxStorageService.getInstance();
 
@@ -1076,8 +1076,8 @@ export class LogExecutionIntervalAdapter implements IKernelActionAdapter {
     let occurrenceId = p.occurrenceId;
 
     if (isDbConnected()) {
-      const { ExecutionChronicle } = await import("@/server/db/models/ExecutionChronicle");
-      const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+      const { ExecutionChronicle } = await import("../../server/db/models/ExecutionChronicle");
+      const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
 
       const completeOccurrence = async (occ: any) => {
         const { OutboxStorageService } = await import("../../events/persistence/OutboxStorageService");
@@ -1135,7 +1135,7 @@ export class LogExecutionIntervalAdapter implements IKernelActionAdapter {
           await completeOccurrence(matchOcc);
         } else {
           // Check if there is a recurring series template matching today
-          const { TemporalSeriesTemplate } = await import("@/server/db/models/TemporalSeriesTemplate");
+          const { TemporalSeriesTemplate } = await import("../../server/db/models/TemporalSeriesTemplate");
           const matchSeries = await TemporalSeriesTemplate.findOne({
             userId,
             title: exactTitle,
@@ -1214,7 +1214,7 @@ export class LogExecutionIntervalAdapter implements IKernelActionAdapter {
     // Execution chronicles are append-only evidence. We mark voided if deleted.
     const chronicleId = previousResult?.chronicleId;
     if (chronicleId && isDbConnected()) {
-      const { ExecutionChronicle } = await import("@/server/db/models/ExecutionChronicle");
+      const { ExecutionChronicle } = await import("../../server/db/models/ExecutionChronicle");
       await ExecutionChronicle.deleteOne({ userId, chronicleId });
       return {
         compensated: true,
@@ -1278,10 +1278,10 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
     if (this.deps?.seriesModel || this.deps?.occurrenceModel || isDbConnected()) {
       const TemporalSeriesTemplate =
         this.deps?.seriesModel ||
-        (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+        (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
       const TemporalOccurrence =
         this.deps?.occurrenceModel ||
-        (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+        (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
       const outboxService =
         this.deps?.outboxService ||
         (await import("../../events/persistence/OutboxStorageService")).OutboxStorageService.getInstance();
@@ -1422,10 +1422,10 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
     }
     const TemporalSeriesTemplate =
       this.deps?.seriesModel ||
-      (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+      (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
     const TemporalOccurrence =
       this.deps?.occurrenceModel ||
-      (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
 
     const seriesId = previousResult?.seriesId || proposal.payload?.seriesId;
     if (seriesId) {
@@ -1496,10 +1496,10 @@ export class CancelScheduleRangeAdapter implements IKernelActionAdapter {
     if (this.deps?.occurrenceModel || this.deps?.seriesModel || isDbConnected()) {
       const TemporalOccurrence =
         this.deps?.occurrenceModel ||
-        (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+        (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
       const TemporalSeriesTemplate =
         this.deps?.seriesModel ||
-        (await import("@/server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
+        (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;
 
       const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
       const occFilter: any = {
@@ -1634,7 +1634,7 @@ export class CancelScheduleRangeAdapter implements IKernelActionAdapter {
     }
     const TemporalOccurrence =
       this.deps?.occurrenceModel ||
-      (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+      (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
 
     const cancelledIds: string[] = previousResult?.cancelledOccurrenceIds || [];
     const tombstoneIds: string[] = previousResult?.materializedTombstoneIds || [];

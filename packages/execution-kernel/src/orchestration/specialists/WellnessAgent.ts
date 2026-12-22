@@ -19,7 +19,7 @@ export class WellnessAgent extends BaseSpecialistAgent {
   ];
 
   buildSystemPrompt(task: AgentTask, context: WellnessContextProjection): string {
-    return `${buildSpecialistPersonaPrompt("wellness", "Daksh")}
+    return `${buildSpecialistPersonaPrompt("wellness", "the user")}
 You reason about cognitive load, stress, sleep perception, mental bandwidth, and recovery capacity.
 You must output ONLY a valid JSON object matching this schema:
 {

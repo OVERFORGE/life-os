@@ -19,8 +19,8 @@ import {
   ICanonicalEventEnvelope,
   ConsumerExecutionStatus,
 } from "../contracts/CanonicalEventContracts";
-import { DailyLog } from "../../../../../apps/web/server/db/models/DailyLog";
-import { WorkoutSession } from "../../../../../apps/web/server/db/models/WorkoutSession";
+import { DailyLog } from "../../server/db/models/DailyLog";
+import { WorkoutSession } from "../../server/db/models/WorkoutSession";
 import { ObservationPipeline } from "../../telemetry/pipeline/ObservationPipeline";
 import { ObservationMapper } from "../../telemetry/ObservationMapper";
 import { createFrozenObservation } from "../../telemetry/Observation";

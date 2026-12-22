@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { bootstrapInngestHooks } from "@/server/inngest/bootstrapHooks";
+import { bootstrapKernelBindings } from "@/server/db/bootstrapKernelBindings";
 
 let cached = (global as any).mongoose;
 
@@ -14,6 +15,7 @@ export async function connectDB() {
     throw new Error("Please define the MONGODB_URI environment variable");
   }
   if (cached.conn) {
+    bootstrapKernelBindings();
     bootstrapInngestHooks();
     return cached.conn;
   }
@@ -29,6 +31,7 @@ export async function connectDB() {
   }
 
   cached.conn = await cached.promise;
+  bootstrapKernelBindings();
   bootstrapInngestHooks();
   return cached.conn;
 }

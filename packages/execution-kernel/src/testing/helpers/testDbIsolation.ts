@@ -123,6 +123,14 @@ export async function connectIsolatedTestDB(options?: {
     );
   }
 
+  // Auto-register application engine bindings for isolated DB tests
+  try {
+    const { bootstrapKernelBindings } = await import("../../../../../apps/web/server/db/bootstrapKernelBindings");
+    bootstrapKernelBindings();
+  } catch {
+    // Tests running without web app bindings inject fakes directly
+  }
+
   return {
     uri: sanitizeUriForLogs(targetUri),
     dbName: actualDbName,

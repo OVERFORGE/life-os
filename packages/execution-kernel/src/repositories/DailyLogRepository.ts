@@ -1,4 +1,4 @@
-import { DailyLog } from "../../../../apps/web/server/db/models/DailyLog";
+import { DailyLog } from "../server/db/models/DailyLog";
 import { QueryDailyLogsRangePayload } from "../orchestration/contracts/ActionPayloadSchemas";
 import {
   assertReadDbReady,

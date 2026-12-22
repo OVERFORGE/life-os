@@ -121,10 +121,10 @@ export class ScheduleExtractionHelper {
       let occurrenceModel = (mongoose.models as any)?.TemporalOccurrence;
       if (!occurrenceModel) {
         try {
-          occurrenceModel = (await import("../../../../apps/web/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+          occurrenceModel = (await import("../server/db/models/TemporalOccurrence")).TemporalOccurrence;
         } catch (_) {
           try {
-            occurrenceModel = (await import("@/server/db/models/TemporalOccurrence")).TemporalOccurrence;
+            occurrenceModel = (await import("../server/db/models/TemporalOccurrence")).TemporalOccurrence;
           } catch (_) {}
         }
       }

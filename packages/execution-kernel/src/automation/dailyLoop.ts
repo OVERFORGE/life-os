@@ -1,5 +1,5 @@
-import { DailyLog } from "@/server/db/models/DailyLog";
-import { NotificationLog } from "@/server/db/models/Notification";
+import { DailyLog } from "../server/db/models/DailyLog";
+import { NotificationLog } from "../server/db/models/Notification";
 import { queueNotification } from "./notificationEngine";
 import { isPastHour } from "./timeUtils";
 

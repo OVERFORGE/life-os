@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1012561455860",
+    "project_id": "lifeos-239e1",
+    "storage_bucket": "lifeos-239e1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1012561455860:android:b7a71344d8520548b98ca1",
+        "android_client_info": {
+          "package_name": "com.overforge.lifeos"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCtmIWXdwPHmRLkgfTezysVrq5a7Z4FfAk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

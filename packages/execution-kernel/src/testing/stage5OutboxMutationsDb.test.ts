@@ -11,8 +11,8 @@ import { CognitiveStateHistoryModel } from "../server/db/models/CognitiveStateHi
 import { upsertDailyLogWithOutbox } from "../../../../apps/web/features/daily-log/services/dailyLogEngine";
 import { saveNutritionLogWithOutbox } from "../../../../apps/web/features/nutrition/services/nutritionLogEngine";
 import { upsertWeightLogWithOutbox, deleteWeightLogWithOutbox } from "../../../../apps/web/features/health/services/weightLogEngine";
-import { handleRecordMentalState } from "../dispatch/executionHandlers/handleRecordMentalState";
-import { handleLogMeal } from "../dispatch/executionHandlers/handleLogMeal";
+import { handleRecordMentalState } from "../orchestration/kernel/adapters/handleRecordMentalState";
+import { handleLogMeal } from "../orchestration/kernel/adapters/handleLogMeal";
 
 describe("Stage 5 Increment 5.1: Outbox Schemas, DailyLog/Nutrition/Weight & Kernel Handlers", () => {
   before(async () => {

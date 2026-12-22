@@ -1,10 +1,7 @@
 import { BehaviorPattern, ConfidenceTier } from "./BehaviorPattern";
-import { BehaviorPatternLibrary } from "./BehaviorPatternLibrary";
 import { BehavioralProfile, UserBehavioralProfile } from "./BehaviorProfile";
 import { LearningSignal } from "./LearningSignal";
-import { HabitLearningEngine } from "./HabitLearningEngine";
 import { Observation } from "../telemetry/Observation";
-import { ExecutionOutcome } from "../reflection/ExecutionOutcome";
 import type { LearningEngineOutput } from "../worldv2/contracts/WorldMetricsContracts";
 
 export type { LearningEngineOutput };
@@ -51,18 +48,14 @@ export class LearningEngine {
   }
 
   processObservations(
-    inputs: Observation[] | ExecutionOutcome[],
+    inputs: Observation[],
     generationTimestamp?: number,
     userId?: string
   ): LearningEngineOutput {
-    console.log(`🧠 [LEARNING_ENGINE] Processing ${inputs.length} input(s) for behavioral learning...`);
+    console.log(`🧠 [LEARNING_ENGINE] Processing ${inputs.length} observation(s) for behavioral learning...`);
 
-    const patternLibrary = BehaviorPatternLibrary.getInstance();
-    const profileEngine  = BehavioralProfile.getInstance();
-
-    // Check if inputs are Observation[] or ExecutionOutcome[]
+    const profileEngine = BehavioralProfile.getInstance();
     const observations = inputs.filter((i): i is Observation => "schemaVersion" in i);
-    const outcomes     = inputs.filter((i): i is ExecutionOutcome => "outcomeId" in i);
     const effectiveUserId = userId || (observations[0] as any)?.userId;
 
     if (observations.length > 0) {
@@ -70,10 +63,8 @@ export class LearningEngine {
       if (taskVelocityObs.length > 0) {
         const avgVelocity = taskVelocityObs.reduce((sum, o) => sum + o.normalizedValue, 0) / taskVelocityObs.length;
         const updates = {
-          taskCompletionRate:    Number(avgVelocity.toFixed(2)),
-          // D-11: Removed fabricated +0.10 offset — executionConsistency is set to avgVelocity
-          // until a dedicated ScheduleAdherence observation type is available.
-          executionConsistency:  Number(avgVelocity.toFixed(2)),
+          taskCompletionRate: Number(avgVelocity.toFixed(2)),
+          executionConsistency: Number(avgVelocity.toFixed(2)),
         };
 
         if (effectiveUserId) {
@@ -82,10 +73,6 @@ export class LearningEngine {
           profileEngine.updateProfile(updates);
         }
       }
-    }
-
-    if (outcomes.length > 0) {
-      HabitLearningEngine.getInstance().observeExecutionOutcomes(outcomes);
     }
 
     // D-10: Exponential decay recency weighting for stress signal detection
@@ -130,14 +117,13 @@ export class LearningEngine {
       });
     }
 
-    const allPatterns  = patternLibrary.getAllPatterns();
     const activeProfile = effectiveUserId
       ? profileEngine.getUserProfile(effectiveUserId)
       : profileEngine.getProfile();
 
     return Object.freeze({
       activeProfile,
-      learnedPatterns: allPatterns,
+      learnedPatterns: [] as BehaviorPattern[],
       emittedSignals,
     });
   }

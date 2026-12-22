@@ -22,7 +22,7 @@ import {
   rescheduleOverdue,
   createTask,
 } from "../../../../apps/web/features/tasks/engine/taskEngine";
-import { handleCompleteTask } from "../dispatch/executionHandlers/handleCompleteTask";
+import { handleCompleteTask } from "../orchestration/kernel/adapters/handleCompleteTask";
 import { OutboxStorageService } from "../events/persistence/OutboxStorageService";
 import { matchesMongoQuery } from "./helpers/mockMongoMatcher";
 

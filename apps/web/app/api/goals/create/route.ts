@@ -1,7 +1,7 @@
 import { connectDB } from "@/server/db/connect";
 import { getAuthSession } from "@/lib/auth";
-import { goalEngine } from "@/features/goals/engine/goalEngine";
 import { evaluateGoal } from "@/features/goals/engine/evaluateGoal";
+import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -14,10 +14,19 @@ export async function POST(req: Request) {
 
   await connectDB();
 
-  const result = await goalEngine.createGoal(session.user.id, body);
+  const execRes = await executeRouteMutation({
+    userId: String(session.user.id),
+    domain: "productivity",
+    actionType: "create_goal",
+    payload: body,
+    rationale: "User goal creation via /api/goals/create",
+    req,
+  });
 
-  if (!result.success || !result.goal) {
-    return Response.json({ error: "Failed to create goal" }, { status: 500 });
+  const result = execRes.data || { success: execRes.success, goal: null };
+
+  if (!execRes.success || !result.goal) {
+    return Response.json({ error: execRes.error || "Failed to create goal" }, { status: execRes.success ? 500 : 400 });
   }
 
   try {

@@ -407,7 +407,7 @@ export class MemoryFormationPipeline {
     let sourceRecordId: string | undefined;
     if (isDbConnected) {
       try {
-        const { MemorySourceRecord } = await import("@/server/db/models/MemorySourceRecord");
+        const { MemorySourceRecord } = await import("../server/db/models/MemorySourceRecord");
         const sourceRefId =
           scrubbedTurn.turnId ||
           scrubbedTurn.requestId ||
@@ -482,7 +482,7 @@ export class MemoryFormationPipeline {
       if (isDbConnected) {
         try {
           const { MemorySuppressionTombstone } = await import(
-            "@/server/db/models/MemorySuppressionTombstone"
+            "../server/db/models/MemorySuppressionTombstone"
           );
           const tenantUserId = mongoose.Types.ObjectId.isValid(candidate.userId)
             ? new mongoose.Types.ObjectId(candidate.userId)
@@ -1023,7 +1023,7 @@ Return STRICT JSON ONLY: {"verdict": "CONTRADICTS" | "DISPUTED" | "CORROBORATES"
     if (mongoose.connection && mongoose.connection.readyState === 1) {
       try {
         const { MemoryEntityModel } = await import(
-          "../../../../apps/web/server/db/models/MemoryEntityModel"
+          "../server/db/models/MemoryEntityModel"
         );
         const tenantUserId = mongoose.Types.ObjectId.isValid(turn.userId)
           ? new mongoose.Types.ObjectId(turn.userId)
@@ -1394,7 +1394,7 @@ Return STRICT JSON ONLY:
     if (!mongoose.connection || mongoose.connection.readyState !== 1) return;
     try {
       const { MemoryEdgeModel } = await import(
-        "../../../../apps/web/server/db/models/MemoryEdgeModel"
+        "../server/db/models/MemoryEdgeModel"
       );
       const tenantUserId = mongoose.Types.ObjectId.isValid(userId)
         ? new mongoose.Types.ObjectId(userId)
@@ -1565,7 +1565,7 @@ Return STRICT JSON ONLY:
     };
     this.pinnedSnapshots.set(snapshotId, snapshot);
     if (mongoose.connection && mongoose.connection.readyState === 1) {
-      import("@/server/db/models/MemoryRetrievalSnapshotModel")
+      import("../server/db/models/MemoryRetrievalSnapshotModel")
         .then(({ MemoryRetrievalSnapshotModel }) =>
           MemoryRetrievalSnapshotModel.findOneAndUpdate(
             { snapshotId },
@@ -1602,7 +1602,7 @@ Return STRICT JSON ONLY:
     const snapshot = this.pinRetrievalSnapshot(snapshotId, userId, query, memories, options);
     if (mongoose.connection && mongoose.connection.readyState === 1) {
       const { MemoryRetrievalSnapshotModel } = await import(
-        "@/server/db/models/MemoryRetrievalSnapshotModel"
+        "../server/db/models/MemoryRetrievalSnapshotModel"
       );
       await MemoryRetrievalSnapshotModel.findOneAndUpdate(
         { snapshotId },
@@ -1631,7 +1631,7 @@ Return STRICT JSON ONLY:
     }
     if (mongoose.connection && mongoose.connection.readyState === 1) {
       const { MemoryRetrievalSnapshotModel } = await import(
-        "@/server/db/models/MemoryRetrievalSnapshotModel"
+        "../server/db/models/MemoryRetrievalSnapshotModel"
       );
       const doc = await MemoryRetrievalSnapshotModel.findOne({
         snapshotId,

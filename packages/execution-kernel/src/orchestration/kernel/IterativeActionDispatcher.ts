@@ -715,7 +715,7 @@ export class IterativeActionDispatcher {
               kind: "CONFIRMATION",
               targetEntityType: "storage",
             },
-            clarificationQuestion: `I've prepared the deployment failure summary. Would you like me to save it to "${resolvedParameters.path || "file"}"?`,
+            clarificationQuestion: `I've prepared the requested content. Would you like me to save it to "${resolvedParameters.path || "file"}"?`,
             state: "AWAITING_CONFIRMATION",
             approvalSignature: signature,
             keyVersion,
@@ -1255,9 +1255,13 @@ export class IterativeActionDispatcher {
 
     // Find email search step for truthful provenance reporting
     const searchStep = allSteps.find((s) => s.capabilityURN?.includes("search") || s.actionType?.includes("search"));
-    const emailCount = searchStep?.data?.messages?.length || 2;
+    const sourceCount = Array.isArray(searchStep?.data?.messages)
+      ? searchStep.data.messages.length
+      : Array.isArray(searchStep?.data?.items)
+        ? searchStep.data.items.length
+        : 0;
 
-    const truthfulDisclosure = `Saved approved output to ${readBackPath} (verified ${verifiedBytes.toLocaleString()} bytes on disk)${emailCount > 0 ? `, synthesized from ${emailCount} retrieved record(s)` : ""}.`;
+    const truthfulDisclosure = `Saved approved output to ${readBackPath} (verified ${verifiedBytes.toLocaleString()} bytes on disk)${sourceCount > 0 ? `, synthesized from ${sourceCount} retrieved record(s)` : ""}.`;
 
     // Commit terminal completion to persistence
     try {

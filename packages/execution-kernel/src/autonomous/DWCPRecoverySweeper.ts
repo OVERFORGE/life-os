@@ -13,8 +13,8 @@
  * 4. Anti-overwrite conditional compensation preserves newer legitimate mutations.
  */
 
-import { WorkflowExecutionIntentModel, IWorkflowExecutionIntentDoc } from "../../../../apps/web/server/db/models/WorkflowExecutionIntentModel";
-import { MutationReceiptModel } from "../../../../apps/web/server/db/models/MutationReceiptModel";
+import { WorkflowExecutionIntentModel, IWorkflowExecutionIntentDoc } from "../server/db/models/WorkflowExecutionIntentModel";
+import { MutationReceiptModel } from "../server/db/models/MutationReceiptModel";
 import { OutboxStorageService } from "../events/persistence/OutboxStorageService";
 
 export interface DWCPRecoverySweeperDependencies {

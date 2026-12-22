@@ -12,7 +12,7 @@
  */
 
 import { WorkerLeaseManager } from "./WorkerLeaseManager";
-import { IOutboxEventDoc } from "../../../../../apps/web/server/db/models/OutboxEventModel";
+import { IOutboxEventDoc } from "../../server/db/models/OutboxEventModel";
 
 export interface ConsumerDispatchHandler {
   (event: IOutboxEventDoc, leaseGeneration: number): Promise<{

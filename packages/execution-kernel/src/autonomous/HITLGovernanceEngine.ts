@@ -14,8 +14,8 @@
  */
 
 import crypto from "crypto";
-import { AutonomousInterventionModel, IAutonomousInterventionDoc } from "../../../../apps/web/server/db/models/AutonomousInterventionModel";
-import { OutboxEventModel } from "../../../../apps/web/server/db/models/OutboxEventModel";
+import { AutonomousInterventionModel, IAutonomousInterventionDoc } from "../server/db/models/AutonomousInterventionModel";
+import { OutboxEventModel } from "../server/db/models/OutboxEventModel";
 import { OutboxStorageService } from "../events/persistence/OutboxStorageService";
 import { AutonomyLevel } from "../proactive/contracts/ProactiveContracts";
 

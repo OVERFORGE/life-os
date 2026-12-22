@@ -1,118 +1,74 @@
-import { KernelRuntime } from "./kernel/KernelRuntime";
-import { KernelEngine, HandleInput } from "./kernel/KernelEngine";
-import { DefaultLLMProvider } from "./shared/llmAdapter";
-import { getActiveDate, isPastHour, parseLocalToUTC } from "./automation/timeUtils";
-import { EventBus } from "./events/EventBus";
-import { KernelEvent } from "./events/Event";
-import { ExecutionContext } from "./runtime/ExecutionContext";
-import { Brain } from "./brain/Brain";
-import { generateId } from "./shared/ids";
-import { KERNEL_CONFIG } from "./shared/KernelConfig";
-import { PerformanceTimer } from "./shared/PerformanceTimer";
-import { EntityTypes, EntityType } from "./brain/knowledge/Entity";
-import { Reasoner } from "./reasoning/Reasoner";
-import { Understanding } from "./reasoning/Understanding";
-import { Planner } from "./planning/Planner";
-import { Plan, IntendedAction } from "./planning/Plan";
-import { PlanMapper } from "./planning/PlanMapper";
-import { PlanCompiler } from "./planning/PlanCompiler";
-import { Job } from "./scheduling/Job";
-import { Scheduler } from "./scheduling/Scheduler";
-import { Dispatcher } from "./dispatch/Dispatcher";
-import { JobMapper } from "./dispatch/JobMapper";
-import { WorldModel } from "./world/WorldModel";
-import { WorldSnapshot } from "./world/WorldSnapshot";
-import { ReflectionEngine } from "./reflection/ReflectionEngine";
-import { ExecutionOutcome, ExecutionOutcomeType, mapLegacyResultToOutcome } from "./reflection/ExecutionOutcome";
-import { PredictionEngine } from "./prediction/PredictionEngine";
-import { Prediction } from "./prediction/Prediction";
-import { InsightEngine } from "./insights/InsightEngine";
-import { Insight } from "./insights/Insight";
-import { ProactiveEngine } from "./proactive/ProactiveEngine";
-import { Suggestion, SuggestionPriority } from "./proactive/Suggestion";
+// Canonical LifeOS Execution Kernel Public API Surface
+// Pruned in Phase 1: retired Architecture A (KernelEngine / KernelRuntime / brain / world / sync / legacy dispatch) removed.
 
-import { ConversationManager, LoadedConversationState } from "./kernel/ConversationManager";
-import { ConversationSemantics, ConversationIntent, SemanticEntityReference } from "./kernel/ConversationSemantics";
-import { EntityResolver, ConcreteEntity } from "./kernel/EntityResolver";
-import { ConfidenceGate, MUTATION_CONFIDENCE_THRESHOLD, GateResult } from "./kernel/ConfidenceGate";
-import { ShortTermMemoryResolver, ResolvedContext } from "./kernel/ShortTermMemoryResolver";
-import { ContextCollector, CollectedContext, CONTEXT_LIMITS } from "./kernel/ContextCollector";
-import { ContextBuilder, PromptPayload } from "./kernel/ContextBuilder";
-import { ConversationSummarizer, SUMMARIZER_CONFIG } from "./kernel/ConversationSummarizer";
-import { TokenBudgetManager, DEFAULT_TOKEN_BUDGETS, BudgetAllocation } from "./kernel/TokenBudgetManager";
-import {
-  HistoricalRetrievalEngine,
-  resolveDateRange,
-  HistoricalQuery,
-  HistoricalRecord,
-  HistoricalSearchResult,
-  TimeWindow,
-  IHistoricalProvider,
-} from "./kernel/HistoricalRetrievalEngine";
-import {
+export { DefaultLLMProvider } from "./shared/llmAdapter";
+export { getActiveDate, isPastHour, parseLocalToUTC } from "./automation/timeUtils";
+export { runAutomation } from "./automation/automationEngine";
+export { generateId } from "./shared/ids";
+export { KERNEL_CONFIG } from "./shared/KernelConfig";
+
+// Active shared conversation & execution graph infrastructure
+export { ConversationManager, type LoadedConversationState } from "./kernel/ConversationManager";
+export { ConversationSummarizer, SUMMARIZER_CONFIG } from "./kernel/ConversationSummarizer";
+export {
   ExecutionGraph,
-  ExecutionNode,
-  ExecutionEdge,
-  ExecutionPressure,
-  ExecutionGraphSnapshot,
-  BlockedNodeInfo,
-  DependencyType,
+  type ExecutionNode,
+  type ExecutionEdge,
+  type ExecutionPressure,
+  type ExecutionGraphSnapshot,
+  type BlockedNodeInfo,
+  type DependencyType,
 } from "./kernel/ExecutionGraph";
-import {
-  AdaptiveRepairEngine,
-  RepairTrigger,
-  RepairOpType,
-  RepairOperation,
-  RepairPlan,
-  RepairDiagnostics,
-  AdaptiveRepairPlanningResult,
-  RepairParams,
-  ProjectedNodeState,
-} from "./kernel/AdaptiveRepairEngine";
-import { ExecutionGraphApplier, TransactionResult } from "./kernel/ExecutionGraphApplier";
-import { RepairHistory, RepairHistoryRecord } from "./kernel/RepairHistory";
-import { ExecutionStateValidator } from "./kernel/ExecutionStateValidator";
-import { RepairOperationExecutorRegistry, IRepairOperationExecutor } from "./kernel/RepairOperationExecutors";
-import { ExecutionGraphReplayEngine } from "./kernel/ExecutionGraphReplayEngine";
-import { GraphVersion, createGraphVersion } from "./kernel/GraphVersion";
+export { type GraphVersion, createGraphVersion } from "./kernel/GraphVersion";
+export { type HandleInput } from "./contracts/ConversationContracts";
+export * from "./persistence/KernelAppBindings";
 
-// Phase 9 Distributed Execution Infrastructure Exports
-import { DeviceIdentity, DeviceMetadata, SyncEventMetadata, DeviceType } from "./sync/DeviceIdentity";
-import { SyncStateMachine, SyncState, SyncStateListener } from "./sync/SyncStateMachine";
-import { SyncJournal, JournalEntry } from "./sync/SyncJournal";
-import { OfflineOperationQueue, QueuedOperation } from "./sync/OfflineOperationQueue";
-import { ConflictResolver, ConflictResolutionAction, ConflictResolutionResult } from "./sync/ConflictResolver";
-import { ReplicationManager, EventBatch } from "./sync/ReplicationManager";
-import { KernelCheckpoint } from "./sync/KernelCheckpoint";
-import { CheckpointManager } from "./sync/CheckpointManager";
-import { SessionRecoveryEngine, RecoveredSessionState } from "./sync/SessionRecoveryEngine";
-import { SyncDiagnostics, SyncDiagnosticsMetrics } from "./sync/SyncDiagnostics";
-import { SyncEngine, SyncProcessResult } from "./sync/SyncEngine";
-
-// Phase 10 Learning Engine Exports
-import { BehaviorPattern, PatternType, ConfidenceTier } from "./learning/BehaviorPattern";
-import { BehaviorPatternLibrary } from "./learning/BehaviorPatternLibrary";
-import { ConfidenceEngine, ConfidenceAssessment } from "./learning/ConfidenceEngine";
-import { BehaviorEvolution } from "./learning/BehaviorEvolution";
-import { BehavioralProfile, UserBehavioralProfile } from "./learning/BehaviorProfile";
-import { LearningSignal, LearningSignalType } from "./learning/LearningSignal";
-import { LearningHistory, LearningRecord } from "./learning/LearningHistory";
-import { HabitLearningEngine } from "./learning/HabitLearningEngine";
-import { LearningEngine, LearningEngineOutput } from "./learning/LearningEngine";
+// Phase 10 Learning Engine Exports (canonical Observation[] path)
+export { type BehaviorPattern, type PatternType, type ConfidenceTier } from "./learning/BehaviorPattern";
+export { BehaviorPatternLibrary } from "./learning/BehaviorPatternLibrary";
+export { ConfidenceEngine, type ConfidenceAssessment } from "./learning/ConfidenceEngine";
+export { BehaviorEvolution } from "./learning/BehaviorEvolution";
+export { BehavioralProfile, type UserBehavioralProfile } from "./learning/BehaviorProfile";
+export { type LearningSignal, type LearningSignalType } from "./learning/LearningSignal";
+export { LearningHistory, type LearningRecord } from "./learning/LearningHistory";
+export { HabitLearningEngine } from "./learning/HabitLearningEngine";
+export { LearningEngine, type LearningEngineOutput } from "./learning/LearningEngine";
+export {
+  type ExecutionOutcome,
+  type ExecutionOutcomeType,
+  mapLegacyResultToOutcome,
+} from "./reflection/ExecutionOutcome";
 
 // Phase 11 World Model V2 Exports
-import { LifeStateEngine, LifeState, LifeStateResult, LifeStateInput, EngineEvidence, LifeStateDiagnostics } from "./worldv2/LifeStateEngine";
-import { LIFE_STATE_WEIGHTS } from "./worldv2/LifeStateWeights";
-import { GoalPressureEngineV2, GoalPressureResult } from "./worldv2/GoalPressureEngineV2";
-import { ProjectStateEngine, ProjectStateResult, ProjectStatus, RiskLevel } from "./worldv2/ProjectStateEngine";
-import { RelationshipContextEngine, RelationshipSummary } from "./worldv2/RelationshipContextEngine";
-import { WorldTrendEngine, WorldTrend, MetricTrend } from "./worldv2/WorldTrendEngine";
-import { WorldPredictionEngineV2, WorldPrediction } from "./worldv2/WorldPredictionEngineV2";
-import { WorldSnapshotV2, ExecutionGraphSummary } from "./worldv2/WorldSnapshotV2";
-import { WorldModelV2, ComputeWorldModelInput } from "./worldv2/WorldModelV2";
-import { KernelSnapshot, KernelSnapshotMetadata, KernelSnapshotSubsystems, KernelSnapshotDiagnostics } from "./worldv2/KernelSnapshot";
-import { KernelSnapshotBuilder, deepFreeze } from "./worldv2/KernelSnapshotBuilder";
-import { IKernelProjectionMapper } from "./projections/IKernelProjectionMapper";
+export {
+  LifeStateEngine,
+  type LifeState,
+  type LifeStateResult,
+  type LifeStateInput,
+  type EngineEvidence,
+  type LifeStateDiagnostics,
+} from "./worldv2/LifeStateEngine";
+export { LIFE_STATE_WEIGHTS } from "./worldv2/LifeStateWeights";
+export { GoalPressureEngineV2, type GoalPressureResult } from "./worldv2/GoalPressureEngineV2";
+export {
+  ProjectStateEngine,
+  type ProjectStateResult,
+  type ProjectStatus,
+  type RiskLevel,
+} from "./worldv2/ProjectStateEngine";
+export { RelationshipContextEngine, type RelationshipSummary } from "./worldv2/RelationshipContextEngine";
+export { WorldTrendEngine, type WorldTrend, type MetricTrend } from "./worldv2/WorldTrendEngine";
+export { WorldPredictionEngineV2, type WorldPrediction } from "./worldv2/WorldPredictionEngineV2";
+export { type WorldSnapshotV2, type ExecutionGraphSummary } from "./worldv2/WorldSnapshotV2";
+export { WorldModelV2, type ComputeWorldModelInput } from "./worldv2/WorldModelV2";
+export {
+  type KernelSnapshot,
+  type KernelSnapshotMetadata,
+  type KernelSnapshotSubsystems,
+  type KernelSnapshotDiagnostics,
+} from "./worldv2/KernelSnapshot";
+export { KernelSnapshotBuilder, deepFreeze } from "./worldv2/KernelSnapshotBuilder";
+export { type IKernelProjectionMapper } from "./projections/IKernelProjectionMapper";
 export * from "./services/dto/InsightDTO";
 export * from "./services/mappers/InsightDTOMapper";
 export * from "./services/InsightService";
@@ -123,26 +79,26 @@ export * from "./services/dto/AssistantContextDTO";
 export * from "./services/mappers/AssistantDTOMapper";
 export * from "./services/AssistantService";
 
-// Phase 12 Kernel Diagnostics & Observability Exports
-import {
-  SubsystemName,
-  SubsystemDiagnostic,
-  TraceSpan,
-  HealthStatus,
-  HealthSummary,
-  PerformanceMetricSummary,
-  PerformanceSummary,
-  MetricSummary,
-  ResourceUsage,
-  DiagnosticSnapshot,
+// Phase 12 Kernel Diagnostics & Observability Exports (backed by real telemetry in Phase 4)
+export {
+  type SubsystemName,
+  type SubsystemDiagnostic,
+  type TraceSpan,
+  type HealthStatus,
+  type HealthSummary,
+  type PerformanceMetricSummary,
+  type PerformanceSummary,
+  type MetricSummary,
+  type ResourceUsage,
+  type DiagnosticSnapshot,
 } from "./diagnostics/DiagnosticSnapshot";
-import { PerformanceBudgetManager, DEFAULT_PERFORMANCE_BUDGETS } from "./diagnostics/PerformanceBudgetManager";
-import { KernelProfiler } from "./diagnostics/KernelProfiler";
-import { KernelMetricsRegistry } from "./diagnostics/KernelMetricsRegistry";
-import { KernelHealthEngine, HealthEvaluationInput } from "./diagnostics/KernelHealthEngine";
-import { KernelTraceEngine } from "./diagnostics/KernelTraceEngine";
-import { KernelAuditEngine, AuditQuestionInput, AuditReport } from "./diagnostics/KernelAuditEngine";
-import { KernelDiagnosticsEngine } from "./diagnostics/KernelDiagnosticsEngine";
+export { PerformanceBudgetManager, DEFAULT_PERFORMANCE_BUDGETS } from "./diagnostics/PerformanceBudgetManager";
+export { KernelProfiler } from "./diagnostics/KernelProfiler";
+export { KernelMetricsRegistry } from "./diagnostics/KernelMetricsRegistry";
+export { KernelHealthEngine, type HealthEvaluationInput } from "./diagnostics/KernelHealthEngine";
+export { KernelTraceEngine } from "./diagnostics/KernelTraceEngine";
+export { KernelAuditEngine, type AuditQuestionInput, type AuditReport } from "./diagnostics/KernelAuditEngine";
+export { KernelDiagnosticsEngine } from "./diagnostics/KernelDiagnosticsEngine";
 
 // Application Service Layer Exports (Phase 13)
 export * from "./services";
@@ -151,7 +107,6 @@ export * from "./telemetry/TelemetryQuality";
 export * from "./worldv2/CanonicalPipelineEvaluator";
 export * from "./telemetry/TelemetryWindowRegistry";
 export * from "./telemetry/ObservationMapper";
-export * from "./telemetry/InputAssembler";
 export * from "./telemetry/TelemetryIngestionService";
 export * from "./repositories/DailyLogRepository";
 export * from "./repositories/TaskRepository";
@@ -160,201 +115,6 @@ export * from "./repositories/EraRepository";
 export * from "./repositories/readQueryUtils";
 export * from "./repositories/ScheduleQueryRepository";
 export * from "./repositories/TelemetryHistoryRepository";
-
-export class Kernel {
-  static async initialize(): Promise<void> {
-    return KernelRuntime.getInstance().initialize();
-  }
-
-  static async handle(input: HandleInput): Promise<Response> {
-    return KernelRuntime.getInstance().handle(input);
-  }
-
-  static async runAutomation(userId: string) {
-    return KernelRuntime.getInstance().runAutomation(userId);
-  }
-}
-
-export {
-  KernelEngine,
-  DefaultLLMProvider,
-  getActiveDate,
-  isPastHour,
-  parseLocalToUTC,
-  EventBus,
-  ExecutionContext,
-  Brain,
-  WorldModel,
-  PredictionEngine,
-  InsightEngine,
-  ProactiveEngine,
-  ConversationManager,
-  EntityResolver,
-  ConfidenceGate,
-  MUTATION_CONFIDENCE_THRESHOLD,
-  ShortTermMemoryResolver,
-  ContextCollector,
-  ContextBuilder,
-  CONTEXT_LIMITS,
-  ConversationSummarizer,
-  SUMMARIZER_CONFIG,
-  TokenBudgetManager,
-  DEFAULT_TOKEN_BUDGETS,
-  HistoricalRetrievalEngine,
-  resolveDateRange,
-  ExecutionGraph,
-  AdaptiveRepairEngine,
-  ExecutionGraphApplier,
-  RepairHistory,
-  ExecutionStateValidator,
-  RepairOperationExecutorRegistry,
-  ExecutionGraphReplayEngine,
-  createGraphVersion,
-  DeviceIdentity,
-  SyncStateMachine,
-  SyncJournal,
-  OfflineOperationQueue,
-  ConflictResolver,
-  ReplicationManager,
-  CheckpointManager,
-  SessionRecoveryEngine,
-  SyncDiagnostics,
-  SyncEngine,
-  BehaviorPatternLibrary,
-  ConfidenceEngine,
-  BehaviorEvolution,
-  BehavioralProfile,
-  LearningHistory,
-  HabitLearningEngine,
-  LearningEngine,
-  LifeStateEngine,
-  GoalPressureEngineV2,
-  ProjectStateEngine,
-  RelationshipContextEngine,
-  WorldTrendEngine,
-  WorldPredictionEngineV2,
-  WorldModelV2,
-  PerformanceBudgetManager,
-  DEFAULT_PERFORMANCE_BUDGETS,
-  KernelProfiler,
-  KernelMetricsRegistry,
-  KernelHealthEngine,
-  KernelTraceEngine,
-  KernelAuditEngine,
-  KernelDiagnosticsEngine,
-  KERNEL_CONFIG,
-  PerformanceTimer,
-  Reasoner,
-  Planner,
-  PlanMapper,
-  PlanCompiler,
-  Scheduler,
-  Dispatcher,
-  JobMapper,
-  ReflectionEngine,
-  mapLegacyResultToOutcome,
-  generateId,
-  EntityTypes,
-};
-export type {
-  HandleInput,
-  KernelEvent,
-  EntityType,
-  Understanding,
-  Plan,
-  IntendedAction,
-  Job,
-  WorldSnapshot,
-  ExecutionOutcome,
-  ExecutionOutcomeType,
-  Prediction,
-  Insight,
-  Suggestion,
-  SuggestionPriority,
-  LoadedConversationState,
-  ConversationSemantics,
-  ConversationIntent,
-  SemanticEntityReference,
-  ConcreteEntity,
-  GateResult,
-  ResolvedContext,
-  CollectedContext,
-  PromptPayload,
-  BudgetAllocation,
-  HistoricalQuery,
-  HistoricalRecord,
-  HistoricalSearchResult,
-  TimeWindow,
-  IHistoricalProvider,
-  ExecutionNode,
-  ExecutionEdge,
-  ExecutionPressure,
-  ExecutionGraphSnapshot,
-  BlockedNodeInfo,
-  DependencyType,
-  RepairTrigger,
-  RepairOpType,
-  RepairOperation,
-  RepairPlan,
-  RepairDiagnostics,
-  AdaptiveRepairPlanningResult,
-  RepairParams,
-  ProjectedNodeState,
-  TransactionResult,
-  RepairHistoryRecord,
-  IRepairOperationExecutor,
-  GraphVersion,
-  DeviceMetadata,
-  SyncEventMetadata,
-  DeviceType,
-  SyncState,
-  SyncStateListener,
-  JournalEntry,
-  QueuedOperation,
-  ConflictResolutionAction,
-  ConflictResolutionResult,
-  EventBatch,
-  KernelCheckpoint,
-  RecoveredSessionState,
-  SyncDiagnosticsMetrics,
-  SyncProcessResult,
-  BehaviorPattern,
-  PatternType,
-  ConfidenceTier,
-  ConfidenceAssessment,
-  UserBehavioralProfile,
-  LearningSignal,
-  LearningSignalType,
-  LearningRecord,
-  LearningEngineOutput,
-  LifeState,
-  LifeStateResult,
-  LifeStateInput,
-  GoalPressureResult,
-  ProjectStateResult,
-  ProjectStatus,
-  RiskLevel,
-  RelationshipSummary,
-  WorldTrend,
-  MetricTrend,
-  WorldPrediction,
-  WorldSnapshotV2,
-  ExecutionGraphSummary,
-  ComputeWorldModelInput,
-  SubsystemName,
-  SubsystemDiagnostic,
-  TraceSpan,
-  HealthStatus,
-  HealthSummary,
-  PerformanceMetricSummary,
-  PerformanceSummary,
-  MetricSummary,
-  ResourceUsage,
-  DiagnosticSnapshot,
-  HealthEvaluationInput,
-  AuditQuestionInput,
-  AuditReport,
-};
 
 // Phase 1, 2 & 3 Memory & Personal Intelligence Exports
 export * from "./memory/PersonalMemoryContracts";
@@ -440,4 +200,8 @@ export * from "./events/consumers/StateHistoryConsumer";
 export * from "./telemetry/TelemetryQuality";
 export * from "./worldv2/CanonicalPipelineEvaluator";
 
-
+// Phase 3.3 / Phase 5 / Phase 7: External router, unified simulation runtime & deterministic replay
+export * from "./orchestration/external/ExternalCapabilityRouter";
+export * from "./simulation/SimulationRuntimeAdapter";
+export * from "./simulation/ChaosFaultInjector";
+export * from "./replay";

@@ -9,9 +9,9 @@
  */
 
 import { WorkerLeaseManager } from "../dispatch/WorkerLeaseManager";
-import { UserDeliverySequenceModel } from "../../../../../apps/web/server/db/models/UserDeliverySequenceModel";
-import { UserDeliveryJournalModel } from "../../../../../apps/web/server/db/models/UserDeliveryJournalModel";
-import { OutboxEventModel } from "../../../../../apps/web/server/db/models/OutboxEventModel";
+import { UserDeliverySequenceModel } from "../../server/db/models/UserDeliverySequenceModel";
+import { UserDeliveryJournalModel } from "../../server/db/models/UserDeliveryJournalModel";
+import { OutboxEventModel } from "../../server/db/models/OutboxEventModel";
 import { PublicationEligibilityGate } from "./PublicationEligibilityGate";
 import { getDeliveryDefinition } from "./CanonicalDeliveryRegistry";
 import { IWireDeliveryFrame } from "../contracts/DeliveryContracts";

@@ -323,7 +323,6 @@ export function evaluateCanonicalPipeline(input: CanonicalEvaluatorInput): Canon
   // Wave 3: Canonical LifeStateEngine
   const lifeState = LifeStateEngine.getInstance().evaluate({
     graphSnapshot,
-    repairDiagnostics: null,
     profile,
     learningSignals,
     observations,

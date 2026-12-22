@@ -256,6 +256,99 @@ export class CapabilityRegistry {
   }
 
   /**
+   * Shortlists the most relevant capabilities for a planning query so prompts
+   * stay compact instead of serializing the entire registry JSON on every turn.
+   */
+  shortlistCapabilities(query: string, maxCount = 24): CapabilityDescriptor[] {
+    const all = Array.from(this.capabilities.values());
+    if (all.length <= maxCount) return all;
+
+    const tokens = (query || "")
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((t) => t.length >= 3);
+
+    const scored = all.map((cap) => {
+      const haystack = [
+        cap.capabilityURN,
+        cap.displayName,
+        cap.description,
+        cap.category,
+        cap.contextDomain || "",
+        cap.targetEntityType || "",
+        ...(cap.tags || []),
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      let score = 0;
+      for (const tok of tokens) {
+        if (cap.capabilityURN.toLowerCase().includes(tok)) score += 4;
+        else if (haystack.includes(tok)) score += 2;
+      }
+      if (cap.source === "INTERNAL_ADAPTER") score += 1;
+      return { cap, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score || a.cap.capabilityURN.localeCompare(b.cap.capabilityURN));
+    return scored.slice(0, maxCount).map((s) => s.cap);
+  }
+
+  /**
+   * Schema-driven required parameter validation for OperationalRoutingGate.
+   * Returns missing/invalid required field metadata so callers can ask targeted clarifications
+   * without hardcoding capability URNs outside CapabilityRegistry.
+   */
+  validateRequiredParameters(
+    capabilityURN: string,
+    params: Record<string, any>
+  ): {
+    valid: boolean;
+    missingParameterName?: string;
+    clarificationQuestion?: string;
+    userExplanation?: string;
+  } {
+    const desc = this.getCapability(capabilityURN);
+    if (!desc) return { valid: false, missingParameterName: "capabilityURN", userExplanation: "Unknown capability." };
+    const schema = desc.parametersSchema || {};
+    const required: string[] = Array.isArray(schema.required) ? schema.required : [];
+    const properties: Record<string, any> = schema.properties || {};
+
+    for (const field of required) {
+      const val = params?.[field];
+      const prop = properties[field] || {};
+      const isEmptyString = typeof val === "string" && !val.trim();
+      const isEmptyArray = Array.isArray(val) && val.filter(Boolean).length === 0;
+      if (val === undefined || val === null || isEmptyString || isEmptyArray) {
+        return {
+          valid: false,
+          missingParameterName: field,
+          clarificationQuestion: prop.description
+            ? `Please provide ${prop.description.toLowerCase()}.`
+            : `What value should I use for "${field}"?`,
+          userExplanation: `Required parameter '${field}' is missing for ${desc.displayName}.`,
+        };
+      }
+      if (prop.format === "email" || (field === "to" && capabilityURN.includes(".email."))) {
+        const list = Array.isArray(val) ? val.filter(Boolean) : [val];
+        const hasValidEmail = list.some(
+          (entry) => typeof entry === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry.trim())
+        );
+        if (!hasValidEmail) {
+          const targetName = list[0] ? ` for ${String(list[0]).trim()}` : "";
+          return {
+            valid: false,
+            missingParameterName: field,
+            clarificationQuestion: `What email address${targetName} should I send this to?`,
+            userExplanation: "A valid recipient email address is required before sending.",
+          };
+        }
+      }
+    }
+    return { valid: true };
+  }
+
+  /**
    * Validates any value/object against a JSON Schema subset deterministically.
    */
   static validateObjectAgainstSchema(

@@ -5,7 +5,6 @@ import {
   EstimateRecord,
   FactRecord,
   ActionProposal,
-  MentalStateEvidence,
 } from "../orchestration/contracts";
 
 test("Phase 1: DEFAULT_ORCHESTRATION_POLICY is immutable and structurally sound", () => {
@@ -59,16 +58,4 @@ test("Phase 1: ActionProposal requires reversibility classification and idempote
   assert.equal(proposal.domain, "productivity");
   assert.equal(proposal.reversibility, "reversible_with_compensation");
   assert.ok(proposal.idempotencyKey.length > 0);
-});
-
-test("Phase 1: MentalStateEvidence enforces category and confidence provenance", () => {
-  const evidence: MentalStateEvidence = {
-    category: "passive_sleep",
-    source: "Oura/DailyLog",
-    timestamp: Date.now(),
-    rawSignal: { sleepHours: 4.5, remPercentage: 12 },
-    confidence: 0.95,
-  };
-  assert.equal(evidence.category, "passive_sleep");
-  assert.equal(evidence.confidence, 0.95);
 });

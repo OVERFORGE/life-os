@@ -4,6 +4,7 @@ import { connectDB } from "@/server/db/connect";
 import { completeTask, skipTask, skipAllForToday, uncompleteTask } from "@/features/tasks/engine/taskEngine";
 import { updateGoalStats } from "@/features/goals/engine/updateGoalStats";
 import { User } from "@/server/db/models/User";
+import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
 
 export async function POST(req: Request) {
   const session = await getAuthSession();
@@ -33,7 +34,16 @@ export async function POST(req: Request) {
       await updateGoalStats(userId).catch(() => {});
     }
   } else {
-    result = await completeTask(userId, taskId, timezone);
+    const execRes = await executeRouteMutation({
+      userId,
+      domain: "productivity",
+      actionType: "complete_task",
+      targetEntityId: String(taskId),
+      payload: { taskId: String(taskId), timezone },
+      rationale: "User task completion via /api/tasks/complete",
+      req,
+    });
+    result = execRes.data || { success: execRes.success, error: execRes.error };
     // Refresh goal scores if task was linked to a goal
     if ((result.success || (result as any).parentCompleted) && (result.task as any)?.goalId) {
       await updateGoalStats(userId).catch(() => {});

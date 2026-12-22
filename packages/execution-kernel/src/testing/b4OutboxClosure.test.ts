@@ -1,8 +1,8 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createTask, updateTask, deleteTask } from "../../../../apps/web/features/tasks/engine/taskEngine";
-import { handleCreateGoal } from "../dispatch/executionHandlers/handleCreateGoal";
-import { handleDeleteGoal } from "../dispatch/executionHandlers/handleDeleteGoal";
+import { handleCreateGoal } from "../orchestration/kernel/adapters/handleCreateGoal";
+import { handleDeleteGoal } from "../orchestration/kernel/adapters/handleDeleteGoal";
 import { OutboxStorageService } from "../events/persistence/OutboxStorageService";
 
 class MockMemoryCollection<T extends Record<string, any>> {

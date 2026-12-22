@@ -260,7 +260,7 @@ Return STRICT JSON ONLY:
     ) {
       try {
         const { CoreMemoryBlockModel } = await import(
-          "../../../../apps/web/server/db/models/CoreMemoryBlockModel"
+          "../server/db/models/CoreMemoryBlockModel"
         );
         const activeSafe = await this.repository.search({
           userId,

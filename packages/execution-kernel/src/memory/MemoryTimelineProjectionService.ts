@@ -60,10 +60,10 @@ export class MemoryTimelineProjectionService {
 
     const [{ PersonalMemory }, { LifeEraModel }, { MemoryEdgeModel }, { MemoryEntityModel }] =
       await Promise.all([
-        import("../../../../apps/web/server/db/models/PersonalMemory"),
-        import("../../../../apps/web/server/db/models/LifeEraModel"),
-        import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-        import("../../../../apps/web/server/db/models/MemoryEntityModel"),
+        import("../server/db/models/PersonalMemory"),
+        import("../server/db/models/LifeEraModel"),
+        import("../server/db/models/MemoryEdgeModel"),
+        import("../server/db/models/MemoryEntityModel"),
       ]);
 
     const memFilter: Record<string, any> = {
@@ -214,10 +214,10 @@ export class MemoryTimelineProjectionService {
       { MemoryEdgeModel },
       { CoreMemoryBlockModel },
     ] = await Promise.all([
-      import("../../../../apps/web/server/db/models/PersonalMemory"),
-      import("../../../../apps/web/server/db/models/MemoryEntityModel"),
-      import("../../../../apps/web/server/db/models/MemoryEdgeModel"),
-      import("../../../../apps/web/server/db/models/CoreMemoryBlockModel"),
+      import("../server/db/models/PersonalMemory"),
+      import("../server/db/models/MemoryEntityModel"),
+      import("../server/db/models/MemoryEdgeModel"),
+      import("../server/db/models/CoreMemoryBlockModel"),
     ]);
 
     const [canonicalCount, entityDocs, edgeDocs] = await Promise.all([

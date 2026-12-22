@@ -1,5 +1,6 @@
 import { getAuthSession } from "@/lib/auth";
-import { LifeOSApplication } from "@life-os/execution-kernel";
+import { computeRealSystemHealth } from "@life-os/execution-kernel";
+import { connectDB } from "@/server/db/connect";
 import { apiSuccess, apiError } from "@/lib/apiResponse";
 
 export async function GET(req: Request) {
@@ -9,13 +10,13 @@ export async function GET(req: Request) {
       return apiError("Unauthorized", "UNAUTHORIZED", 401);
     }
 
+    await connectDB();
     const { searchParams } = new URL(req.url);
-    const requestId = searchParams.get("requestId") || "api_diagnostics_query";
-
-    const diagnosticsDTO = LifeOSApplication.diagnostics.getDiagnostics(requestId);
-    return apiSuccess(diagnosticsDTO);
+    const windowHours = Math.min(168, Math.max(1, Number(searchParams.get("windowHours") || 24)));
+    const realHealth = await computeRealSystemHealth(windowHours);
+    return apiSuccess(realHealth);
   } catch (err: any) {
     console.error("GET /api/diagnostics Error:", err);
-    return apiError(err.message || "Failed to fetch diagnostics DTO", "INTERNAL_ERROR", 500);
+    return apiError(err.message || "Failed to fetch diagnostics", "INTERNAL_ERROR", 500);
   }
 }

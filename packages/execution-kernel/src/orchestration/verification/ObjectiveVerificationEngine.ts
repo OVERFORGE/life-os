@@ -192,8 +192,16 @@ export class ObjectiveVerificationEngine {
     if (writeStep) {
       const path = writeStep.parameters?.path || "target file";
       const bytes = writeStep.data?.bytesWritten || writeStep.data?.bytesRead || 0;
-      const count = searchStep?.data?.messages?.length ?? searchStep?.data?.items?.length ?? 2;
-      const disclosure = `Saved deployment failure summary to ${path} (verified ${bytes.toLocaleString()} bytes on disk). The summary was synthesized by Aven from ${count} unread emails matching 'deployment failure'.`;
+      const sourceCount = Array.isArray(searchStep?.data?.messages)
+        ? searchStep.data.messages.length
+        : Array.isArray(searchStep?.data?.items)
+          ? searchStep.data.items.length
+          : 0;
+      const provenanceSuffix =
+        sourceCount > 0
+          ? ` Synthesized from ${sourceCount} retrieved source record(s).`
+          : "";
+      const disclosure = `Saved output to ${path} (verified ${bytes.toLocaleString()} bytes on disk).${provenanceSuffix}`;
 
       return {
         verified: true,

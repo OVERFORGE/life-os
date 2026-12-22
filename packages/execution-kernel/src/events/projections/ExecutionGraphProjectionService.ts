@@ -15,10 +15,10 @@
  *   6. Preserves last valid projection on error.
  */
 
-import { ExecutionGraphDerivedModel, IExecutionGraphDerivedDoc } from "../../../../../apps/web/server/db/models/ExecutionGraphDerivedModel";
-import { UserGraphRevisionModel, IUserGraphRevisionDoc } from "../../../../../apps/web/server/db/models/UserGraphRevisionModel";
-import { Task } from "../../../../../apps/web/server/db/models/Task";
-import { Goal } from "../../../../../apps/web/features/goals/models/Goal";
+import { ExecutionGraphDerivedModel, IExecutionGraphDerivedDoc } from "../../server/db/models/ExecutionGraphDerivedModel";
+import { UserGraphRevisionModel, IUserGraphRevisionDoc } from "../../server/db/models/UserGraphRevisionModel";
+import { Task } from "../../server/db/models/Task";
+import { Goal } from "../../server/db/models/Goal";
 
 export interface ExecutionGraphProjectionServiceDependencies {
   derivedModel?: any;

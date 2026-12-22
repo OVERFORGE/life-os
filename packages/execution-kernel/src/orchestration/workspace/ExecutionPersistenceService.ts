@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import mongoose from "mongoose";
-import { ExecutionWorkspaceModel } from "../../../../../apps/web/server/db/models/ExecutionWorkspaceModel";
-import { ExecutionEventRecordModel } from "../../../../../apps/web/server/db/models/ExecutionEventRecordModel";
-import { ActionAuditRecordModel } from "../../../../../apps/web/server/db/models/ActionAuditRecordModel";
+import { ExecutionWorkspaceModel } from "../../server/db/models/ExecutionWorkspaceModel";
+import { ExecutionEventRecordModel } from "../../server/db/models/ExecutionEventRecordModel";
+import { ActionAuditRecordModel } from "../../server/db/models/ActionAuditRecordModel";
 import {
   IStepOutputSnapshot,
   IExecutionLockContext,

@@ -4,7 +4,10 @@ import { ProductionTraceContext } from "../observability/ProductionTracer";
 import { IContextEntityRef } from "../contracts/SemanticTurnContracts";
 import { AvenStreamEvent } from "../contracts/AvenStreamContracts";
 import { ILifeContextProjection } from "../../worldv2/contracts/LifeContextProjectionContracts";
-import { LifeOSOrchestrationGraph } from "../langgraph/LifeOSOrchestrationGraph";
+import { ExecutionCoordinator } from "../runtime/ExecutionCoordinator";
+import { createRequestContext } from "../runtime/RequestContext";
+import type { ActionProposal } from "../contracts/ActionProposalContracts";
+import type { WorkflowExecutionPlan } from "../contracts/WorkflowExecutionContracts";
 
 export interface ProviderConnectionCheckResult {
   connected: boolean;
@@ -91,7 +94,7 @@ export class Supervisor {
     _legacyFastPath?: any,
     private reactOrchestrator?: ReActOrchestrator,
     private kernel?: any
-  ) {}
+  ) { }
 
   getRouter(): DynamicRouter {
     return this.router;
@@ -124,8 +127,42 @@ export class Supervisor {
     return this.processRequest(req);
   }
 
+  /**
+   * Executes a validated WorkflowExecutionPlan or single ActionProposal directly
+   * through the unified ExecutionCoordinator with typed RequestContext.
+   */
+  async executeCoordinatedPlan(
+    req: SupervisorRequest,
+    plan: WorkflowExecutionPlan,
+    explicitProposals?: ActionProposal[]
+  ) {
+    const ctx = createRequestContext({
+      userId: req.userId,
+      userName: req.userName,
+      conversationId: req.conversationId,
+      requestId: req.requestId,
+      executionId: req.executionId,
+      timezone: req.timezone,
+      referenceTimeMs: req.referenceTimeMs,
+      abortSignal: req.abortSignal,
+      interactionChannel: req.interactionChannel || "text",
+    });
+    return ExecutionCoordinator.getInstance().executePlan(ctx, plan, explicitProposals);
+  }
+
   async processRequest(req: SupervisorRequest): Promise<SupervisorResponse> {
-    return LifeOSOrchestrationGraph.getInstance().runTurn({
+    const ctx = createRequestContext({
+      userId: req.userId,
+      userName: req.userName,
+      conversationId: req.conversationId,
+      requestId: req.requestId,
+      executionId: req.executionId,
+      timezone: req.timezone,
+      referenceTimeMs: req.referenceTimeMs,
+      abortSignal: req.abortSignal,
+      interactionChannel: req.interactionChannel || "text",
+    });
+    return ExecutionCoordinator.getInstance().executeTurn(ctx, {
       req,
       router: this.router,
       kernel: this.kernel,

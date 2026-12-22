@@ -101,7 +101,7 @@ export function auditSourceFile(
   const isSupervisor = normalizedPath.endsWith("orchestration/supervisor/Supervisor.ts");
   const isPlanner = normalizedPath.endsWith("orchestration/planning/DynamicWorkflowPlanner.ts");
   const isOrchestration = normalizedPath.includes("execution-kernel/src/orchestration/");
-  const isDispatchOrApi = (normalizedPath.includes("execution-kernel/src/dispatch/") || normalizedPath.includes("apps/web/app/api/")) && !normalizedPath.includes("/testing/");
+  const isDispatchOrApi = (normalizedPath.includes("execution-kernel/src/orchestration/kernel/adapters/") || normalizedPath.includes("apps/web/app/api/")) && !normalizedPath.includes("/testing/");
   const isAutonomousOrTemporal = (normalizedPath.includes("execution-kernel/src/autonomous/strategies/") || normalizedPath.includes("execution-kernel/src/temporal/") || normalizedPath.includes("execution-kernel/src/memory/")) && !normalizedPath.includes("/testing/");
   const isProductionKernel = normalizedPath.includes("execution-kernel/src/") && !normalizedPath.includes("/testing/");
   const isDeliveryTier = (
@@ -132,6 +132,8 @@ export function auditSourceFile(
         moduleSpecifier.startsWith("../observability/") ||
         moduleSpecifier.startsWith("../external/") ||
         moduleSpecifier.startsWith("../langgraph/") ||
+        moduleSpecifier.startsWith("../runtime/") ||
+        moduleSpecifier.startsWith("../approval/") ||
         moduleSpecifier.startsWith("../../shared/") ||
         moduleSpecifier.startsWith("../../kernel/") ||
         moduleSpecifier.startsWith("../../persona") ||
@@ -382,7 +384,7 @@ export function auditSourceFile(
     const isSemanticPureTarget =
       normalizedPath.endsWith("orchestration/planning/DynamicWorkflowPlanner.ts") ||
       normalizedPath.endsWith("orchestration/kernel/OutcomeVerifier.ts") ||
-      normalizedPath.endsWith("dispatch/executionHandlers/handleConfirmGoal.ts");
+      normalizedPath.endsWith("orchestration/kernel/adapters/handleConfirmGoal.ts");
     if (isSemanticPureTarget && (ts.isRegularExpressionLiteral(node) || ts.isCallExpression(node))) {
       const nodeText = node.getText(sourceFile);
       if (
@@ -450,7 +452,7 @@ export function auditSourceFile(
     // RULE 14: API & Dispatch Handler Outbox Parity
     const isProtectedMutationLayer =
       (normalizedPath.includes("apps/web/app/api/") ||
-        normalizedPath.includes("execution-kernel/src/dispatch/executionHandlers/")) &&
+        normalizedPath.includes("execution-kernel/src/orchestration/kernel/adapters/")) &&
       !normalizedPath.includes("/testing/");
     if (isProtectedMutationLayer && ts.isCallExpression(node)) {
       const callText = node.getText(sourceFile);
@@ -524,6 +526,36 @@ export function auditSourceFile(
       }
     }
 
+    // RULE 16: Package Boundary Enforcement (execution-kernel must never import apps/web or @/ app aliases)
+    if (
+      isProductionKernel &&
+      (ts.isImportDeclaration(node) ||
+        ts.isExportDeclaration(node) ||
+        (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword))
+    ) {
+      let modText = "";
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        modText = node.moduleSpecifier?.getText(sourceFile).replace(/['"]/g, "") || "";
+      } else if (ts.isCallExpression(node) && node.arguments.length > 0) {
+        modText = node.arguments[0].getText(sourceFile).replace(/['"]/g, "");
+      }
+      if (
+        modText.includes("apps/web") ||
+        modText.startsWith("@/server/") ||
+        modText.startsWith("@/features/") ||
+        modText.startsWith("@/lib/")
+      ) {
+        if (!isExempt("ARCH-PACKAGE-BOUNDARY", normalizedPath, line)) {
+          violationsList.push({
+            ruleId: "ARCH-PACKAGE-BOUNDARY",
+            file: normalizedPath,
+            line,
+            message: `Rule 16 violation: execution-kernel must not import application module '${modText}'. Use local models or KernelAppBindings.`,
+          });
+        }
+      }
+    }
+
     ts.forEachChild(node, visit);
   }
 
@@ -591,7 +623,7 @@ if (require.main === module || (typeof process !== "undefined" && process.argv[1
 
   if (violations.length === 0) {
     console.log("SUCCESS: 0 architectural violations found.");
-    console.log("All 14 Semantic Architecture Rules verified and compliant.");
+    console.log("All 16 Semantic Architecture Rules verified and compliant.");
     console.log("=======================================================\n");
     process.exit(0);
   } else {

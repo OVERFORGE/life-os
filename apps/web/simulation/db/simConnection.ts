@@ -45,6 +45,14 @@ import { PartitionLeaseModel } from "../../server/db/models/PartitionLeaseModel"
 import { SimulationPersona } from "../../server/db/models/SimulationPersona";
 import { SimulationRun } from "../../server/db/models/SimulationRun";
 import { SimulationDaySnapshotModel } from "../../server/db/models/SimulationDaySnapshotModel";
+import { PersonalMemory } from "../../../../packages/execution-kernel/src/server/db/models/PersonalMemory";
+import { MemorySourceRecord } from "../../../../packages/execution-kernel/src/server/db/models/MemorySourceRecord";
+import { MemoryEntityModel } from "../../../../packages/execution-kernel/src/server/db/models/MemoryEntityModel";
+import { MemoryEdgeModel } from "../../../../packages/execution-kernel/src/server/db/models/MemoryEdgeModel";
+import { PendingApprovalModel } from "../../../../packages/execution-kernel/src/server/db/models/PendingApprovalModel";
+import { ExecutionTraceRecordModel } from "../../../../packages/execution-kernel/src/server/db/models/ExecutionTraceRecordModel";
+import { ActionAuditRecordModel } from "../../../../packages/execution-kernel/src/server/db/models/ActionAuditRecordModel";
+import { ReplaySnapshotModel } from "../../../../packages/execution-kernel/src/server/db/models/ReplaySnapshotModel";
 
 export {
   assertSimConnectionTarget,
@@ -93,6 +101,14 @@ export interface SimBoundModels {
   SimulationPersona: Model<any>;
   SimulationRun: Model<any>;
   SimulationDaySnapshot: Model<any>;
+  PersonalMemory: Model<any>;
+  MemorySourceRecord: Model<any>;
+  MemoryEntity: Model<any>;
+  MemoryEdge: Model<any>;
+  PendingApproval: Model<any>;
+  ExecutionTraceRecord: Model<any>;
+  ActionAuditRecord: Model<any>;
+  ReplaySnapshot: Model<any>;
 }
 
 function bindModelOnConn<T extends Model<any>>(
@@ -142,5 +158,13 @@ export function bindSimModels(simConn: mongoose.Connection): SimBoundModels {
     SimulationPersona: bindModelOnConn(simConn, SimulationPersona),
     SimulationRun: bindModelOnConn(simConn, SimulationRun),
     SimulationDaySnapshot: bindModelOnConn(simConn, SimulationDaySnapshotModel),
+    PersonalMemory: bindModelOnConn(simConn, PersonalMemory),
+    MemorySourceRecord: bindModelOnConn(simConn, MemorySourceRecord),
+    MemoryEntity: bindModelOnConn(simConn, MemoryEntityModel),
+    MemoryEdge: bindModelOnConn(simConn, MemoryEdgeModel),
+    PendingApproval: bindModelOnConn(simConn, PendingApprovalModel),
+    ExecutionTraceRecord: bindModelOnConn(simConn, ExecutionTraceRecordModel),
+    ActionAuditRecord: bindModelOnConn(simConn, ActionAuditRecordModel),
+    ReplaySnapshot: bindModelOnConn(simConn, ReplaySnapshotModel),
   };
 }

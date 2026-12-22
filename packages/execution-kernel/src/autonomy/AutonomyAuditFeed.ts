@@ -42,7 +42,7 @@ export class AutonomyAuditFeed {
       const mongoose = await import("mongoose");
       if (mongoose.default?.connection?.readyState === 1) {
         const { AutonomousExecutionLedgerModel } = await import(
-          "../../../../apps/web/server/db/models/AutonomousExecutionLedgerModel"
+          "../server/db/models/AutonomousExecutionLedgerModel"
         );
         const docs = await AutonomousExecutionLedgerModel.find({ userId })
           .sort({ executedAt: -1 })

@@ -23,7 +23,7 @@ import {
   deleteSession,
   resolveDateOnly,
 } from "../../../../apps/web/features/gym/engine/gymEngine";
-import { handleLogWorkout } from "../dispatch/executionHandlers/handleLogWorkout";
+import { handleLogWorkout } from "../orchestration/kernel/adapters/handleLogWorkout";
 import { PhysicalReadinessConsumer } from "../events/consumers/PhysicalReadinessConsumer";
 import { OutboxStorageService, ConcurrencyConflictError } from "../events/persistence/OutboxStorageService";
 import { matchesMongoQuery } from "./helpers/mockMongoMatcher";

@@ -14,9 +14,9 @@ import {
   ICanonicalEventEnvelope,
   ConsumerExecutionStatus,
 } from "../contracts/CanonicalEventContracts";
-import { GoalStatsModel } from "../../../../../apps/web/server/db/models/GoalStatsModel";
-import { Goal } from "../../../../../apps/web/features/goals/models/Goal";
-import { Task } from "../../../../../apps/web/server/db/models/Task";
+import { GoalStatsModel } from "../../server/db/models/GoalStatsModel";
+import { Goal } from "../../server/db/models/Goal";
+import { Task } from "../../server/db/models/Task";
 
 export interface GoalIntelligenceConsumerDependencies {
   goalStatsModel?: any;

@@ -19,8 +19,8 @@ import {
 import {
   ExecutionGraphDerivedModel,
   IGraphNodeSubdoc,
-} from "../../../../../apps/web/server/db/models/ExecutionGraphDerivedModel";
-import { Task } from "../../../../../apps/web/server/db/models/Task";
+} from "../../server/db/models/ExecutionGraphDerivedModel";
+import { Task } from "../../server/db/models/Task";
 
 export interface ExecutionGraphConsumerDependencies {
   graphDerivedModel?: any;

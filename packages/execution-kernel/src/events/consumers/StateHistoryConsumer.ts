@@ -12,9 +12,9 @@ import { TelemetryIngestionService } from "../../telemetry/TelemetryIngestionSer
 import { WorldModelV2 } from "../../worldv2/WorldModelV2";
 import { stateHistoryEngine, StateHistoryBlock } from "../../worldv2/StateHistoryEngine";
 import { lifeEraEngine } from "../../worldv2/LifeEraEngine";
-import { StateDailySnapshotModel } from "../../../../../apps/web/server/db/models/StateDailySnapshotModel";
-import { StateHistoryModel } from "../../../../../apps/web/server/db/models/StateHistoryModel";
-import { LifeEraModel } from "../../../../../apps/web/server/db/models/LifeEraModel";
+import { StateDailySnapshotModel } from "../../server/db/models/StateDailySnapshotModel";
+import { StateHistoryModel } from "../../server/db/models/StateHistoryModel";
+import { LifeEraModel } from "../../server/db/models/LifeEraModel";
 
 export interface StateHistoryConsumerDependencies {
   dailySnapshotModel?: any;

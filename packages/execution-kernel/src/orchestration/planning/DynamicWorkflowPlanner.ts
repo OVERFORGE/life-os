@@ -226,7 +226,7 @@ Produce a strictly valid JSON WorkflowExecutionPlan for the REMAINING steps only
     context?: Record<string, any>,
     signal?: AbortSignal
   ): Promise<WorkflowExecutionPlan> {
-    const candidateCapabilities = this.registry.listCapabilities();
+    const candidateCapabilities = this.registry.shortlistCapabilities(`${userRequest} ${goal}`, 24);
     const prompt = this.buildPrompt(userRequest, goal, candidateCapabilities, context);
     const response = await this.llmClient!.complete(prompt, signal);
 

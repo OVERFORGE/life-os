@@ -23,6 +23,10 @@ import { CredentialVault } from "../../shared/CredentialVault";
 import mongoose from "mongoose";
 import { StaleWorkerFencedError } from "../contracts/WorkflowExecutionContracts";
 import { ExecutionPersistenceService } from "../workspace/ExecutionPersistenceService";
+import {
+  ExternalCapabilityRouter,
+  type ExternalExecutionEnvironment,
+} from "../external/ExternalCapabilityRouter";
 
 export interface ExternalExecutionRecord {
   idempotencyKey: string;
@@ -354,6 +358,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       leaseExpiresAt?: Date;
       leaseCheckFailed?: boolean;
       pauseBeforeSocket?: () => Promise<void>;
+      environment?: ExternalExecutionEnvironment;
     }
   ): Promise<any> {
     const payload = proposal.payload;
@@ -389,6 +394,14 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       };
     }
 
+    // Fail-closed simulation & replay isolation guard (Phase 3.3 / Phase 5)
+    ExternalCapabilityRouter.guardBeforeDispatch({
+      capabilityURN: payload?.capabilityURN,
+      providerId: payload?.providerId,
+      environment: execOptions?.environment,
+      isReplay,
+    });
+
     // Pre-dispatch lease validation (TC-28)
     if (execOptions?.leaseExpiresAt) {
       const remainingMs = execOptions.leaseExpiresAt.getTime() - Date.now();
@@ -406,7 +419,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
     // Persist pre-dispatch intent (DISPATCH_INTENT_RECORDED)
     const testStore = ExecutionPersistenceService.getInstance().getTestStore();
     if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const { ActionAuditRecordModel } = await import("../../../../../apps/web/server/db/models/ActionAuditRecordModel");
+      const { ActionAuditRecordModel } = await import("../../server/db/models/ActionAuditRecordModel");
       await ActionAuditRecordModel.findOneAndUpdate(
         { idempotencyKey },
         {
@@ -524,7 +537,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
 
       // Fenced transition to SUCCEEDED
       if (mongoose.connection && mongoose.connection.readyState === 1) {
-        const { ActionAuditRecordModel } = await import("../../../../../apps/web/server/db/models/ActionAuditRecordModel");
+        const { ActionAuditRecordModel } = await import("../../server/db/models/ActionAuditRecordModel");
         const query: any = {
           idempotencyKey,
           status: "DISPATCH_INTENT_RECORDED",
@@ -620,7 +633,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       // Update audit record on failure / timeout
       if (mongoose.connection && mongoose.connection.readyState === 1) {
         try {
-          const { ActionAuditRecordModel } = await import("../../../../../apps/web/server/db/models/ActionAuditRecordModel");
+          const { ActionAuditRecordModel } = await import("../../server/db/models/ActionAuditRecordModel");
           await ActionAuditRecordModel.updateOne(
             { idempotencyKey },
             {
@@ -690,7 +703,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       try {
         await this.dispatchProviderTool(payload.providerId, "productivity.calendar.delete_event", {
           eventId: previousResult.eventId,
-        });
+        }, userId);
         return { compensated: true, reversalDetails: `Deleted calendar event ${previousResult.eventId}` };
       } catch (err: any) {
         return { compensated: false, error: err.message };
@@ -701,7 +714,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       try {
         await this.dispatchProviderTool(payload.providerId, "wellness.media.playback_control", {
           command: "PAUSE",
-        });
+        }, userId);
         return { compensated: true, reversalDetails: "Paused music playback." };
       } catch (err: any) {
         return { compensated: false, error: err.message };
@@ -716,7 +729,10 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       };
     }
 
-    return { compensated: true, reversalDetails: "Stateless external action acknowledged." };
+    return {
+      compensated: false,
+      error: `COMPENSATION_UNAVAILABLE: No verified rollback handler exists for external capability '${payload.capabilityURN}'.`,
+    };
   }
 
   /**
@@ -744,7 +760,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
     try {
       let UserProviderConnectionModel: any = null;
       try {
-        const mod = (await import("@/server/db/models/UserProviderConnection")) as any;
+        const mod = (await import("../../server/db/models/UserProviderConnection")) as any;
         UserProviderConnectionModel = mod.UserProviderConnection || mod.default;
       } catch (_) {}
 
@@ -918,7 +934,7 @@ export class ExternalCapabilityAdapter implements IKernelActionAdapter<ExternalC
       try {
         let UserProviderConnectionModel: any = null;
         try {
-          const mod = (await import("@/server/db/models/UserProviderConnection")) as any;
+          const mod = (await import("../../server/db/models/UserProviderConnection")) as any;
           UserProviderConnectionModel = mod.UserProviderConnection || mod.default;
         } catch (_) {}
 
@@ -1960,7 +1976,7 @@ ${bodyText.slice(0, 4000)}`;
           try {
             let UserProviderConnectionModel: any = null;
             try {
-              const mod = (await import("@/server/db/models/UserProviderConnection")) as any;
+              const mod = (await import("../../server/db/models/UserProviderConnection")) as any;
               UserProviderConnectionModel = mod.UserProviderConnection || mod.default;
             } catch (_) {}
 
@@ -2022,7 +2038,7 @@ ${bodyText.slice(0, 4000)}`;
                 try {
                   let UserProviderConnectionModel: any = null;
                   try {
-                    const mod = (await import("@/server/db/models/UserProviderConnection")) as any;
+                    const mod = (await import("../../server/db/models/UserProviderConnection")) as any;
                     UserProviderConnectionModel = mod.UserProviderConnection || mod.default;
                   } catch (_) {}
 

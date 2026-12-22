@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
-import { Conversation, IConversation } from "@/server/db/models/Conversation";
-import { ConversationMessage, IConversationMessage } from "@/server/db/models/ConversationMessage";
-import { ConversationShortTermMemory, IConversationShortTermMemory } from "@/server/db/models/ConversationShortTermMemory";
+import { Conversation, IConversation } from "../server/db/models/Conversation";
+import { ConversationMessage, IConversationMessage } from "../server/db/models/ConversationMessage";
+import { ConversationShortTermMemory, IConversationShortTermMemory } from "../server/db/models/ConversationShortTermMemory";
 import { ConversationSummarizer } from "./ConversationSummarizer";
 
 export interface LoadedConversationState {

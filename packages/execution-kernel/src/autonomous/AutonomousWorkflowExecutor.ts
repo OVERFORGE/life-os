@@ -5,7 +5,7 @@
  * Safe Staged Workflow Execution Lifecycle with Pre-Flight Invariant Validation & DWCP Compensation
  */
 
-import { WorkflowExecutionIntentModel, IWorkflowStepIntent } from "../../../../apps/web/server/db/models/WorkflowExecutionIntentModel";
+import { WorkflowExecutionIntentModel, IWorkflowStepIntent } from "../server/db/models/WorkflowExecutionIntentModel";
 import { OutboxStorageService, OutboxEventDraft } from "../events/persistence/OutboxStorageService";
 import { FencingToken, isFencingTokenActive, validateFencingEpoch } from "./FencingToken";
 import { AggregateType } from "../events/contracts/CanonicalEventContracts";

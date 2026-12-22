@@ -24,6 +24,7 @@ describe("Observability V1 Phase 3: Admin Auth, Observability API & Frontend UX"
     } else {
       process.env.ADMIN_EMAILS = prevAdminEmails;
     }
+    await ConversationService.getInstance().flushPendingPostCommitTasks(2000);
     await disconnectIsolatedTestDB({ dropDatabase: true });
   });
 

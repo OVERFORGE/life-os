@@ -1,18 +1,19 @@
 import mongoose from "mongoose";
 import { ActionProposal } from "../contracts/ActionProposalContracts";
 import { IKernelActionAdapter, CompensationResult, ActionAdapterRegistry } from "./ActionAdapters";
-import { handleCreateTask } from "../../dispatch/executionHandlers/handleCreateTask";
-import { handleCompleteTask } from "../../dispatch/executionHandlers/handleCompleteTask";
-import { handleDeleteTask } from "../../dispatch/executionHandlers/handleDeleteTask";
-import { handleUpdateTask } from "../../dispatch/executionHandlers/handleUpdateTask";
-import { handleLogMeal } from "../../dispatch/executionHandlers/handleLogMeal";
-import { handleLogWorkout } from "../../dispatch/executionHandlers/handleLogWorkout";
-import { handleLogActivity } from "../../dispatch/executionHandlers/handleLogActivity";
-import { handleCreateGoal } from "../../dispatch/executionHandlers/handleCreateGoal";
-import { handleDeleteGoal } from "../../dispatch/executionHandlers/handleDeleteGoal";
-import { handleRecordMentalState } from "../../dispatch/executionHandlers/handleRecordMentalState";
+import { handleCreateTask } from "./adapters/handleCreateTask";
+import { handleCompleteTask } from "./adapters/handleCompleteTask";
+import { handleDeleteTask } from "./adapters/handleDeleteTask";
+import { handleUpdateTask } from "./adapters/handleUpdateTask";
+import { handleLogMeal } from "./adapters/handleLogMeal";
+import { handleLogWorkout } from "./adapters/handleLogWorkout";
+import { handleLogActivity } from "./adapters/handleLogActivity";
+import { handleCreateGoal } from "./adapters/handleCreateGoal";
+import { handleDeleteGoal } from "./adapters/handleDeleteGoal";
+import { handleRecordMentalState } from "./adapters/handleRecordMentalState";
 import { IncidentService } from "../../incidents/IncidentService";
 import { ContextModeService } from "../../context/ContextModeService";
+import { requireKernelBinding } from "../../persistence/KernelAppBindings";
 
 function isDbConnected(): boolean {
   return mongoose.connection && mongoose.connection.readyState === 1;
@@ -44,7 +45,7 @@ export class CreateTaskAdapter implements IKernelActionAdapter {
 
     // Enforce Domain Duplicate Conflict Policy (Invariant S-4 / Phase 4)
     if (!proposal.payload?.allowDuplicate && isDbConnected()) {
-      const { Task } = await import("@/server/db/models/Task");
+      const { Task } = await import("../../server/db/models/Task");
       const today = proposal.payload?.dueDate || new Date().toISOString().split("T")[0];
       const trimmedTitle = proposal.payload.title.trim();
       const escaped = trimmedTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -445,8 +446,8 @@ export class PauseExecutionAdapter implements IKernelActionAdapter {
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     const rawEntityId = proposal.payload?.occurrenceId || proposal.payload?.taskId || proposal.targetEntityId;
     return {
-      compensated: true,
-      reversalDetails: `Resumed execution block ${rawEntityId} from pause`,
+      compensated: false,
+      error: `COMPENSATION_UNAVAILABLE: Automatic resume rollback is not implemented for pause_execution (${rawEntityId}).`,
     };
   }
 }
@@ -553,7 +554,7 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
         } catch { }
 
         try {
-          const { updateTask } = await import("@/features/tasks/engine/taskEngine");
+          const { updateTask } = requireKernelBinding("taskEngine");
           await updateTask(userId, String(task._id), {
             dueDate: newDueDate,
             dueTime: newDueTime,
@@ -580,7 +581,7 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
       }
 
       try {
-        const { TemporalOccurrence } = await import("@/server/db/models/TemporalOccurrence");
+        const { TemporalOccurrence } = await import("../../server/db/models/TemporalOccurrence");
         const { OutboxStorageService } = await import("../../events/persistence/OutboxStorageService");
         const outboxService = OutboxStorageService.getInstance();
         const occ = await TemporalOccurrence.findOne({
@@ -684,8 +685,8 @@ export class DeferExecutionAdapter implements IKernelActionAdapter {
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     const entityId = proposal.payload?.occurrenceId || proposal.payload?.taskId || proposal.targetEntityId;
     return {
-      compensated: true,
-      reversalDetails: `Reverted deferral of execution block ${entityId}`,
+      compensated: false,
+      error: `COMPENSATION_UNAVAILABLE: Automatic deferral rollback requires prior interval snapshot for ${entityId}.`,
     };
   }
 }
@@ -718,10 +719,10 @@ export class UpdateTaskAdapter implements IKernelActionAdapter {
     };
   }
 
-  async compensate(proposal: ActionProposal, previousResult: any, userId: string): Promise<CompensationResult> {
+  async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Reverted update for task ${proposal.payload?.taskId || proposal.targetEntityId}`,
+      compensated: false,
+      error: `COMPENSATION_UNAVAILABLE: Automatic rollback requires prior task snapshot for ${proposal.payload?.taskId || proposal.targetEntityId}.`,
     };
   }
 }
@@ -792,8 +793,8 @@ export class LogMealAdapter implements IKernelActionAdapter {
 
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Reverted meal log ${proposal.id}`,
+      compensated: false,
+      error: `APPEND_ONLY: Meal log ${proposal.id} is append-only telemetry and cannot be automatically reverted.`,
     };
   }
 }
@@ -831,8 +832,8 @@ export class LogWorkoutAdapter implements IKernelActionAdapter {
 
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Reverted workout log ${proposal.id}`,
+      compensated: false,
+      error: `APPEND_ONLY: Workout log ${proposal.id} is append-only telemetry and cannot be automatically reverted.`,
     };
   }
 }
@@ -862,8 +863,8 @@ export class LogActivityAdapter implements IKernelActionAdapter {
 
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Reverted activity log ${proposal.id}`,
+      compensated: false,
+      error: `APPEND_ONLY: Activity log ${proposal.id} is append-only telemetry and cannot be automatically reverted.`,
     };
   }
 }
@@ -883,7 +884,7 @@ export class CreateGoalAdapter implements IKernelActionAdapter {
       return { valid: false, reason: "Goal title required" };
     }
     if (isDbConnected()) {
-      const { Goal } = await import("@/features/goals/models/Goal");
+      const { Goal } = await import("../../server/db/models/Goal");
       const userStr = userId.toString();
       const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
       const trimmedTitle = proposal.payload.title.trim();
@@ -989,7 +990,7 @@ export class ConfirmGoalAdapter implements IKernelActionAdapter {
     assertDatabaseConnected("confirm_goal");
     const goalId = (proposal.payload?.goalId || proposal.targetEntityId || proposal.payload?.proposalId)?.toString();
     if (isDbConnected()) {
-      const { updateGoal } = await import("@/features/goals/engine/goalEngine");
+      const { updateGoal } = requireKernelBinding("goalEngine");
       const clientMutationId = proposal.payload?.clientMutationId || `mut_goal_confirm_${goalId}_${Date.now()}`;
       const result = await updateGoal(
         userId,
@@ -1035,7 +1036,7 @@ export class ConfirmGoalAdapter implements IKernelActionAdapter {
     const goalId = (proposal.payload?.goalId || proposal.targetEntityId)?.toString();
     if (goalId && isDbConnected()) {
       try {
-        const { updateGoal } = await import("@/features/goals/engine/goalEngine");
+        const { updateGoal } = requireKernelBinding("goalEngine");
         await updateGoal(
           userId,
           goalId,
@@ -1072,7 +1073,7 @@ export class UpdateWeightAdapter implements IKernelActionAdapter {
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
     assertDatabaseConnected("update_weight");
     if (isDbConnected()) {
-      const { handleUpdateWeight } = await import("../../dispatch/executionHandlers/handleUpdateWeight");
+      const { handleUpdateWeight } = await import("./adapters/handleUpdateWeight");
       return await handleUpdateWeight(proposal.payload, userId);
     }
     return {
@@ -1084,8 +1085,8 @@ export class UpdateWeightAdapter implements IKernelActionAdapter {
 
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Compensated weight update for proposal ${proposal.id}`,
+      compensated: false,
+      error: `APPEND_ONLY: Weight log update for proposal ${proposal.id} is append-only telemetry and cannot be automatically reverted.`,
     };
   }
 }
@@ -1105,7 +1106,8 @@ export class ModifyWorkoutAdapter implements IKernelActionAdapter {
     assertDatabaseConnected("modify_workout");
     const sessionId = (proposal.payload?.sessionId || proposal.targetEntityId)?.toString();
     if (isDbConnected()) {
-      const { updateSession } = await import("@/features/gym/engine/gymEngine");
+      const { updateSession } = requireKernelBinding("gymEngine");
+      if (!updateSession) throw new Error("[KERNEL_APP_BINDING_MISSING]: gymEngine.updateSession not registered.");
       const allowedUpdates: any = {};
       if (proposal.payload?.exercises !== undefined) allowedUpdates.exercises = proposal.payload.exercises;
       if (proposal.payload?.durationSeconds !== undefined) allowedUpdates.durationSeconds = proposal.payload.durationSeconds;
@@ -1146,7 +1148,8 @@ export class ModifyWorkoutAdapter implements IKernelActionAdapter {
     const sessionId = (proposal.payload?.sessionId || proposal.targetEntityId)?.toString();
     if (sessionId && previousResult?.workout && isDbConnected()) {
       try {
-        const { updateSession } = await import("@/features/gym/engine/gymEngine");
+        const { updateSession } = requireKernelBinding("gymEngine");
+      if (!updateSession) throw new Error("[KERNEL_APP_BINDING_MISSING]: gymEngine.updateSession not registered.");
         await updateSession(
           userId,
           sessionId,
@@ -1199,8 +1202,8 @@ export class RecordMentalStateAdapter implements IKernelActionAdapter {
 
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Compensated mental state recording for ${proposal.id}`,
+      compensated: false,
+      error: `APPEND_ONLY: Mental state record ${proposal.id} is append-only telemetry and cannot be automatically reverted.`,
     };
   }
 }
@@ -1216,7 +1219,7 @@ export class RecoveryConstraintAdapter implements IKernelActionAdapter {
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
     assertDatabaseConnected("apply_recovery_constraint");
     if (isDbConnected()) {
-      const { DailyLog } = await import("@/server/db/models/DailyLog");
+      const { DailyLog } = await import("../../server/db/models/DailyLog");
       const { OutboxStorageService } = await import("../../events/persistence/OutboxStorageService");
       const outboxService = OutboxStorageService.getInstance();
       const today = proposal.payload?.date || new Date().toISOString().split("T")[0];
@@ -1285,8 +1288,8 @@ export class RecoveryConstraintAdapter implements IKernelActionAdapter {
 
   async compensate(proposal: ActionProposal, _previousResult: any, _userId: string): Promise<CompensationResult> {
     return {
-      compensated: true,
-      reversalDetails: `Reverted recovery constraint ${proposal.id}`,
+      compensated: false,
+      error: `COMPENSATION_UNAVAILABLE: Automatic rollback for recovery constraint ${proposal.id} requires manual review.`,
     };
   }
 }
@@ -1509,7 +1512,7 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
         }
         assertDatabaseConnected(actionType);
       }
-      const svc = await import("@/server/services/alarmService");
+      const svc = requireKernelBinding("alarmService");
       const p = proposal.payload || {};
       switch (handlerName) {
         case "scheduleAlarmsForUser":

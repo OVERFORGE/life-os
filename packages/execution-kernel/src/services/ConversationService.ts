@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { ConversationManager } from "../kernel/ConversationManager";
-import { KernelEngine, HandleInput } from "../kernel/KernelEngine";
+import type { HandleInput } from "../contracts/ConversationContracts";
 import { ConversationDTO } from "./dto/ConversationDTO";
 import { Supervisor, SupervisorResponse } from "../orchestration/supervisor/Supervisor";
 import { runAutomation } from "../automation/automationEngine";
@@ -31,9 +31,34 @@ export class ConversationService {
   private static instance: ConversationService;
   private supervisor: Supervisor;
   private inFlightRequests = new Map<string, AbortController>();
+  private pendingPostCommitTasks = new Set<Promise<void>>();
 
   constructor(supervisor?: Supervisor) {
     this.supervisor = supervisor || Supervisor.getInstance();
+  }
+
+  /**
+   * Bounded drain for background post-commit work (trace persistence, memory enqueue, automation).
+   * Safe for serverless shutdowns and deterministic test teardown.
+   */
+  async flushPendingPostCommitTasks(timeoutMs = 2000): Promise<void> {
+    if (this.pendingPostCommitTasks.size === 0) return;
+    const tasks = Array.from(this.pendingPostCommitTasks);
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
+  private trackPostCommitTask(label: string, promise: Promise<unknown>): void {
+    const tracked = promise
+      .catch((err) => {
+        console.warn(`[CONVERSATION_SERVICE] Post-commit task '${label}' warning:`, err?.message || err);
+      })
+      .finally(() => {
+        this.pendingPostCommitTasks.delete(tracked);
+      }) as Promise<void>;
+    this.pendingPostCommitTasks.add(tracked);
   }
 
   static getInstance(): ConversationService {
@@ -114,7 +139,7 @@ export class ConversationService {
       const explicitRequestId = input.requestId?.trim();
       const requestId = explicitRequestId || `req_${crypto.randomUUID()}`;
       const preAllocatedExecutionId = `exec_${crypto.randomUUID()}`;
-      const memorySnapshotId = `snap_${preAllocatedExecutionId}`;
+      const memorySnapshotId = preAllocatedExecutionId;
       const dedupeKey = `${input.userId}:${convId}:${requestId}`;
 
       // 1. Idempotency: reject concurrent duplicate in-flight requestId
@@ -761,18 +786,24 @@ export class ConversationService {
       };
     }
   ): void {
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      runAutomation(input.userId).catch((autoErr) => {
-        console.error("Background automation warning:", autoErr);
-      });
+    // When Inngest is configured, it is the single authoritative owner of async Outbox dispatch.
+    // Avoid racing outboxDispatcherFunction with inline runAutomation() calls on every chat turn.
+    const inngestOwnsDispatch = Boolean(process.env.INNGEST_EVENT_KEY);
+    if (!inngestOwnsDispatch && mongoose.connection && mongoose.connection.readyState === 1) {
+      this.trackPostCommitTask("runAutomation", runAutomation(input.userId));
     }
 
     if (input.incognito === true) {
       return;
     }
 
-    DurableMemoryJobQueue.getInstance()
-      .enqueueTurn({
+    if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+      return;
+    }
+
+    this.trackPostCommitTask(
+      "memoryQueue.enqueueTurn",
+      DurableMemoryJobQueue.getInstance().enqueueTurn({
         userId: input.userId,
         userMessage: input.message,
         assistantResponse: response,
@@ -781,53 +812,6 @@ export class ConversationService {
         incognito: input.incognito,
         semanticTurnMeta,
       })
-      .catch((queueErr) => {
-        console.warn("[CONVERSATION_SERVICE] Memory queue enqueue warning:", queueErr);
-      });
-  }
-
-  private persistTurnAsync(
-    input: HandleInput,
-    response: string,
-    stmUpdates?: Record<string, any>,
-    toolActivities?: any[],
-    missingConnection?: any,
-    confirmation?: any
-  ): void {
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      Promise.all([
-        ConversationManager.getInstance().persist({
-          conversationId: input.conversationId || "default",
-          userId: input.userId,
-          userMessage: input.message,
-          assistantResponse: response,
-          stmUpdates: stmUpdates || {},
-          toolActivities: toolActivities && toolActivities.length > 0 ? toolActivities : undefined,
-          missingConnection,
-          confirmation,
-        }).catch((persistErr) => {
-          console.error("ConversationManager.persist warning:", persistErr);
-        }),
-        runAutomation(input.userId).catch((autoErr) => {
-          console.error("Background automation warning:", autoErr);
-        }),
-      ]).catch(() => { });
-    }
-
-    if (input.incognito === true) {
-      return;
-    }
-
-    DurableMemoryJobQueue.getInstance()
-      .enqueueTurn({
-        userId: input.userId,
-        userMessage: input.message,
-        assistantResponse: response,
-        conversationId: input.conversationId,
-        incognito: input.incognito,
-      })
-      .catch((queueErr) => {
-        console.warn("[CONVERSATION_SERVICE] Memory queue enqueue warning:", queueErr);
-      });
+    );
   }
 }

@@ -16,7 +16,7 @@ export class HealthAgent extends BaseSpecialistAgent {
   ];
 
   buildSystemPrompt(task: AgentTask, context: HealthContextProjection): string {
-    return `${buildSpecialistPersonaPrompt("health", "Daksh")}
+    return `${buildSpecialistPersonaPrompt("health", "the user")}
 You reason about physical training, workouts, nutrition, and physiological recovery.
 You must output ONLY a valid JSON object matching this schema:
 {

@@ -1,5 +1,5 @@
-import { Goal } from "../../../../apps/web/features/goals/models/Goal";
-import { GoalStatsModel } from "../../../../apps/web/server/db/models/GoalStatsModel";
+import { Goal } from "../server/db/models/Goal";
+import { GoalStatsModel } from "../server/db/models/GoalStatsModel";
 import { QueryGoalsPayload } from "../orchestration/contracts/ActionPayloadSchemas";
 import {
   assertReadDbReady,

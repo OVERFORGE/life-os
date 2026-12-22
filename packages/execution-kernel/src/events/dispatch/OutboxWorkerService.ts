@@ -20,7 +20,7 @@ import { BehavioralIntelligenceConsumer } from "../consumers/BehavioralIntellige
 import { CognitiveHistoryConsumer } from "../consumers/CognitiveHistoryConsumer";
 import { StateHistoryConsumer } from "../consumers/StateHistoryConsumer";
 import { MemoryEvidenceConsumer } from "../consumers/MemoryEvidenceConsumer";
-import { OutboxEventModel } from "../../../../../apps/web/server/db/models/OutboxEventModel";
+import { OutboxEventModel } from "../../server/db/models/OutboxEventModel";
 import { UserDeliverySequencer } from "../delivery/UserDeliverySequencer";
 import { IWireDeliveryFrame } from "../contracts/DeliveryContracts";
 

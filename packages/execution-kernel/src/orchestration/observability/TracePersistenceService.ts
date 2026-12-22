@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { ExecutionTraceRecordModel } from "../../../../../apps/web/server/db/models/ExecutionTraceRecordModel";
+import { ExecutionTraceRecordModel } from "../../server/db/models/ExecutionTraceRecordModel";
 import { ActiveTraceContext } from "./TraceContext";
 import { sanitizeTracePayload } from "./TracePrivacy";
 
@@ -51,6 +51,7 @@ export class TracePersistenceService {
     const orderedLlmCalls = [...ctx.llmCalls].sort((a, b) => a.startedAtMs - b.startedAtMs);
 
     const docPayload = {
+      schemaVersion: 2,
       traceId: ctx.traceId,
       parentTraceId: ctx.parentTraceId,
       requestId: ctx.requestId,
@@ -58,9 +59,11 @@ export class TracePersistenceService {
       conversationId: ctx.conversationId,
       userId: ctx.userId,
       surface: ctx.surface,
+      environment: ctx.environment || "production",
       status: input.status,
       routingStrategy: input.routingStrategy,
       terminationReason: input.terminationReason,
+      errorCode: ctx.errorCode,
       startedAt: new Date(ctx.startedAtMs),
       endedAt: new Date(endedAtMs),
       durationMs,
@@ -74,6 +77,13 @@ export class TracePersistenceService {
         input.finalFrontendPayload !== undefined
           ? sanitizeTracePayload(input.finalFrontendPayload)
           : undefined,
+      worldModelMeta: ctx.worldModelMeta
+        ? sanitizeTracePayload(ctx.worldModelMeta)
+        : undefined,
+      memoryRetrievalMeta: ctx.memoryRetrievalMeta
+        ? sanitizeTracePayload(ctx.memoryRetrievalMeta)
+        : undefined,
+      replayEvidenceId: ctx.replayEvidenceId,
       steps: orderedSteps,
       llmCalls: orderedLlmCalls,
       kernelActionIds: ctx.kernelActionIds,

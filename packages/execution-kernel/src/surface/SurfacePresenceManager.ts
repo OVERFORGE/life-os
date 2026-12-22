@@ -5,8 +5,8 @@
  * Manages Multi-Surface Client Presence, Monotonic Stream Cursors, and Replay
  */
 
-import { SurfaceDeliveryReceiptModel, ISurfaceDeliveryReceiptDoc } from "../../../../apps/web/server/db/models/SurfaceDeliveryReceiptModel";
-import { OutboxEventModel } from "../../../../apps/web/server/db/models/OutboxEventModel";
+import { SurfaceDeliveryReceiptModel, ISurfaceDeliveryReceiptDoc } from "../server/db/models/SurfaceDeliveryReceiptModel";
+import { OutboxEventModel } from "../server/db/models/OutboxEventModel";
 
 export interface SurfacePresenceManagerDependencies {
   receiptModel?: any;

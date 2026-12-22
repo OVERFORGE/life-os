@@ -7,8 +7,8 @@
  * prior to client delivery publication.
  */
 
-import { IOutboxEventDoc } from "../../../../../apps/web/server/db/models/OutboxEventModel";
-import { ConsumerProcessingLedgerModel } from "../../../../../apps/web/server/db/models/ConsumerProcessingLedgerModel";
+import { IOutboxEventDoc } from "../../server/db/models/OutboxEventModel";
+import { ConsumerProcessingLedgerModel } from "../../server/db/models/ConsumerProcessingLedgerModel";
 import {
   isCanonicalEventType,
   getDeliveryDefinition,

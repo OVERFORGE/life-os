@@ -1,4 +1,4 @@
-import { DailyLog } from "@/server/db/models/DailyLog";
+import { DailyLog } from "../server/db/models/DailyLog";
 import { queueNotification } from "./notificationEngine";
 
 /**

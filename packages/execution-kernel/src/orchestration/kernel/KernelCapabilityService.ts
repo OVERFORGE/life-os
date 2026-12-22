@@ -22,9 +22,9 @@ import { WorldModelV2 } from "../../worldv2/WorldModelV2";
 import { IncidentService } from "../../incidents/IncidentService";
 import { MemoryRepository } from "../../memory/MemoryRepository";
 import mongoose from "mongoose";
-import { ActionAuditRecordModel } from "../../../../../apps/web/server/db/models/ActionAuditRecordModel";
+import { ActionAuditRecordModel } from "../../server/db/models/ActionAuditRecordModel";
 import { getActiveTraceContext, linkTraceAction, recordTraceStep } from "../observability/TraceContext";
-import { MutationReceiptModel } from "../../../../../apps/web/server/db/models/MutationReceiptModel";
+import { MutationReceiptModel } from "../../server/db/models/MutationReceiptModel";
 
 export type { ActionProposal } from "../contracts/ActionProposalContracts";
 
@@ -137,10 +137,23 @@ export class KernelCapabilityService implements IKernelCapabilityService {
   private workerId: string;
   private aggregateModelResolver?: (type: string) => any;
 
-  // In-Memory idempotency cache (mirrors durable ActionAuditRecord collection)
+  // Bounded in-Memory L1 idempotency cache (mirrors durable ActionAuditRecord collection)
+  private static readonly MAX_L1_AUDIT_ENTRIES = 2000;
   private auditStore: Map<string, StoredActionAudit> = new Map();
   // In-flight concurrency lock to deduplicate concurrent requests sharing the same idempotencyKey
   private inFlightExecutions: Map<string, Promise<KernelExecutionResult>> = new Map();
+
+  private setAuditCache(cacheKey: string, entry: StoredActionAudit): void {
+    if (this.auditStore.has(cacheKey)) {
+      this.auditStore.delete(cacheKey);
+    } else if (this.auditStore.size >= KernelCapabilityService.MAX_L1_AUDIT_ENTRIES) {
+      const oldestKey = this.auditStore.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.auditStore.delete(oldestKey);
+      }
+    }
+    this.auditStore.set(cacheKey, entry);
+  }
 
   constructor(
     registry: ActionAdapterRegistry = ActionAdapterRegistry.getInstance(),
@@ -287,8 +300,30 @@ export class KernelCapabilityService implements IKernelCapabilityService {
       const payload = action.parameters || action.payload || {};
       const requestFingerprint = computeRequestFingerprint(userId, action.actionType, payload);
 
-      // 1. Idempotency Gate (L1 Cache)
-      const existingAudit = this.auditStore.get(cacheKey);
+      const useAuditModel = this.shouldUseDurableModel(this.auditModel);
+      // 1. Idempotency Gate (L1 Cache, then L2 Durable ActionAuditRecordModel)
+      let existingAudit = this.auditStore.get(cacheKey);
+      if (!existingAudit && useAuditModel) {
+        try {
+          const dbRecord: any = await this.auditModel.findOne({ userId, idempotencyKey });
+          if (dbRecord) {
+            existingAudit = {
+              idempotencyKey,
+              actionId: dbRecord.actionId,
+              userId,
+              actionType: dbRecord.actionType,
+              requestFingerprint: dbRecord.requestFingerprint,
+              status: dbRecord.status,
+              result: dbRecord.result,
+              error: dbRecord.error,
+              timestamp: dbRecord.timestamp || Date.now(),
+            };
+            this.setAuditCache(cacheKey, existingAudit);
+          }
+        } catch {
+          // Proceed with L1 only if durable lookup fails
+        }
+      }
       if (existingAudit && existingAudit.status === "SUCCEEDED") {
         if (existingAudit.requestFingerprint && existingAudit.requestFingerprint !== requestFingerprint) {
           throw new IdempotencyPayloadMismatchError("Idempotency key reuse with mismatched request payload");
@@ -307,8 +342,11 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         continue;
       }
 
-      // Record state as EXECUTING in L1
-      this.auditStore.set(cacheKey, {
+      const stepStartedAtMs = Date.now();
+      const activeExecutionId = getActiveTraceContext()?.executionId;
+
+      // Record state as EXECUTING in L1 + L2
+      this.setAuditCache(cacheKey, {
         idempotencyKey,
         actionId: action.id,
         userId,
@@ -318,8 +356,38 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         workerId: this.workerId,
         leaseExpiresAt: new Date(Date.now() + 15000),
         fencingEpoch: 1,
-        timestamp: Date.now(),
+        timestamp: stepStartedAtMs,
       });
+      if (useAuditModel) {
+        try {
+          await this.auditModel.updateOne(
+            { userId, idempotencyKey },
+            {
+              $setOnInsert: {
+                userId,
+                executionId: activeExecutionId,
+                idempotencyKey,
+                actionId: action.id,
+                actionType: action.actionType,
+                domain: action.domain || "general",
+                requestFingerprint,
+                payload: action.payload || {},
+                inputs: action.payload || {},
+                workerId: this.workerId,
+                fencingEpoch: 1,
+                timestamp: stepStartedAtMs,
+              },
+              $set: {
+                status: "EXECUTING",
+                leaseExpiresAt: new Date(Date.now() + 15000),
+              },
+            },
+            { upsert: true }
+          );
+        } catch {
+          // Non-fatal if test mock lacks upsert
+        }
+      }
 
       const adapter = this.registry.get(action.actionType);
       if (!adapter) {
@@ -352,7 +420,8 @@ export class KernelCapabilityService implements IKernelCapabilityService {
           const errMsg = executionData.error?.message || executionData.error || "Action execution failed";
           const failStatus = executionData.status || "FAILED";
 
-          this.auditStore.set(cacheKey, {
+          const failDurationMs = Math.max(0, Date.now() - stepStartedAtMs);
+          this.setAuditCache(cacheKey, {
             idempotencyKey,
             actionId: action.id,
             userId,
@@ -362,6 +431,22 @@ export class KernelCapabilityService implements IKernelCapabilityService {
             error: errMsg,
             timestamp: Date.now(),
           });
+          if (useAuditModel) {
+            try {
+              await this.auditModel.updateOne(
+                { userId, idempotencyKey },
+                {
+                  $set: {
+                    status: failStatus,
+                    error: errMsg,
+                    outputs: executionData,
+                    durationMs: failDurationMs,
+                    completedAt: new Date(),
+                  },
+                }
+              );
+            } catch { }
+          }
 
           results.push({
             actionId: action.id,
@@ -380,7 +465,8 @@ export class KernelCapabilityService implements IKernelCapabilityService {
           break; // Stop batch execution
         }
 
-        this.auditStore.set(cacheKey, {
+        const successDurationMs = Math.max(0, Date.now() - stepStartedAtMs);
+        this.setAuditCache(cacheKey, {
           idempotencyKey,
           actionId: action.id,
           userId,
@@ -390,6 +476,22 @@ export class KernelCapabilityService implements IKernelCapabilityService {
           result: executionData,
           timestamp: Date.now(),
         });
+        if (useAuditModel) {
+          try {
+            await this.auditModel.updateOne(
+              { userId, idempotencyKey },
+              {
+                $set: {
+                  status: "SUCCEEDED",
+                  result: executionData,
+                  outputs: executionData,
+                  durationMs: successDurationMs,
+                  completedAt: new Date(),
+                },
+              }
+            );
+          } catch { }
+        }
 
         const targetEntity = executionData?.targetEntity || (executionData?.goalId ? {
           entityId: executionData.goalId.toString(),
@@ -903,21 +1005,56 @@ export class KernelCapabilityService implements IKernelCapabilityService {
     userId: string,
     results: KernelExecutionResult[]
   ): Promise<void> {
+    const useAuditModel = this.shouldUseDurableModel(this.auditModel);
+    const persistCompensation = async (
+      action: ActionProposal,
+      status: ActionExecutionStatus,
+      error?: string,
+      details?: string
+    ) => {
+      const scopedKey = `${userId}:${action.idempotencyKey}`;
+      const existing = this.auditStore.get(scopedKey);
+      this.setAuditCache(scopedKey, {
+        ...existing,
+        idempotencyKey: action.idempotencyKey,
+        actionId: action.id,
+        userId,
+        actionType: action.actionType,
+        status,
+        error,
+        timestamp: Date.now(),
+      });
+      if (useAuditModel) {
+        try {
+          await this.auditModel.updateOne(
+            { userId, idempotencyKey: action.idempotencyKey },
+            {
+              $set: {
+                status,
+                compensationStatus: status,
+                compensationDetails: details || error || null,
+                error: error || null,
+                compensatedAt: new Date(),
+              },
+            }
+          );
+        } catch {
+          // Non-fatal in disconnected or mock audit environments
+        }
+      }
+    };
+
     while (executedStack.length > 0) {
       const { decision, result } = executedStack.pop()!;
       const action = decision.action;
       const adapter = this.registry.get(action.actionType);
 
       if (action.reversibility === "irreversible_external") {
-        this.auditStore.set(action.idempotencyKey, {
-          idempotencyKey: action.idempotencyKey,
-          actionId: action.id,
-          userId,
-          actionType: action.actionType,
-          status: "COMPENSATION_PARTIAL_MANUAL_REVIEW_REQUIRED",
-          error: "Irreversible side effect could not be automatically rolled back",
-          timestamp: Date.now(),
-        });
+        await persistCompensation(
+          action,
+          "COMPENSATION_PARTIAL_MANUAL_REVIEW_REQUIRED",
+          "Irreversible external side effect could not be automatically rolled back"
+        );
         continue;
       }
 
@@ -925,40 +1062,25 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         try {
           const compResult = await adapter.compensate(action, result, userId);
           if (compResult.compensated) {
-            this.auditStore.set(action.idempotencyKey, {
-              idempotencyKey: action.idempotencyKey,
-              actionId: action.id,
-              userId,
-              actionType: action.actionType,
-              status: "COMPENSATED",
-              timestamp: Date.now(),
-            });
+            await persistCompensation(action, "COMPENSATED", undefined, compResult.reversalDetails);
             const matchingResult = results.find((r) => r.actionId === action.id);
             if (matchingResult) {
               matchingResult.compensated = true;
               matchingResult.status = "COMPENSATED";
             }
           } else {
-            this.auditStore.set(action.idempotencyKey, {
-              idempotencyKey: action.idempotencyKey,
-              actionId: action.id,
-              userId,
-              actionType: action.actionType,
-              status: "COMPENSATION_PARTIAL_MANUAL_REVIEW_REQUIRED",
-              error: compResult.error || "Compensation reported incomplete",
-              timestamp: Date.now(),
-            });
+            await persistCompensation(
+              action,
+              "COMPENSATION_PARTIAL_MANUAL_REVIEW_REQUIRED",
+              compResult.error || "Compensation reported incomplete"
+            );
           }
         } catch (compErr: any) {
-          this.auditStore.set(action.idempotencyKey, {
-            idempotencyKey: action.idempotencyKey,
-            actionId: action.id,
-            userId,
-            actionType: action.actionType,
-            status: "COMPENSATION_PARTIAL_MANUAL_REVIEW_REQUIRED",
-            error: `Compensation throw exception: ${compErr.message}`,
-            timestamp: Date.now(),
-          });
+          await persistCompensation(
+            action,
+            "COMPENSATION_PARTIAL_MANUAL_REVIEW_REQUIRED",
+            `Compensation threw exception: ${compErr.message}`
+          );
         }
       }
     }
@@ -986,7 +1108,7 @@ export class KernelCapabilityService implements IKernelCapabilityService {
       await Promise.all([
         (async () => {
           try {
-            const { DailyLog } = await import("../../../../../apps/web/server/db/models/DailyLog");
+            const { DailyLog } = await import("../../server/db/models/DailyLog");
             const doc: any = await DailyLog.findOne({ userId }).sort({ date: -1 }).lean();
             if (doc) {
               domainSnapshot.dailyLog = {
@@ -1013,7 +1135,7 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         })(),
         (async () => {
           try {
-            const { NutritionLog } = await import("../../../../../apps/web/server/db/models/NutritionLog");
+            const { NutritionLog } = await import("../../server/db/models/NutritionLog");
             const doc: any = await NutritionLog.findOne({ userId }).sort({ date: -1 }).lean();
             if (doc) {
               domainSnapshot.nutrition = {
@@ -1031,7 +1153,7 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         })(),
         (async () => {
           try {
-            const { WorkoutSession } = await import("../../../../../apps/web/server/db/models/WorkoutSession");
+            const { WorkoutSession } = await import("../../server/db/models/WorkoutSession");
             const docs: any[] = await WorkoutSession.find({ userId })
               .sort({ startedAt: -1, createdAt: -1 })
               .limit(5)

@@ -354,6 +354,60 @@ export const SIM_CLEANUP_MANIFEST: readonly SimCleanupManifestEntry[] = [
     ],
   },
   {
+    manifestIndex: 25,
+    name: "PersonalMemory / MemorySourceRecord / MemoryEntity / MemoryEdge",
+    ownershipField: "userId: ObjectId | String",
+    models: (m) => [
+      {
+        label: "PersonalMemory",
+        model: m.PersonalMemory,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+      {
+        label: "MemorySourceRecord",
+        model: m.MemorySourceRecord,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+      {
+        label: "MemoryEntity",
+        model: m.MemoryEntity,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+      {
+        label: "MemoryEdge",
+        model: m.MemoryEdge,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+    ],
+  },
+  {
+    manifestIndex: 26,
+    name: "PendingApproval / ExecutionTraceRecord / ActionAuditRecord / ReplaySnapshot",
+    ownershipField: "userId: String",
+    models: (m) => [
+      {
+        label: "PendingApproval",
+        model: m.PendingApproval,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+      {
+        label: "ExecutionTraceRecord",
+        model: m.ExecutionTraceRecord,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+      {
+        label: "ActionAuditRecord",
+        model: m.ActionAuditRecord,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+      {
+        label: "ReplaySnapshot",
+        model: m.ReplaySnapshot,
+        buildFilter: (c) => ({ userId: c.uidMatch }),
+      },
+    ],
+  },
+  {
     manifestIndex: 1,
     name: "User",
     ownershipField: "_id: ObjectId, simulationRunId: String",

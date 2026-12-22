@@ -29,9 +29,55 @@ export class MemoryEvidenceConsumer implements ICanonicalConsumer {
   ];
 
   private repository: MemoryRepository;
+  private sourceRecordModel?: mongoose.Model<any>;
+  private personalMemoryModel?: mongoose.Model<any>;
+  private entityModel?: mongoose.Model<any>;
+  private edgeModel?: mongoose.Model<any>;
 
-  constructor(repository?: MemoryRepository) {
-    this.repository = repository || MemoryRepository.getInstance();
+  constructor(
+    repositoryOrOptions?:
+      | MemoryRepository
+      | {
+          repository?: MemoryRepository;
+          sourceRecordModel?: mongoose.Model<any>;
+          personalMemoryModel?: mongoose.Model<any>;
+          entityModel?: mongoose.Model<any>;
+          edgeModel?: mongoose.Model<any>;
+        }
+  ) {
+    if (
+      repositoryOrOptions &&
+      typeof (repositoryOrOptions as MemoryRepository).createMemory === "function"
+    ) {
+      this.repository = repositoryOrOptions as MemoryRepository;
+    } else {
+      const opts = (repositoryOrOptions || {}) as {
+        repository?: MemoryRepository;
+        sourceRecordModel?: mongoose.Model<any>;
+        personalMemoryModel?: mongoose.Model<any>;
+        entityModel?: mongoose.Model<any>;
+        edgeModel?: mongoose.Model<any>;
+      };
+      this.repository = opts.repository || MemoryRepository.getInstance();
+      this.sourceRecordModel = opts.sourceRecordModel;
+      this.personalMemoryModel = opts.personalMemoryModel;
+      this.entityModel = opts.entityModel;
+      this.edgeModel = opts.edgeModel;
+    }
+  }
+
+  public getInjectedModels(): {
+    sourceRecordModel?: mongoose.Model<any>;
+    personalMemoryModel?: mongoose.Model<any>;
+    entityModel?: mongoose.Model<any>;
+    edgeModel?: mongoose.Model<any>;
+  } {
+    return {
+      sourceRecordModel: this.sourceRecordModel,
+      personalMemoryModel: this.personalMemoryModel,
+      entityModel: this.entityModel,
+      edgeModel: this.edgeModel,
+    };
   }
 
   private async archiveSourceRecord(params: {
@@ -41,28 +87,30 @@ export class MemoryEvidenceConsumer implements ICanonicalConsumer {
     excerpt: string;
     occurredAtMs: number;
   }): Promise<string | undefined> {
-    if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+    const model: any =
+      this.sourceRecordModel ||
+      (mongoose.connection && mongoose.connection.readyState === 1
+        ? (await import("../../server/db/models/MemorySourceRecord")).MemorySourceRecord
+        : undefined);
+    if (!model) {
       return undefined;
     }
     if (!mongoose.Types.ObjectId.isValid(params.userId)) {
       return undefined;
     }
     try {
-      const { MemorySourceRecord } = await import(
-        "../../../../../apps/web/server/db/models/MemorySourceRecord"
-      );
       const contentHash = sha256Lower(params.excerpt);
-      const existing = await MemorySourceRecord.findOne({
+      const existing = await model.findOne({
         userId: new mongoose.Types.ObjectId(params.userId),
         sourceKind: params.sourceKind,
         sourceRefId: params.sourceRefId,
         contentHash,
       }).lean();
       if (existing) {
-        return existing.sourceRecordId;
+        return (existing as any).sourceRecordId;
       }
       const sourceRecordId = generateId("msrc");
-      await MemorySourceRecord.create({
+      await model.create({
         sourceRecordId,
         userId: new mongoose.Types.ObjectId(params.userId),
         sourceKind: params.sourceKind,

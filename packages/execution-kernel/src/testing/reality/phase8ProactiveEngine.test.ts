@@ -8,7 +8,6 @@ import { AutonomyPolicyManager } from "../../proactive/AutonomyPolicyManager";
 import { InterruptionCostEvaluator } from "../../proactive/InterruptionCostEvaluator";
 import { NotificationFatigueFilter } from "../../proactive/NotificationFatigueFilter";
 import { ProactivePolicyDaemon } from "../../proactive/ProactivePolicyDaemon";
-import { ProactiveEngine } from "../../proactive/ProactiveEngine";
 import { IProactiveCandidate } from "../../proactive/contracts/ProactiveContracts";
 import { ILifeContextProjection } from "../../worldv2/contracts/LifeContextProjectionContracts";
 import { ProactiveActionLogModel } from "../../../../../apps/web/server/db/models/ProactiveActionLogModel";
@@ -271,9 +270,8 @@ test("PHASE 8: Proactive Intelligence & Policy Engine Suite", async (suite) => {
     assert.equal(evalRestored.circuitBreakerTripped, false);
   });
 
-  await suite.test("PROACT-05: Proactive Engine & Daemon Pipeline Execution", async () => {
-    const engine = ProactiveEngine.getInstance();
-    const daemon = engine.getDaemon();
+  await suite.test("PROACT-05: Proactive Policy Daemon Pipeline Execution", async () => {
+    const daemon = ProactivePolicyDaemon.getInstance();
     NotificationFatigueFilter.getInstance().clearHistory(testUserId);
 
     // Mock life projection with sleep debt and dense meetings
@@ -320,7 +318,7 @@ test("PHASE 8: Proactive Intelligence & Policy Engine Suite", async (suite) => {
     const testNow = new Date("2026-10-04T14:00:00Z").getTime();
 
     // Run proactive pipeline with L4 autonomy setting
-    const report = await engine.evaluateProactivePipeline(testUserId, mockProjection, "L4", testNow);
+    const report = await daemon.evaluateUserProactivity(testUserId, mockProjection, "L4", testNow);
 
     assert.equal(report.userId, testUserId);
     assert.ok(report.candidatesGenerated.length >= 2, `Expected candidates generated, got ${report.candidatesGenerated.length}`);

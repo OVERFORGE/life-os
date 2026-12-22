@@ -2,7 +2,7 @@ import { ExecutionEventLedger } from "../workspace/ExecutionEventLedger";
 import { DeterministicReplayEngine } from "../observability/DeterministicReplayEngine";
 import { StoredActionAudit } from "../kernel/KernelCapabilityService";
 import { ExecutionWorkspace } from "../workspace/ExecutionWorkspace";
-import { archiveEvidenceRecord } from "../../../../../apps/web/server/db/models/ExecutionEvidenceRecordModel";
+import { archiveEvidenceRecord } from "../../server/db/models/ExecutionEvidenceRecordModel";
 import { WorkflowExecutionGraph } from "../graph/WorkflowExecutionGraph";
 import {
   ResourceReservation,
