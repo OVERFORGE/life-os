@@ -9,6 +9,7 @@
  * - Outbox dispatcher integration hook
  */
 
+import mongoose from "mongoose";
 import {
   ICanonicalEventEnvelope,
   CanonicalEventCategory,
@@ -135,6 +136,15 @@ export class ConsumerRegistry {
         typeof envMeta.traceId === "string" && envMeta.traceId.trim()
           ? envMeta.traceId.trim()
           : undefined;
+      const isIsolatedLedgerDb = Boolean(
+        this.ledgerModel?.db &&
+        mongoose.connection &&
+        this.ledgerModel.db !== mongoose.connection
+      );
+      const isSimEnvelope =
+        isIsolatedLedgerDb ||
+        envMeta.environment === "simulation" ||
+        String(envelope.source || "").startsWith("sim.");
       const consumerTraceCtx = createTraceContext({
         parentTraceId,
         requestId:
@@ -146,7 +156,12 @@ export class ConsumerRegistry {
             ? envMeta.executionId.trim()
             : generateId("exec"),
         userId: String(envelope.userId || "unknown"),
-        surface: "outbox_consumer",
+        surface: isSimEnvelope ? "simulation" : "outbox_consumer",
+        environment: isSimEnvelope
+          ? "simulation"
+          : (typeof envMeta.environment === "string" && envMeta.environment.trim()
+              ? envMeta.environment.trim()
+              : "production"),
       });
 
       try {
