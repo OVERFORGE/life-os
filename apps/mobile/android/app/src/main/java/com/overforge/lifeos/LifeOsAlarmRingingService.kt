@@ -85,6 +85,7 @@ class LifeOsAlarmRingingService : Service() {
                 ).apply {
                     description = "Smart alarms scheduled by Aven"
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
                     setSound(null, null)
                 }
                 nm.createNotificationChannel(ch)

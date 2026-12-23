@@ -32,6 +32,14 @@ export interface SystemAlarmTone {
   uri: string;
 }
 
+export interface AlarmPermissionStatus {
+  exactAlarm: boolean;
+  fullScreenIntent: boolean;
+  batteryUnrestricted: boolean;
+  activityRecognition: boolean;
+  passiveSleepActive: boolean;
+}
+
 const alarmBridge = NativeModules.LifeOsAlarmBridge as
   | {
       syncAlarms?: (alarmsJson: string) => Promise<string[]>;
@@ -39,14 +47,73 @@ const alarmBridge = NativeModules.LifeOsAlarmBridge as
       cancelPostDismissCheckin?: () => Promise<boolean>;
       canScheduleExactAlarms?: () => Promise<boolean>;
       openExactAlarmSettings?: () => Promise<boolean>;
+      getAlarmPermissionStatus?: () => Promise<AlarmPermissionStatus>;
+      openFullScreenIntentSettings?: () => Promise<boolean>;
+      openBatteryOptimizationSettings?: () => Promise<boolean>;
+      setApiBaseUrl?: (url: string) => Promise<boolean>;
+      enablePassiveSleepDetection?: () => Promise<boolean>;
       listSystemAlarmTones?: () => Promise<SystemAlarmTone[]>;
       previewAlarmTone?: (uri: string | null) => Promise<boolean>;
       stopPreviewTone?: () => Promise<boolean>;
     }
   | undefined;
 
+export async function getAlarmPermissionStatus(): Promise<AlarmPermissionStatus> {
+  const allOk: AlarmPermissionStatus = {
+    exactAlarm: true,
+    fullScreenIntent: true,
+    batteryUnrestricted: true,
+    activityRecognition: true,
+    passiveSleepActive: false,
+  };
+  if (Platform.OS !== 'android' || !alarmBridge?.getAlarmPermissionStatus) return allOk;
+  try {
+    return await alarmBridge.getAlarmPermissionStatus();
+  } catch {
+    return allOk;
+  }
+}
+
+export async function openFullScreenIntentSettings(): Promise<void> {
+  if (Platform.OS === 'android' && alarmBridge?.openFullScreenIntentSettings) {
+    await alarmBridge.openFullScreenIntentSettings().catch(() => {});
+  }
+}
+
+export async function openBatteryOptimizationSettings(): Promise<void> {
+  if (Platform.OS === 'android' && alarmBridge?.openBatteryOptimizationSettings) {
+    await alarmBridge.openBatteryOptimizationSettings().catch(() => {});
+  }
+}
+
+export async function setNativeApiBaseUrl(url: string): Promise<void> {
+  if (Platform.OS === 'android' && alarmBridge?.setApiBaseUrl && url) {
+    await alarmBridge.setApiBaseUrl(url).catch(() => {});
+  }
+}
+
+export async function enablePassiveSleepDetection(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !alarmBridge?.enablePassiveSleepDetection) return false;
+  try {
+    return Boolean(await alarmBridge.enablePassiveSleepDetection());
+  } catch {
+    return false;
+  }
+}
+
 export async function syncAlarmsFromServer(): Promise<MobileAlarmItem[]> {
   try {
+    if (Platform.OS === 'android') {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { API_URL } = require('../utils/api') as { API_URL?: string };
+        if (API_URL) {
+          void setNativeApiBaseUrl(API_URL.replace(/\/api\/?$/, ''));
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    }
     const res = await apiClient.get<{ data?: { alarms?: MobileAlarmItem[] }; alarms?: MobileAlarmItem[] }>('/alarms');
     const alarms = res?.data?.alarms ?? res?.alarms ?? [];
 

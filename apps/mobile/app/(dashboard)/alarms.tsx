@@ -35,11 +35,16 @@ import { apiClient } from '../../utils/apiClient';
 import {
   canScheduleExactAlarms,
   cancelLocalAlarm,
+  enablePassiveSleepDetection,
+  getAlarmPermissionStatus,
   listSystemAlarmTones,
+  openBatteryOptimizationSettings,
   openExactAlarmSettings,
+  openFullScreenIntentSettings,
   previewAlarmTone,
   stopPreviewTone,
   syncAlarmsFromServer,
+  type AlarmPermissionStatus,
   type MobileAlarmItem,
   type SystemAlarmTone,
 } from '../../services/AlarmSyncService';
@@ -93,6 +98,13 @@ export default function AlarmsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [exactAllowed, setExactAllowed] = useState(true);
+  const [permStatus, setPermStatus] = useState<AlarmPermissionStatus>({
+    exactAlarm: true,
+    fullScreenIntent: true,
+    batteryUnrestricted: true,
+    activityRecognition: true,
+    passiveSleepActive: false,
+  });
 
   // Editor state
   const [editorVisible, setEditorVisible] = useState(false);
@@ -121,12 +133,14 @@ export default function AlarmsScreen() {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const [list, exact] = await Promise.all([
+      const [list, exact, perms] = await Promise.all([
         syncAlarmsFromServer(),
         canScheduleExactAlarms(),
+        getAlarmPermissionStatus(),
       ]);
       setAlarms(list);
       setExactAllowed(exact);
+      setPermStatus(perms);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -307,16 +321,65 @@ export default function AlarmsScreen() {
           />
         }
       >
-        {!exactAllowed && (
+        {Platform.OS === 'android' &&
+          (!exactAllowed || !permStatus.fullScreenIntent || !permStatus.batteryUnrestricted) && (
+            <View style={styles.permissionCard}>
+              <Text style={styles.permissionTitle}>Enable reliable alarms</Text>
+              <Text style={styles.permissionBody}>
+                Android 14+ blocks background alarms until these permissions are turned on once.
+              </Text>
+              <View style={{ marginTop: 10, gap: 8 }}>
+                {!exactAllowed && (
+                  <TouchableOpacity
+                    style={styles.permActionRow}
+                    onPress={() => void openExactAlarmSettings()}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.permActionLabel}>Alarms &amp; reminders (Exact timing)</Text>
+                    <Text style={styles.permActionCta}>Allow</Text>
+                  </TouchableOpacity>
+                )}
+                {!permStatus.fullScreenIntent && (
+                  <TouchableOpacity
+                    style={styles.permActionRow}
+                    onPress={() => void openFullScreenIntentSettings()}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.permActionLabel}>Lock-screen alarm display</Text>
+                    <Text style={styles.permActionCta}>Allow</Text>
+                  </TouchableOpacity>
+                )}
+                {!permStatus.batteryUnrestricted && (
+                  <TouchableOpacity
+                    style={styles.permActionRow}
+                    onPress={() => void openBatteryOptimizationSettings()}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.permActionLabel}>Unrestricted battery (Prevents Doze delay)</Text>
+                    <Text style={styles.permActionCta}>Allow</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+          )}
+        {Platform.OS === 'android' && !permStatus.passiveSleepActive && (
           <TouchableOpacity
-            style={styles.permissionCard}
-            onPress={() => void openExactAlarmSettings()}
+            style={styles.sleepSetupCard}
+            onPress={async () => {
+              const ok = await enablePassiveSleepDetection();
+              if (ok) {
+                setPermStatus((p) => ({ ...p, passiveSleepActive: true, activityRecognition: true }));
+              }
+            }}
             activeOpacity={0.85}
           >
-            <Text style={styles.permissionTitle}>Allow exact alarms on Android</Text>
-            <Text style={styles.permissionBody}>
-              Tap to enable &ldquo;Alarms &amp; reminders&rdquo; so Aven can ring reliably while your phone is locked.
-            </Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sleepSetupTitle}>Auto sleep &amp; wake detection</Text>
+              <Text style={styles.sleepSetupBody}>
+                Uses Android Sleep API + morning unlock so you never have to log sleep duration manually.
+              </Text>
+            </View>
+            <Text style={styles.permActionCta}>Enable</Text>
           </TouchableOpacity>
         )}
 
@@ -757,6 +820,51 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 4,
     lineHeight: 17,
+  },
+  permActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#1E1A14',
+    borderWidth: 1,
+    borderColor: '#3A3122',
+  },
+  permActionLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#F5E6C8',
+    flex: 1,
+    paddingRight: 8,
+  },
+  permActionCta: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: darkTheme.colors.brand.primary,
+  },
+  sleepSetupCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 14,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#141716',
+    borderWidth: 1,
+    borderColor: '#25312B',
+  },
+  sleepSetupTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#E5EFE9',
+  },
+  sleepSetupBody: {
+    marginTop: 3,
+    fontSize: 12,
+    lineHeight: 16,
+    color: '#9EB3A7',
   },
   avenBanner: {
     flexDirection: 'row',

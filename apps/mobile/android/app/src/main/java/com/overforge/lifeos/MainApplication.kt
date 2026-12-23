@@ -37,6 +37,12 @@ class MainApplication : Application(), ReactApplication {
     }
     loadReactNative(this)
     ApplicationLifecycleDispatcher.onApplicationCreate(this)
+    try {
+      LifeOsBackgroundSyncWorker.ensurePeriodicSync(this)
+      LifeOsSleepDetector.initialize(this)
+    } catch (_: Throwable) {
+      // Non-fatal init safeguard
+    }
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

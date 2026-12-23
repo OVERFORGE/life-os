@@ -1265,6 +1265,10 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
 
     const preservePastHistory = p.preservePastHistory !== false;
     const rawTargetId = p.seriesId || proposal.targetEntityId;
+    const explicitSeriesIds: string[] = Array.isArray(p.seriesIds)
+      ? p.seriesIds.map((id: any) => String(id)).filter((id: string) => id.startsWith("ser_"))
+      : [];
+    const matchAll = Boolean(p.matchAll);
     const rawTitle = p.title ? String(p.title).trim() : "";
 
     let resolvedSeriesId: string | undefined =
@@ -1272,6 +1276,7 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
     let resolvedTitle = rawTitle;
     let previousSeriesStatus = "ACTIVE";
     let previousEffectiveEndDate: string | undefined = undefined;
+    let archivedSeriesIds: string[] = [];
     let cancelledOccurrenceIds: string[] = [];
     let affectedDates: string[] = [effectiveFromDate];
 
@@ -1287,27 +1292,42 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
         (await import("../../events/persistence/OutboxStorageService")).OutboxStorageService.getInstance();
 
       const userObjId = mongoose.isValidObjectId(userId) ? new mongoose.Types.ObjectId(userId) : userId;
-      let seriesDoc: any = null;
+      let seriesDocs: any[] = [];
 
-      if (resolvedSeriesId) {
-        seriesDoc = await TemporalSeriesTemplate.findOne({
+      if (explicitSeriesIds.length > 0) {
+        seriesDocs = await TemporalSeriesTemplate.find({
           userId: { $in: [userId, userObjId] },
-          seriesId: resolvedSeriesId,
+          seriesId: { $in: explicitSeriesIds },
         });
-      } else if (rawTitle) {
+      } else if (matchAll && rawTitle) {
         const escaped = rawTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        seriesDoc = await TemporalSeriesTemplate.findOne({
+        seriesDocs = await TemporalSeriesTemplate.find({
           userId: { $in: [userId, userObjId] },
           status: "ACTIVE",
           title: { $regex: escaped, $options: "i" },
         });
+      } else if (resolvedSeriesId) {
+        const single = await TemporalSeriesTemplate.findOne({
+          userId: { $in: [userId, userObjId] },
+          seriesId: resolvedSeriesId,
+        });
+        if (single) seriesDocs = [single];
+      } else if (rawTitle) {
+        const escaped = rawTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const single = await TemporalSeriesTemplate.findOne({
+          userId: { $in: [userId, userObjId] },
+          status: "ACTIVE",
+          title: { $regex: escaped, $options: "i" },
+        });
+        if (single) seriesDocs = [single];
       }
 
-      if (seriesDoc) {
-        resolvedSeriesId = seriesDoc.seriesId;
-        resolvedTitle = seriesDoc.title || resolvedTitle;
-        previousSeriesStatus = seriesDoc.status || "ACTIVE";
-        previousEffectiveEndDate = seriesDoc.recurrence?.effectiveEndDate;
+      if (seriesDocs.length > 0) {
+        const primaryDoc = seriesDocs[0];
+        resolvedSeriesId = primaryDoc.seriesId;
+        resolvedTitle = primaryDoc.title || resolvedTitle;
+        previousSeriesStatus = primaryDoc.status || "ACTIVE";
+        previousEffectiveEndDate = primaryDoc.recurrence?.effectiveEndDate;
 
         // Compute day before effectiveFromDate for clean effectiveEndDate boundary
         const [ey, em, ed] = effectiveFromDate.split("-").map(Number);
@@ -1315,48 +1335,53 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
           .toISOString()
           .slice(0, 10);
 
-        const currentVersion = seriesDoc.version || 0;
-        const nextVersion = currentVersion + 1;
-        await outboxService.persistWithStandaloneFencing({
-          userId: String(userId),
-          aggregateModel: TemporalSeriesTemplate,
-          aggregateId: String(seriesDoc._id),
-          clientMutationId: `mut_del_series_${seriesDoc._id}_${Date.now()}`,
-          diffHash: `diff_del_series_${seriesDoc._id}_${nextVersion}`,
-          expectedVersion: currentVersion,
-          fencingEpoch: seriesDoc.mutationEpoch || 0,
-          domainUpdates: {
-            status: "ARCHIVED",
-            "recurrence.effectiveEndDate": preservePastHistory ? dayBefore : undefined,
-            updatedAt: new Date(),
-          },
-          eventDrafts: [
-            {
-              userId: String(userId),
-              category: "DOMAIN_EVENT",
-              type: "domain.temporal.series_archived",
-              aggregateId: String(seriesDoc._id),
-              aggregateType: "TemporalSeriesTemplate",
-              source: "TemporalActionAdapters:DeleteTemporalSeriesAdapter",
-              payload: {
-                seriesId: resolvedSeriesId,
-                title: resolvedTitle,
-                effectiveFromDate,
-                preservePastHistory,
-              },
+        for (const sDoc of seriesDocs) {
+          archivedSeriesIds.push(sDoc.seriesId);
+          const currentVersion = sDoc.version || 0;
+          const nextVersion = currentVersion + 1;
+          await outboxService.persistWithStandaloneFencing({
+            userId: String(userId),
+            aggregateModel: TemporalSeriesTemplate,
+            aggregateId: String(sDoc._id),
+            clientMutationId: `mut_del_series_${sDoc._id}_${Date.now()}`,
+            diffHash: `diff_del_series_${sDoc._id}_${nextVersion}`,
+            expectedVersion: currentVersion,
+            fencingEpoch: sDoc.mutationEpoch || 0,
+            domainUpdates: {
+              status: "ARCHIVED",
+              "recurrence.effectiveEndDate": preservePastHistory ? dayBefore : undefined,
+              updatedAt: new Date(),
             },
-          ],
-          isDeletion: true,
-        });
+            eventDrafts: [
+              {
+                userId: String(userId),
+                category: "DOMAIN_EVENT",
+                type: "domain.temporal.series_archived",
+                aggregateId: String(sDoc._id),
+                aggregateType: "TemporalSeriesTemplate",
+                source: "TemporalActionAdapters:DeleteTemporalSeriesAdapter",
+                payload: {
+                  seriesId: sDoc.seriesId,
+                  title: sDoc.title || resolvedTitle,
+                  effectiveFromDate,
+                  preservePastHistory,
+                },
+              },
+            ],
+            isDeletion: true,
+          });
+        }
       }
 
-      // Cancel all upcoming scheduled concrete occurrences belonging to this series (or matching title)
+      // Cancel all upcoming scheduled concrete occurrences belonging to archived series (or matching title)
       const occFilter: any = {
         userId: { $in: [userId, userObjId] },
         status: "SCHEDULED",
         dateOnly: { $gte: effectiveFromDate },
       };
-      if (resolvedSeriesId) {
+      if (archivedSeriesIds.length > 1) {
+        occFilter.seriesId = { $in: archivedSeriesIds };
+      } else if (resolvedSeriesId) {
         occFilter.seriesId = resolvedSeriesId;
       } else if (resolvedTitle) {
         const escaped = resolvedTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1381,7 +1406,7 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
         );
       }
 
-      if (!seriesDoc && futureOccs.length === 0) {
+      if (seriesDocs.length === 0 && futureOccs.length === 0) {
         throw new Error(
           `[NOT_FOUND]: No active recurring series or upcoming schedule blocks found matching '${resolvedTitle || rawTargetId}'`
         );
@@ -1401,6 +1426,8 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
     return {
       success: true,
       seriesId: resolvedSeriesId,
+      archivedSeriesIds,
+      archivedSeriesCount: archivedSeriesIds.length,
       title: resolvedTitle || "Recurring Schedule",
       effectiveFromDate,
       preservePastHistory,
@@ -1427,17 +1454,23 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
       this.deps?.occurrenceModel ||
       (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
 
-    const seriesId = previousResult?.seriesId || proposal.payload?.seriesId;
-    if (seriesId) {
-      await TemporalSeriesTemplate.updateOne(
-        { userId, seriesId },
-        {
-          $set: {
-            status: previousResult?.previousSeriesStatus || "ACTIVE",
-            "recurrence.effectiveEndDate": previousResult?.previousEffectiveEndDate,
-          },
+    const restoredIds: string[] = Array.isArray(previousResult?.archivedSeriesIds) && previousResult.archivedSeriesIds.length > 0
+      ? previousResult.archivedSeriesIds
+      : (previousResult?.seriesId || proposal.payload?.seriesId ? [previousResult?.seriesId || proposal.payload?.seriesId] : []);
+    if (restoredIds.length > 0) {
+      const restoreUpdate = {
+        $set: {
+          status: previousResult?.previousSeriesStatus || "ACTIVE",
+          "recurrence.effectiveEndDate": previousResult?.previousEffectiveEndDate,
+        },
+      };
+      if (typeof TemporalSeriesTemplate.updateMany === "function" && restoredIds.length > 1) {
+        await TemporalSeriesTemplate.updateMany({ userId, seriesId: { $in: restoredIds } }, restoreUpdate);
+      } else {
+        for (const sid of restoredIds) {
+          await TemporalSeriesTemplate.updateOne({ userId, seriesId: sid }, restoreUpdate);
         }
-      );
+      }
     }
 
     const occIds: string[] = previousResult?.cancelledOccurrenceIds || [];
@@ -1450,7 +1483,7 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
 
     return {
       compensated: true,
-      reversalDetails: `Restored series ${seriesId || ""} and ${occIds.length} occurrence(s)`,
+      reversalDetails: `Restored ${restoredIds.length} series and ${occIds.length} occurrence(s)`,
     };
   }
 }
@@ -1556,9 +1589,36 @@ export class CancelScheduleRangeAdapter implements IKernelActionAdapter {
       const [ey, em, ed] = endDate.split("-").map(Number);
       const startMs = Date.UTC(sy, (sm || 1) - 1, sd || 1);
       const endMs = Date.UTC(ey, (em || 1) - 1, ed || 1);
+      const spanDays = Math.round((endMs - startMs) / 86_400_000);
+      const todayIso = new Intl.DateTimeFormat("en-CA", {
+        timeZone: effectiveTz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      const dayBeforeStart = new Date(startMs - 86_400_000).toISOString().slice(0, 10);
 
       for (const ser of seriesList) {
         const serDays: number[] = ser.recurrence?.daysOfWeek || [];
+        // When cancelling a long-horizon range (>= 90 days) covering all days of a series,
+        // archive/end-date the series template so virtual projection stops permanently.
+        if (targetStatus === "CANCELLED" && spanDays >= 90) {
+          const coversAllDays =
+            !filterDays ||
+            (serDays.length > 0 && serDays.every((d: number) => filterDays.includes(Number(d))));
+          if (coversAllDays) {
+            await TemporalSeriesTemplate.updateOne(
+              { _id: ser._id },
+              {
+                $set: {
+                  ...(startDate <= todayIso ? { status: "ARCHIVED" } : {}),
+                  "recurrence.effectiveEndDate": dayBeforeStart,
+                  updatedAt: new Date(),
+                },
+              }
+            );
+          }
+        }
         for (let cur = startMs; cur <= endMs; cur += 86400000) {
           const dt = new Date(cur);
           const dateIso = dt.toISOString().slice(0, 10);

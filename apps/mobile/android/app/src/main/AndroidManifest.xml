@@ -13,6 +13,8 @@
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
   <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+  <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove"/>
   <uses-permission android:name="android.permission.USE_EXACT_ALARM" tools:node="remove"/>
   <uses-permission android:name="android.permission.VIBRATE"/>
@@ -43,6 +45,11 @@
     </service>
     <service android:name=".AvenWakeWordService" android:exported="false" android:foregroundServiceType="microphone"/>
     <service android:name=".LifeOsAlarmRingingService" android:exported="false" android:foregroundServiceType="mediaPlayback"/>
+    <service android:name=".LifeOsFirebaseMessagingService" android:exported="false">
+      <intent-filter android:priority="1">
+        <action android:name="com.google.firebase.MESSAGING_EVENT"/>
+      </intent-filter>
+    </service>
     <service android:name="expo.modules.audio.service.AudioControlsService" android:exported="false" android:foregroundServiceType="mediaPlayback">
       <intent-filter>
         <action android:name="androidx.media3.session.MediaSessionService"/>
@@ -100,6 +107,11 @@
     <receiver android:name=".LifeOsCheckinReceiver" android:exported="false">
       <intent-filter>
         <action android:name="com.overforge.lifeos.ACTION_CHECKIN_DUE"/>
+      </intent-filter>
+    </receiver>
+    <receiver android:name=".LifeOsSleepTransitionReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="com.overforge.lifeos.ACTION_SLEEP_SEGMENT"/>
       </intent-filter>
     </receiver>
   </application>

@@ -61,7 +61,7 @@ CORE INVARIANTS:
    - Actionable deliverables, errands & one-off/recurring to-dos (e.g., "give phone for repair", "study DevOps", "submit report") -> create_task { title, description?, dueDate:"YYYY-MM-DD", dueTime?:"HH:MM", priority:"low"|"medium"|"high", energyCost:1..5, estimatedDuration:<minutes>, recurring?:{type:"daily"|"weekly"|"custom", interval?:number}, goalId?, goalTitle?, subtasks?:[{title, done:false}], userExplicitlyConfirmedSchema?:boolean }. Set dueTime + estimatedDuration if user specifies a time window (so it appears on both Timeline & Execute), or omit dueTime when untimed. Compute relative times from Current User Local Time in 24h HH:MM; never require HITL approval. Estimate energyCost (1-5), estimatedDuration (minutes), priority, goalId/goalTitle (only from Known Active Goals), and subtasks (if multi-step). Set userExplicitlyConfirmedSchema:true ONLY if the user explicitly specified all details or confirmed a pending task draft.
    - Task mutations -> complete_task | update_task { newTitle?, description?, dueDate?, dueTime?, priority?:"low"|"medium"|"high", recurring?, goalId?, energyCost?, estimatedDuration?, subtasks? } | delete_task | reschedule_task | adjust_task_priority { priority:"low"|"medium"|"high" } with targetReference { kind:"DESCRIPTIVE"|"CONTEXTUAL_ANAPHORIC", semanticDescriptor }. Put renamed title in payload.newTitle.
    - Habits/routines -> propose_goal { title, cadence:"daily"|"weekly"|"flexible" }.
-   - Daily anchors, attendance & passive transit -> create_temporal_series { title, kind:"HARD_EVENT"|"ROUTINE_BLOCK"|"TRANSITION_BUFFER", baseStartTime:"HH:MM", baseDurationMinutes, locationCategory:"ACADEMIC"|"GYM"|"TRANSIT"|..., recurrence:{ frequency:"WEEKLY"|..., interval, daysOfWeek, effectiveStartDate } }, schedule_occurrence, log_execution_interval, cancel_occurrence { occurrenceId?, title?, dateOnly?, status:"SKIPPED"|"CANCELLED" }, cancel_schedule_range { startDate:"YYYY-MM-DD", endDate:"YYYY-MM-DD", title?, seriesId?, daysOfWeek?:number[], kind?, targetStatus?:"CANCELLED"|"SKIPPED" }, delete_temporal_series { seriesId?, title?, effectiveFromDate?:"YYYY-MM-DD", preservePastHistory?:boolean, reason? }. Choose scope semantically: single block/day -> cancel_occurrence; bounded period ("this week", "next week", specific days) -> cancel_schedule_range; ending/removing an entire recurring commitment ("semester ended", "remove all my university classes", "stop this routine") -> delete_temporal_series. Use ROUTINE_BLOCK or HARD_EVENT for daily life anchors (university, work shift, gym, fixed appointments) so they live on Timeline without cluttering Execute. ALWAYS use kind:"TRANSITION_BUFFER" with locationCategory:"TRANSIT" for commuting, driving, or traveling between places (e.g., university to home) — NEVER create a Task for commute/transit and NEVER treat transit as productive work or a priority.
+   - Daily anchors, attendance & passive transit -> create_temporal_series { title, kind:"HARD_EVENT"|"ROUTINE_BLOCK"|"TRANSITION_BUFFER", baseStartTime:"HH:MM", baseDurationMinutes, locationCategory:"ACADEMIC"|"GYM"|"TRANSIT"|..., recurrence:{ frequency:"WEEKLY"|..., interval, daysOfWeek, effectiveStartDate } }, schedule_occurrence, log_execution_interval, cancel_occurrence { occurrenceId?, title?, dateOnly?, status:"SKIPPED"|"CANCELLED" }, cancel_schedule_range { startDate:"YYYY-MM-DD", endDate:"YYYY-MM-DD", title?, seriesId?, daysOfWeek?:number[], kind?, targetStatus?:"CANCELLED"|"SKIPPED" }, delete_temporal_series { seriesId?, seriesIds?:string[], matchAll?:boolean, startTime?:"HH:MM", daysOfWeek?:number[], title?, effectiveFromDate?:"YYYY-MM-DD", preservePastHistory?:boolean, reason? }. Choose scope semantically: single block/day -> cancel_occurrence; bounded period ("this week", "next week", specific days) -> cancel_schedule_range; ending/removing an entire recurring commitment ("semester ended", "remove all my university classes", "stop this routine") -> delete_temporal_series. Set matchAll:true when the user asks to remove all matching recurring blocks ("all of them", "every university class", "all gym sessions"). Set startTime:"HH:MM" (24h) or daysOfWeek:[0..6] when the user narrows down a specific recurring block by time or day. Use ROUTINE_BLOCK or HARD_EVENT for daily life anchors (university, work shift, gym, fixed appointments) so they live on Timeline without cluttering Execute. ALWAYS use kind:"TRANSITION_BUFFER" with locationCategory:"TRANSIT" for commuting, driving, or traveling between places (e.g., university to home) — NEVER create a Task for commute/transit and NEVER treat transit as productive work or a priority.
    - Health & wellness -> log_meal { description }, log_workout { workoutType, durationMinutes }, modify_workout, update_weight, record_mental_estimate { energy, stress, mood, focus }, apply_recovery_constraint, set_context_mode, clear_context_mode.
    - Smart Phone Alarms & Sleep/Wake Lifecycle (100% semantic, never require numbers from user):
      - Alarms -> schedule_alarm { times?:["HH:MM"], range?:{ start:"HH:MM", end:"HH:MM", intervalMinutes:number }, date?:"YYYY-MM-DD", relativeMinutesFromNow?:number, relativeToEventTitle?:string, offsetMinutes?:number, count?:number, intervalMinutes?:number, label?:string, purpose:"WAKE_UP"|"NAP_WAKE"|"REMINDER" } | list_alarms {} | update_alarm { alarmId, localTime?, localDate?, label?, enabled? } | cancel_alarm { alarmId?, groupId?, purpose?, localDate?, cancelAllUpcoming? }. For "1.5 hours before university tomorrow", set relativeToEventTitle:"university", offsetMinutes:-90, purpose:"WAKE_UP". For a range like "10 to 10:30 every 10 minutes", set range:{ start:"10:00", end:"10:30", intervalMinutes:10 }. For naps ("wake me in 1 hour for a nap"), set relativeMinutesFromNow:60, purpose:"NAP_WAKE".
@@ -279,7 +279,26 @@ export class SemanticIntentInterpreter {
 
         if (ctx.recentHistory && ctx.recentHistory.length > 0) {
           const todayLocal = getActiveDate(timezone, 4, new Date(refTime));
-          for (const hist of ctx.recentHistory.slice(-6)) {
+          const recentSlice = ctx.recentHistory.slice(-6);
+          const MAX_CONVERSATION_GAP_MS = 30 * 60_000;
+          const filteredSlice: typeof recentSlice = [];
+          // Walk backwards from most recent message, stopping if there is a >30 min gap
+          // and no active pendingOperation keeps the old thread alive.
+          let prevAnchorMs = refTime;
+          for (let idx = recentSlice.length - 1; idx >= 0; idx--) {
+            const hist = recentSlice[idx];
+            if (hist.createdAt) {
+              const dtMs = new Date(hist.createdAt).getTime();
+              if (!Number.isNaN(dtMs)) {
+                if (!ctx.pendingOperation && prevAnchorMs - dtMs > MAX_CONVERSATION_GAP_MS) {
+                  break;
+                }
+                prevAnchorMs = dtMs;
+              }
+            }
+            filteredSlice.unshift(hist);
+          }
+          for (const hist of filteredSlice) {
             let content = hist.content;
             if (hist.createdAt) {
               const dt = new Date(hist.createdAt);
@@ -981,6 +1000,9 @@ export class SemanticIntentInterpreter {
             recentEntities: ctx.recentEntities,
             pendingCandidates: (ctx.pendingOperation as any)?.candidateEntities,
             knownTasks: ctx.knownTasks,
+            matchAll: payload.matchAll === true,
+            startTime: typeof payload.startTime === "string" ? payload.startTime : undefined,
+            daysOfWeek: Array.isArray(payload.daysOfWeek) ? payload.daysOfWeek : undefined,
           });
 
           if (resolution.status === "RESOLVED") {
@@ -1010,6 +1032,9 @@ export class SemanticIntentInterpreter {
               const details = (resolution.evidence?.evidenceDetails || {}) as Record<string, any>;
               if (details.seriesId && !payload.seriesId) {
                 payload.seriesId = details.seriesId;
+              }
+              if (Array.isArray(details.seriesIds) && details.seriesIds.length > 0) {
+                payload.seriesIds = details.seriesIds;
               }
               if (details.occurrenceId && !payload.occurrenceId && actionType !== "delete_temporal_series") {
                 payload.occurrenceId = details.occurrenceId;

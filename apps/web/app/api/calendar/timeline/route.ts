@@ -69,11 +69,10 @@ export async function GET(req: NextRequest) {
       const rangeStartMs = new Date(`${startDate}T00:00:00Z`).getTime() - 6 * 3600 * 1000;
       const rangeEndMs = new Date(`${endDate}T23:59:59Z`).getTime() + 6 * 3600 * 1000;
 
-      const [allOccurrences, allChronicles, allTasks, activeSeries] = await Promise.all([
+      const [allOccurrencesRaw, allChronicles, allTasks, activeSeries] = await Promise.all([
         TemporalOccurrence.find({
           userId,
           dateOnly: { $in: targetDays },
-          status: { $ne: "CANCELLED" },
         }).lean(),
         ExecutionChronicle.find({
           userId,
@@ -90,6 +89,22 @@ export async function GET(req: NextRequest) {
           status: "ACTIVE",
         }).lean(),
       ]);
+
+      const suppressedSeriesDayKeys = new Set<string>();
+      const suppressedTitleDayKeys = new Set<string>();
+      for (const o of allOccurrencesRaw as any[]) {
+        if (o.status === "CANCELLED" || o.status === "SKIPPED") {
+          if (o.seriesId) {
+            suppressedSeriesDayKeys.add(`${o.seriesId}|${o.dateOnly}`);
+          }
+          if (o.title) {
+            suppressedTitleDayKeys.add(`${String(o.title).toLowerCase()}|${o.dateOnly}`);
+          }
+        }
+      }
+      const allOccurrences = (allOccurrencesRaw as any[]).filter(
+        (o) => o.status !== "CANCELLED" && o.status !== "SKIPPED"
+      );
 
       const unscheduledTasks: Array<{
         id: string;
@@ -148,6 +163,10 @@ export async function GET(req: NextRequest) {
             (rec.frequency === "DAILY" || (Array.isArray(rec.daysOfWeek) && rec.daysOfWeek.includes(dayOfWeek)));
 
           if (matchesRecurrence) {
+            const isSuppressed =
+              suppressedSeriesDayKeys.has(`${series.seriesId}|${day}`) ||
+              (series.title && suppressedTitleDayKeys.has(`${String(series.title).toLowerCase()}|${day}`));
+            if (isSuppressed) continue;
             const alreadyExists = effectiveOccurrences.some(
               (o: any) =>
                 o.seriesId === series.seriesId ||
@@ -286,11 +305,22 @@ export async function GET(req: NextRequest) {
     }
 
     // ─── SINGLE DAY VIEW ───
-    const occurrences = await TemporalOccurrence.find({
+    const occurrencesRaw = await TemporalOccurrence.find({
       userId,
       dateOnly,
-      status: { $ne: "CANCELLED" },
     }).lean();
+
+    const suppressedSingleDaySeries = new Set<string>();
+    const suppressedSingleDayTitles = new Set<string>();
+    for (const o of occurrencesRaw as any[]) {
+      if (o.status === "CANCELLED" || o.status === "SKIPPED") {
+        if (o.seriesId) suppressedSingleDaySeries.add(o.seriesId);
+        if (o.title) suppressedSingleDayTitles.add(String(o.title).toLowerCase());
+      }
+    }
+    const occurrences = (occurrencesRaw as any[]).filter(
+      (o) => o.status !== "CANCELLED" && o.status !== "SKIPPED"
+    );
 
     const dayStartMs = new Date(`${dateOnly}T00:00:00Z`).getTime() - 6 * 3600 * 1000;
     const dayEndMs = new Date(`${dateOnly}T23:59:59Z`).getTime() + 6 * 3600 * 1000;
@@ -360,6 +390,10 @@ export async function GET(req: NextRequest) {
         (rec.frequency === "DAILY" || (Array.isArray(rec.daysOfWeek) && rec.daysOfWeek.includes(dayOfWeek)));
 
       if (matchesRecurrence) {
+        const isSuppressed =
+          suppressedSingleDaySeries.has(series.seriesId) ||
+          (series.title && suppressedSingleDayTitles.has(String(series.title).toLowerCase()));
+        if (isSuppressed) continue;
         const alreadyExists = effectiveOccurrences.some(
           (o: any) =>
             o.seriesId === series.seriesId ||

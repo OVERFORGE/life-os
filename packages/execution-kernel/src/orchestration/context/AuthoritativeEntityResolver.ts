@@ -22,6 +22,9 @@ export interface EntityResolutionRequest {
   pendingCandidates?: Array<{ entityId: string; displayName: string; temporalAnchor?: string }>;
   knownTasks?: Array<{ id: string; title: string }>;
   temporalFilter?: string;
+  matchAll?: boolean;
+  startTime?: string;
+  daysOfWeek?: number[];
 }
 
 export type EntityResolutionOutcome =
@@ -115,6 +118,9 @@ export class AuthoritativeEntityResolver {
           pendingCandidates: req.pendingCandidates,
           semanticDescriptor: req.semanticDescriptor,
           temporalFilter: req.temporalFilter,
+          matchAll: req.matchAll,
+          startTime: req.startTime,
+          daysOfWeek: req.daysOfWeek,
         });
       case "contact":
       case "relationship":
@@ -814,6 +820,9 @@ export class AuthoritativeEntityResolver {
       pendingCandidates?: Array<{ entityId: string; displayName: string; temporalAnchor?: string }>;
       semanticDescriptor?: string;
       temporalFilter?: string;
+      matchAll?: boolean;
+      startTime?: string;
+      daysOfWeek?: number[];
     }
   ): Promise<EntityResolutionOutcome> {
     const trimmed = (rawExpression || context?.semanticDescriptor || "").trim();
@@ -864,10 +873,123 @@ export class AuthoritativeEntityResolver {
       status: "ACTIVE",
     }).lean();
 
-    const matchedSeries = (activeSeries as any[])
+    let matchedSeries = (activeSeries as any[])
       .map((s) => ({ doc: s, score: scoreTitle(s.title, s.locationContext?.label) }))
       .filter((m) => m.score >= 0.5)
       .sort((a, b) => b.score - a.score);
+
+    // Secondary disambiguation by structured startTime if provided
+    if (matchedSeries.length > 1 && context?.startTime) {
+      const targetTime = context.startTime.trim().slice(0, 5);
+      const timeFiltered = matchedSeries.filter(
+        (m) => String(m.doc.baseStartTime || "").trim().slice(0, 5) === targetTime
+      );
+      if (timeFiltered.length > 0) {
+        matchedSeries = timeFiltered;
+      }
+    }
+
+    // Secondary disambiguation by structured daysOfWeek if provided
+    if (matchedSeries.length > 1 && Array.isArray(context?.daysOfWeek) && context.daysOfWeek.length > 0) {
+      const daySet = new Set(context.daysOfWeek.map(Number));
+      const dayFiltered = matchedSeries.filter((m) => {
+        const serDays: number[] = Array.isArray(m.doc.recurrence?.daysOfWeek)
+          ? m.doc.recurrence.daysOfWeek.map(Number)
+          : [];
+        return serDays.length === 0 || serDays.some((d) => daySet.has(d));
+      });
+      if (dayFiltered.length > 0) {
+        matchedSeries = dayFiltered;
+      }
+    }
+
+    // If caller explicitly requested all matching series (matchAll: true), resolve all of them as one bulk target
+    if (context?.matchAll && matchedSeries.length >= 1) {
+      const allSeriesIds = matchedSeries.map((m) => m.doc.seriesId);
+      const primary = matchedSeries[0].doc;
+      return {
+        status: "RESOLVED",
+        entityId: primary.seriesId,
+        title: primary.title,
+        entityType: "schedule_block",
+        evidence: {
+          status: "RESOLVED",
+          selectedEntityId: primary.seriesId,
+          selectedDisplayName: primary.title,
+          method: "AUTHORITATIVE_EXACT_MATCH",
+          confidence: matchedSeries[0].score,
+          evidenceDetails: {
+            seriesId: primary.seriesId,
+            seriesIds: allSeriesIds,
+            matchAll: true,
+            isRecurring: true,
+            daysOfWeek: primary.recurrence?.daysOfWeek || [],
+            baseStartTime: primary.baseStartTime,
+            kind: primary.kind,
+          } as any,
+        },
+      };
+    }
+
+    // Collapse exact duplicates sharing the same (title, baseStartTime, daysOfWeek)
+    if (matchedSeries.length > 1) {
+      const sig = (s: any) =>
+        `${String(s.title || "").trim().toLowerCase()}|${String(s.baseStartTime || "").trim()}|${(
+          Array.isArray(s.recurrence?.daysOfWeek) ? [...s.recurrence.daysOfWeek].sort().join(",") : ""
+        )}`;
+      const uniqueGroups = new Map<string, any[]>();
+      for (const m of matchedSeries) {
+        const key = sig(m.doc);
+        const list = uniqueGroups.get(key) || [];
+        list.push(m.doc);
+        uniqueGroups.set(key, list);
+      }
+
+      if (uniqueGroups.size === 1) {
+        const dupDocs = Array.from(uniqueGroups.values())[0];
+        const primary = dupDocs[0];
+        return {
+          status: "RESOLVED",
+          entityId: primary.seriesId,
+          title: primary.title,
+          entityType: "schedule_block",
+          evidence: {
+            status: "RESOLVED",
+            selectedEntityId: primary.seriesId,
+            selectedDisplayName: primary.title,
+            method: "AUTHORITATIVE_EXACT_MATCH",
+            confidence: matchedSeries[0].score,
+            evidenceDetails: {
+              seriesId: primary.seriesId,
+              seriesIds: dupDocs.map((d) => d.seriesId),
+              isRecurring: true,
+              daysOfWeek: primary.recurrence?.daysOfWeek || [],
+              baseStartTime: primary.baseStartTime,
+              kind: primary.kind,
+            } as any,
+          },
+        };
+      }
+
+      const dedupedRepresentative = Array.from(uniqueGroups.values()).map((g) => g[0]);
+      const candidateIds = dedupedRepresentative.map((d) => d.seriesId);
+      const candidateTitles = dedupedRepresentative.map((d) => `${d.title} (${d.baseStartTime})`);
+      return {
+        status: "AMBIGUOUS",
+        entityType: "schedule_block",
+        candidateIds,
+        candidateTitles,
+        clarificationQuestion: `I found multiple recurring schedule blocks: ${candidateTitles.join(" or ")}. Which one did you mean (or should I remove all of them)?`,
+        evidence: {
+          status: "AMBIGUOUS",
+          candidateIds,
+          candidateTitles,
+          method: "AMBIGUOUS_MULTI_CANDIDATE",
+          confidence: 0.5,
+          evidenceDetails: {},
+        },
+      };
+    }
 
     if (matchedSeries.length === 1) {
       const s = matchedSeries[0].doc;
@@ -889,26 +1011,6 @@ export class AuthoritativeEntityResolver {
             baseStartTime: s.baseStartTime,
             kind: s.kind,
           } as any,
-        },
-      };
-    }
-
-    if (matchedSeries.length > 1) {
-      const candidateIds = matchedSeries.map((m) => m.doc.seriesId);
-      const candidateTitles = matchedSeries.map((m) => `${m.doc.title} (${m.doc.baseStartTime})`);
-      return {
-        status: "AMBIGUOUS",
-        entityType: "schedule_block",
-        candidateIds,
-        candidateTitles,
-        clarificationQuestion: `I found multiple recurring schedule blocks: ${candidateTitles.join(" or ")}. Which one did you mean?`,
-        evidence: {
-          status: "AMBIGUOUS",
-          candidateIds,
-          candidateTitles,
-          method: "AMBIGUOUS_MULTI_CANDIDATE",
-          confidence: 0.5,
-          evidenceDetails: {},
         },
       };
     }

@@ -41,9 +41,16 @@ class LifeOsCheckinPopupActivity : Activity() {
     private var occurrenceId: String = ""
 
     private var energyVal = 3
-    private var stressVal = 3
+    private var stressVal = 2
     private var moodVal = 3
-    private var sleepHours = 7.0
+    private var sleepQualityVal = 3
+
+    companion object {
+        private val SLEEP_QUALITY_OPTIONS = listOf(1 to "Rough", 2 to "Light", 3 to "Okay", 4 to "Good", 5 to "Deep")
+        private val ENERGY_OPTIONS = listOf(1 to "Drained", 2 to "Low", 3 to "Steady", 4 to "Sharp", 5 to "Peak")
+        private val STRESS_OPTIONS = listOf(1 to "Calm", 2 to "Easy", 3 to "Tense", 4 to "Heavy", 5 to "Maxed")
+        private val MOOD_OPTIONS = listOf(1 to "Low", 2 to "Flat", 3 to "Okay", 4 to "Good", 5 to "Great")
+    }
 
     private val closeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -102,9 +109,9 @@ class LifeOsCheckinPopupActivity : Activity() {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#17171A"))
-            cornerRadius = dp(24).toFloat()
-            setStroke(dp(1), Color.parseColor("#2A2A32"))
+            setColor(Color.parseColor("#141417"))
+            cornerRadius = dp(22).toFloat()
+            setStroke(dp(1), Color.parseColor("#26262E"))
         }
 
         val card = LinearLayout(this).apply {
@@ -139,15 +146,30 @@ class LifeOsCheckinPopupActivity : Activity() {
 
         when (kind) {
             "MORNING_WAKE_CHECKIN" -> {
-                card.addView(buildSleepStepper())
-                card.addView(buildScaleRow("Morning Energy", energyVal) { energyVal = it })
-                card.addView(buildScaleRow("Morning Stress", stressVal) { stressVal = it })
+                val sleepSummary = LifeOsSleepDetector.getLastSleepSummary(this)
+                val autoNote = if (sleepSummary != null) {
+                    val hrs = ((sleepSummary.second - sleepSummary.first) / 3_600_000.0).coerceIn(1.0, 14.0)
+                    val h = hrs.toInt()
+                    val m = ((hrs - h) * 60).toInt()
+                    "Slept ~${h}h ${m}m · calculated automatically"
+                } else {
+                    "Sleep duration is calculated automatically from your rest window"
+                }
+                val noteTv = TextView(this).apply {
+                    text = autoNote
+                    setTextColor(Color.parseColor("#8A8A93"))
+                    textSize = 12f
+                    setPadding(0, 0, 0, dp(12))
+                }
+                card.addView(noteTv)
+                card.addView(buildScaleRow("Sleep Quality", SLEEP_QUALITY_OPTIONS, sleepQualityVal) { sleepQualityVal = it })
+                card.addView(buildScaleRow("Morning Energy", ENERGY_OPTIONS, energyVal) { energyVal = it })
                 card.addView(buildActionRow("Log Morning", "Dismiss") { submitMorning() })
             }
             "EOD_REFLECTION" -> {
-                card.addView(buildScaleRow("Day Mood", moodVal) { moodVal = it })
-                card.addView(buildScaleRow("Stress / Strain", stressVal) { stressVal = it })
-                card.addView(buildScaleRow("Evening Energy", energyVal) { energyVal = it })
+                card.addView(buildScaleRow("Day Mood", MOOD_OPTIONS, moodVal) { moodVal = it })
+                card.addView(buildScaleRow("Stress / Strain", STRESS_OPTIONS, stressVal) { stressVal = it })
+                card.addView(buildScaleRow("Evening Energy", ENERGY_OPTIONS, energyVal) { energyVal = it })
                 card.addView(buildActionRow("Wind Down", "Later") { submitEod() })
             }
             "TASK_START_PROMPT" -> {
@@ -161,8 +183,8 @@ class LifeOsCheckinPopupActivity : Activity() {
                 card.addView(buildActionRow("Start Now", "Defer 15m", onPrimary = { submitTask("start_execution") }, onSecondary = { submitTask("defer_execution") }))
             }
             else -> {
-                card.addView(buildScaleRow("Energy", energyVal) { energyVal = it })
-                card.addView(buildScaleRow("Stress", stressVal) { stressVal = it })
+                card.addView(buildScaleRow("Energy", ENERGY_OPTIONS, energyVal) { energyVal = it })
+                card.addView(buildScaleRow("Stress", STRESS_OPTIONS, stressVal) { stressVal = it })
                 card.addView(buildActionRow("Log Pulse", "Snooze 15m", onPrimary = { submitPulse("complete") }, onSecondary = { submitPulse("snooze") }))
             }
         }
@@ -178,65 +200,15 @@ class LifeOsCheckinPopupActivity : Activity() {
         setContentView(backdrop)
     }
 
-    private fun buildSleepStepper(): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12))
-        }
-        val label = TextView(this).apply {
-            text = "Sleep Hours"
-            setTextColor(Color.parseColor("#C7C5BE"))
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val valueTv = TextView(this).apply {
-            text = String.format("%.1fh", sleepHours)
-            setTextColor(Color.parseColor("#F5E6C8"))
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        val minusBtn = makeSmallPill("-") {
-            sleepHours = maxOf(1.0, sleepHours - 0.5)
-            valueTv.text = String.format("%.1fh", sleepHours)
-        }
-        val plusBtn = makeSmallPill("+") {
-            sleepHours = minOf(14.0, sleepHours + 0.5)
-            valueTv.text = String.format("%.1fh", sleepHours)
-        }
-        row.addView(label)
-        row.addView(minusBtn)
-        row.addView(valueTv)
-        row.addView(plusBtn)
-        return row
-    }
-
-    private fun makeSmallPill(txt: String, onClick: () -> Unit): TextView {
-        val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#24242A"))
-            cornerRadius = dp(10).toFloat()
-        }
-        return TextView(this).apply {
-            text = txt
-            setTextColor(Color.parseColor("#F5E6C8"))
-            textSize = 15f
-            gravity = Gravity.CENTER
-            background = bg
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun buildScaleRow(labelText: String, initial: Int, onChange: (Int) -> Unit): View {
+    private fun buildScaleRow(labelText: String, options: List<Pair<Int, String>>, initial: Int, onChange: (Int) -> Unit): View {
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, dp(12))
         }
         val lbl = TextView(this).apply {
             text = labelText
-            setTextColor(Color.parseColor("#C7C5BE"))
-            textSize = 12f
+            setTextColor(Color.parseColor("#A8A69F"))
+            textSize = 11f
             setPadding(0, 0, 0, dp(6))
         }
         wrap.addView(lbl)
@@ -244,36 +216,38 @@ class LifeOsCheckinPopupActivity : Activity() {
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val buttons = mutableListOf<TextView>()
+        val buttons = mutableListOf<Pair<Int, TextView>>()
         var current = initial
         fun refresh() {
-            buttons.forEachIndexed { idx, tv ->
-                val active = (idx + 1) == current
+            buttons.forEach { (value, tv) ->
+                val active = value == current
                 val bg = GradientDrawable().apply {
-                    setColor(Color.parseColor(if (active) "#D98B2B" else "#232329"))
+                    setColor(Color.parseColor(if (active) "#2C2115" else "#1D1D22"))
                     cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), Color.parseColor(if (active) "#D98B2B" else "#2A2A32"))
                 }
                 tv.background = bg
-                tv.setTextColor(Color.parseColor(if (active) "#111113" else "#E5E4DE"))
+                tv.setTextColor(Color.parseColor(if (active) "#F5E6C8" else "#B7B5AE"))
+                tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             }
         }
-        for (i in 1..5) {
+        options.forEachIndexed { idx, (value, label) ->
             val tv = TextView(this).apply {
-                text = "$i"
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
+                text = label
+                textSize = 11.5f
+                maxLines = 1
                 gravity = Gravity.CENTER
-                setPadding(0, dp(9), 0, dp(9))
+                setPadding(dp(4), dp(10), dp(4), dp(10))
                 val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                if (i < 5) p.marginEnd = dp(6)
+                if (idx < options.size - 1) p.marginEnd = dp(5)
                 layoutParams = p
                 setOnClickListener {
-                    current = i
-                    onChange(i)
+                    current = value
+                    onChange(value)
                     refresh()
                 }
             }
-            buttons.add(tv)
+            buttons.add(value to tv)
             btnRow.addView(tv)
         }
         refresh()
@@ -346,13 +320,17 @@ class LifeOsCheckinPopupActivity : Activity() {
     }
 
     private fun submitMorning() {
+        val sleepSummary = LifeOsSleepDetector.getLastSleepSummary(this)
         val body = JSONObject().apply {
             put("date", dateStr)
             put("slotIndex", 0)
-            put("sleepHours", sleepHours)
             put("morningEnergy", energyVal)
-            put("sleepQuality", Math.max(1, 6 - stressVal))
+            put("sleepQuality", sleepQualityVal)
             put("timezone", TimeZone.getDefault().id)
+            if (sleepSummary != null) {
+                val hrs = ((sleepSummary.second - sleepSummary.first) / 3_600_000.0).coerceIn(1.0, 14.0)
+                put("sleepHours", Math.round(hrs * 100.0) / 100.0)
+            }
         }
         postToApi("/daily-session/wake", body, dismissOnSuccess = true)
     }

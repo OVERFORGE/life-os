@@ -8,6 +8,7 @@ import {
   memorySweeperFunction,
   memoryConsolidationCronFunction,
 } from "@/lib/inngest/functions/memoryExtractionWorker";
+import { checkinPushCronFunction } from "@/lib/inngest/functions/checkinPushCron";
 import { bootstrapInngestHooks } from "@/server/inngest/bootstrapHooks";
 
 // Ensure outbox and memory post-commit hooks are registered
@@ -22,5 +23,6 @@ export const { GET, POST, PUT } = serve({
     memoryExtractionFunction,
     memorySweeperFunction,
     memoryConsolidationCronFunction,
+    checkinPushCronFunction,
   ],
 });

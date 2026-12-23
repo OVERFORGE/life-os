@@ -193,6 +193,10 @@ export interface CancelOccurrencePayload {
 
 export interface DeleteTemporalSeriesPayload {
   seriesId?: string;
+  seriesIds?: string[];
+  matchAll?: boolean;
+  startTime?: string;            // HH:MM optional disambiguator
+  daysOfWeek?: number[];         // 0=Sun .. 6=Sat optional disambiguator
   title?: string;
   effectiveFromDate?: string;    // YYYY-MM-DD (defaults to today in user timezone)
   preservePastHistory?: boolean; // default true

@@ -808,6 +808,22 @@ export default function VitalsPage() {
     return { days, avgDisplay: `${avgH}h ${avgM}m` };
   }, [historyLogs, todayLog, todayStr]);
 
+  const todayNaps = useMemo(() => {
+    const raw = (todayLog.sleep as any)?.naps;
+    if (!Array.isArray(raw)) return [] as Array<{ durationMinutes?: number | null; startUtc?: number; endUtc?: number | null }>;
+    return raw.filter((n: any) => n && !n.promotedToMainSleep);
+  }, [todayLog]);
+
+  const totalNapMinutes = useMemo(() => {
+    return todayNaps.reduce((acc, n) => {
+      if (typeof n.durationMinutes === "number" && n.durationMinutes > 0) return acc + n.durationMinutes;
+      if (typeof n.startUtc === "number" && typeof n.endUtc === "number" && n.endUtc > n.startUtc) {
+        return acc + Math.round((n.endUtc - n.startUtc) / 60_000);
+      }
+      return acc;
+    }, 0);
+  }, [todayNaps]);
+
   const sleepHoursDisplay = useMemo(() => {
     const hVal = todayLog.sleep?.hours;
     if (typeof hVal !== "number" || !Number.isFinite(hVal)) return "—";
@@ -1170,6 +1186,11 @@ export default function VitalsPage() {
                         {sleepHoursDisplay}
                       </div>
                       <p className="text-xs text-[#85827A] mt-1 font-mono">{sleepRangeDisplay}</p>
+                      {totalNapMinutes > 0 && (
+                        <p className="text-[11px] text-[#6B8E7B] mt-1 font-mono">
+                          + {totalNapMinutes >= 60 ? `${Math.floor(totalNapMinutes / 60)}h ${totalNapMinutes % 60}m` : `${totalNapMinutes}m`} nap
+                        </p>
+                      )}
                     </div>
 
                     <div className="text-right">

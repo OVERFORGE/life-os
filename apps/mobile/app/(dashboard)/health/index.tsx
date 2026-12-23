@@ -307,7 +307,22 @@ export default function HealthDashboardScreen() {
       return i >= offset ? last7[i - offset] : 0;
     });
     const maxBar = Math.max(9, ...bars);
-    return { hours: avgSleep, bars, maxBar };
+    const latestLog = logs[logs.length - 1] as any;
+    const rawNaps = Array.isArray(latestLog?.sleep?.naps)
+      ? latestLog.sleep.naps
+      : Array.isArray(latestLog?.naps)
+        ? latestLog.naps
+        : [];
+    const napMinutes = rawNaps
+      .filter((n: any) => n && !n.promotedToMainSleep)
+      .reduce((acc: number, n: any) => {
+        if (typeof n.durationMinutes === 'number' && n.durationMinutes > 0) return acc + n.durationMinutes;
+        if (typeof n.startUtc === 'number' && typeof n.endUtc === 'number' && n.endUtc > n.startUtc) {
+          return acc + Math.round((n.endUtc - n.startUtc) / 60_000);
+        }
+        return acc;
+      }, 0);
+    return { hours: avgSleep, bars, maxBar, napMinutes };
   }, [logs, range]);
 
   const energyMetrics = useMemo(() => {
@@ -481,6 +496,9 @@ export default function HealthDashboardScreen() {
                 </Text>
                 <Text style={[styles.statusSub, { color: sleepStatus.color }]}>
                   {sleepStatus.label}
+                  {sleepMetrics.napMinutes > 0
+                    ? ` · +${sleepMetrics.napMinutes >= 60 ? `${Math.floor(sleepMetrics.napMinutes / 60)}h ${sleepMetrics.napMinutes % 60}m` : `${sleepMetrics.napMinutes}m`} nap`
+                    : ''}
                 </Text>
 
                 {/* 7-Bar Sleep Mini Graph */}

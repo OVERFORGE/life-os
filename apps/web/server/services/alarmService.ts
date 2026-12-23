@@ -451,6 +451,53 @@ export async function scheduleAlarmsForUser(
   await UserAlarm.insertMany(docsToCreate);
   notifyAlarmsChanged(userId);
 
+  // When scheduling a nap wake-up alarm, also open a nap entry on today's DailyLog
+  // so that nap duration & waking up later are reliably visible in Vitals.
+  if (purpose === "NAP_WAKE" && docsToCreate.length > 0) {
+    try {
+      const userDoc: any = await User.findById(userId).select("preferences.dayRolloverHour").lean();
+      const dayRolloverHour = userDoc?.preferences?.dayRolloverHour ?? 4;
+      const activeDate = getActiveDate(timezone, dayRolloverHour, new Date(nowUtc));
+      const existingLog: any = await DailyLog.findOne({ userId, date: activeDate }).lean();
+      const prevNaps: any[] = Array.isArray(existingLog?.sleep?.naps) ? existingLog.sleep.naps : [];
+      const hasRecentOpenNap = prevNaps.some(
+        (n: any) => !n?.endUtc && typeof n?.startUtc === "number" && nowUtc - n.startUtc < 30 * 60_000
+      );
+      if (!hasRecentOpenNap) {
+        const firstAlarm = docsToCreate[0];
+        const estDuration =
+          typeof firstAlarm.triggerAtUtc === "number" && firstAlarm.triggerAtUtc > nowUtc
+            ? Math.max(5, Math.round((firstAlarm.triggerAtUtc - nowUtc) / 60_000))
+            : null;
+        await upsertDailyLogWithOutbox({
+          userId,
+          date: activeDate,
+          dotUpdates: {
+            "sleep.naps": [
+              ...prevNaps,
+              {
+                napId: `nap_${crypto.randomUUID().slice(0, 10)}`,
+                startUtc: nowUtc,
+                endUtc: null,
+                durationMinutes: estDuration,
+                refreshedScore: null,
+                alarmId: firstAlarm.alarmId,
+                promotedToMainSleep: false,
+              },
+            ],
+          },
+          preserveSignals: true,
+          options: {
+            clientMutationId: `mut_nap_alarm_${userId}_${activeDate}_${Math.floor(nowUtc / 60_000)}`,
+            source: source || "aven_nap_alarm",
+          },
+        });
+      }
+    } catch {
+      // Non-fatal: alarm scheduling succeeded even if nap pre-log failed
+    }
+  }
+
   return {
     alarms: docsToCreate,
     groupId,
@@ -492,9 +539,10 @@ export async function updateAlarmForUser(
 
   if (parsedTime && (updates.localTime || updates.localDate || updates.timezone)) {
     const hm = formatHourMinute(parsedTime.hour, parsedTime.minute);
-    let ts = localDateTimeToUtcMs(nextDate, hm, timezone);
+    const todayLocal = getLocalDateAndTimeInTz(Date.now(), timezone).localDate;
+    const baseDate = updates.localDate || (nextDate >= todayLocal ? nextDate : todayLocal);
+    let ts = localDateTimeToUtcMs(baseDate, hm, timezone);
     if (!updates.localDate && ts <= Date.now() + 30_000) {
-      const todayLocal = getLocalDateAndTimeInTz(Date.now(), timezone).localDate;
       ts = localDateTimeToUtcMs(addDaysToLocalDate(todayLocal, 1), hm, timezone);
     }
     const dt = getLocalDateAndTimeInTz(ts, timezone);
@@ -881,10 +929,25 @@ export async function recordSleepTransitionForUser(
   }
 
   // MAIN_SLEEP: close DailySession + record EOD mood/strain/energy
+  // Guard: never let a stale abandoned open session from 2+ days (or months!) ago hijack tonight's close-out.
   const openSession: any = await DailySession.findOne({ userId, isComplete: false })
     .sort({ date: -1 })
     .lean();
-  const date = openSession?.date || activeDate;
+  const minReusableDate = addDaysToLocalDate(activeDate, -1);
+  const openSessionIsRecent =
+    openSession &&
+    (openSession.date === activeDate ||
+      (openSession.date >= minReusableDate &&
+        typeof openSession.wakeTimestampUtc === "number" &&
+        sleepTimestampUtc - openSession.wakeTimestampUtc <= 22 * 3_600_000));
+  const date = openSessionIsRecent ? openSession.date : activeDate;
+  if (!openSessionIsRecent) {
+    try {
+      await autoClosePriorSessionsWithOutbox(userId, activeDate);
+    } catch {
+      // Non-fatal stale-session cleanup
+    }
+  }
   const eodMood = clampScale5(input.eodMood);
   const eodStrain = clampScale5(input.eodStrain);
   const eodEnergy = clampScale5(input.eodEnergy);
@@ -1068,6 +1131,35 @@ export async function recordMorningWakeCheckinForUser(
         durationMinutes: napDurationMin,
         refreshedScore: clampScale5(input.refreshedScore ?? input.morningEnergy),
       };
+    } else {
+      // Fallback: if no explicit nap start was logged, infer from a recent NAP_WAKE alarm (or default 45m)
+      const recentNapAlarm: any =
+        resolvedAlarm?.purpose === "NAP_WAKE"
+          ? resolvedAlarm
+          : await UserAlarm.findOne({
+              userId,
+              purpose: "NAP_WAKE",
+              createdAt: { $gte: new Date(wakeTimestampUtc - 6 * 3600_000) },
+            })
+              .sort({ createdAt: -1 })
+              .lean();
+      const alarmCreatedMs = recentNapAlarm?.createdAt ? new Date(recentNapAlarm.createdAt).getTime() : NaN;
+      const inferredStartUtc =
+        Number.isFinite(alarmCreatedMs) &&
+        alarmCreatedMs < wakeTimestampUtc - 5 * 60_000 &&
+        wakeTimestampUtc - alarmCreatedMs <= 4 * 3600_000
+          ? alarmCreatedMs
+          : wakeTimestampUtc - 45 * 60_000;
+      napDurationMin = Math.max(5, Math.round((wakeTimestampUtc - inferredStartUtc) / 60_000));
+      updatedNaps.push({
+        napId: `nap_${crypto.randomUUID().slice(0, 10)}`,
+        startUtc: inferredStartUtc,
+        endUtc: wakeTimestampUtc,
+        durationMinutes: napDurationMin,
+        refreshedScore: clampScale5(input.refreshedScore ?? input.morningEnergy),
+        alarmId: recentNapAlarm?.alarmId || null,
+        promotedToMainSleep: false,
+      });
     }
 
     const energy = clampScale5(input.morningEnergy ?? input.refreshedScore);

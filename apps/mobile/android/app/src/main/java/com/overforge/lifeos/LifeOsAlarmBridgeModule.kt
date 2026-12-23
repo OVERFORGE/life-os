@@ -1,5 +1,8 @@
 package com.overforge.lifeos
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -7,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -59,6 +63,112 @@ class LifeOsAlarmBridgeModule(private val reactContext: ReactApplicationContext)
     fun canScheduleExactAlarms(promise: Promise) {
         try {
             promise.resolve(LifeOsAlarmScheduler.canScheduleExactAlarms(reactContext))
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun getAlarmPermissionStatus(promise: Promise) {
+        try {
+            val exact = LifeOsAlarmScheduler.canScheduleExactAlarms(reactContext)
+            val fsi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val nm = reactContext.getSystemService(NotificationManager::class.java)
+                nm?.canUseFullScreenIntent() ?: true
+            } else {
+                true
+            }
+            val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = reactContext.getSystemService(PowerManager::class.java)
+                pm?.isIgnoringBatteryOptimizations(reactContext.packageName) ?: false
+            } else {
+                true
+            }
+            val activityRec = LifeOsSleepDetector.hasActivityRecognitionPermission(reactContext)
+            val map = Arguments.createMap().apply {
+                putBoolean("exactAlarm", exact)
+                putBoolean("fullScreenIntent", fsi)
+                putBoolean("batteryUnrestricted", batteryUnrestricted)
+                putBoolean("activityRecognition", activityRec)
+                putBoolean("passiveSleepActive", LifeOsSleepDetector.isSubscribed(reactContext))
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("PERMISSION_STATUS_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun openFullScreenIntentSettings(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                    data = Uri.parse("package:${reactContext.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(intent)
+            } else {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, reactContext.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(intent)
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:${reactContext.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(fallback)
+                promise.resolve(true)
+            } catch (e2: Exception) {
+                promise.reject("OPEN_FSI_ERROR", e2.message, e2)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun openBatteryOptimizationSettings(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${reactContext.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(intent)
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(fallback)
+                promise.resolve(true)
+            } catch (e2: Exception) {
+                promise.reject("OPEN_BATTERY_ERROR", e2.message, e2)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun setApiBaseUrl(url: String, promise: Promise) {
+        try {
+            LifeOsBackgroundSyncWorker.setApiBaseUrl(reactContext, url)
+            LifeOsBackgroundSyncWorker.ensurePeriodicSync(reactContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun enablePassiveSleepDetection(promise: Promise) {
+        try {
+            val started = LifeOsSleepDetector.subscribeSleepUpdates(reactContext)
+            promise.resolve(started)
         } catch (e: Exception) {
             promise.resolve(false)
         }

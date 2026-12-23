@@ -833,10 +833,14 @@ export class CapabilityRegistry {
       required: ["title"],
     }, { operationKind: "CREATE", targetEntityType: "schedule_block", isIdempotent: false, isReversible: true, compensationCapabilityURN: "delete_temporal_series" });
 
-    seed("delete_temporal_series", "INTERNAL_ADAPTER", "productivity", "Delete Recurring Schedule Series", "Archives a recurring schedule series and cancels all upcoming occurrences while preserving past history", {
+    seed("delete_temporal_series", "INTERNAL_ADAPTER", "productivity", "Delete Recurring Schedule Series", "Archives one or all matching recurring schedule series and cancels all upcoming occurrences while preserving past history", {
       type: "object",
       properties: {
         seriesId: { type: "string" },
+        seriesIds: { type: "array", items: { type: "string" } },
+        matchAll: { type: "boolean" },
+        startTime: { type: "string" },
+        daysOfWeek: { type: "array", items: { type: "number" } },
         title: { type: "string" },
         effectiveFromDate: { type: "string" },
         preservePastHistory: { type: "boolean" },

@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="220dp"
-    android:minHeight="76dp"
+    android:minHeight="52dp"
     android:minResizeWidth="180dp"
-    android:minResizeHeight="64dp"
+    android:minResizeHeight="48dp"
+    android:maxResizeHeight="104dp"
     android:targetCellWidth="4"
     android:targetCellHeight="1"
     android:updatePeriodMillis="0"
     android:initialLayout="@layout/widget_glance_layout"
     android:previewLayout="@layout/widget_glance_layout"
-    android:resizeMode="horizontal|vertical"
+    android:resizeMode="horizontal"
     android:widgetCategory="home_screen">
 </appwidget-provider>

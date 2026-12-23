@@ -37,6 +37,11 @@ class BootRecoveryReceiver : BroadcastReceiver() {
 
         LifeOsAlarmScheduler.rescheduleAllStoredAlarms(context)
         LifeOsCheckinScheduler.rescheduleAllStored(context)
+        try {
+            LifeOsBackgroundSyncWorker.ensurePeriodicSync(context)
+            LifeOsSleepDetector.initialize(context)
+        } catch (_: Throwable) {
+        }
 
         val updateIntent = Intent(context, GlanceWidgetProvider::class.java).apply {
             this.action = GlanceWidgetProvider.ACTION_WIDGET_UPDATE

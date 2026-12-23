@@ -239,6 +239,96 @@ export class QueryOccurrencesAdapter implements IKernelActionAdapter {
   }
 }
 
+const DAILY_LOG_SECTION_ALIASES: Record<string, string> = {
+  mental: "mental",
+  mental_state: "mental",
+  mental_states: "mental",
+  mental_reflection: "mental",
+  mental_reflections: "mental",
+  energy: "mental",
+  stress: "mental",
+  strain: "mental",
+  mood: "mental",
+  anxiety: "mental",
+  focus: "mental",
+  clarity: "mental",
+  fatigue: "mental",
+  mindset: "mental",
+  emotions: "mental",
+  emotion: "mental",
+  wellbeing: "mental",
+  sleep: "sleep",
+  nap: "sleep",
+  naps: "sleep",
+  rest: "sleep",
+  recovery: "sleep",
+  physical: "physical",
+  workout: "physical",
+  workouts: "physical",
+  gym: "physical",
+  exercise: "physical",
+  activity: "physical",
+  steps: "physical",
+  body: "physical",
+  health: "physical",
+  work: "work",
+  deep_work: "work",
+  coding: "work",
+  study: "work",
+  productivity: "work",
+  habits: "habits",
+  habit: "habits",
+  routines: "habits",
+  planning: "planning",
+  plan: "planning",
+  signals: "signals",
+  signal: "signals",
+  reflection: "reflection",
+  reflections: "reflection",
+  journal: "reflection",
+  notes: "reflection",
+};
+
+const VALID_DAILY_LOG_SECTION_SET = new Set([
+  "mental",
+  "sleep",
+  "physical",
+  "work",
+  "habits",
+  "planning",
+  "signals",
+  "reflection",
+]);
+
+function normalizeDailyLogReadParams(raw: Record<string, any>): Record<string, any> {
+  const params = { ...raw };
+  if (Array.isArray(params.sections) && params.sections.length > 0) {
+    const mapped = new Set<string>();
+    let askedForReflection = false;
+    for (const entry of params.sections) {
+      if (typeof entry !== "string") continue;
+      const key = entry.trim().toLowerCase().replace(/[\s-]+/g, "_");
+      const alias = DAILY_LOG_SECTION_ALIASES[key];
+      if (alias && VALID_DAILY_LOG_SECTION_SET.has(alias)) {
+        mapped.add(alias);
+        if (key.includes("reflection") || key === "journal") {
+          mapped.add("reflection");
+          askedForReflection = true;
+        }
+      }
+    }
+    if (mapped.size > 0) {
+      params.sections = Array.from(mapped);
+      if (askedForReflection && params.includeReflection === undefined) {
+        params.includeReflection = true;
+      }
+    } else {
+      delete params.sections;
+    }
+  }
+  return params;
+}
+
 /**
  * lifeos.daily_logs.query_range Adapter
  */
@@ -246,12 +336,12 @@ export class QueryDailyLogsAdapter implements IKernelActionAdapter {
   private readonly urn = "lifeos.daily_logs.query_range";
 
   async validatePreconditions(proposal: ActionProposal): Promise<{ valid: boolean; reason?: string }> {
-    const params = extractReadParams(proposal);
+    const params = normalizeDailyLogReadParams(extractReadParams(proposal));
     return validateAgainstRegistry(this.urn, params);
   }
 
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
-    const params = extractReadParams(proposal);
+    const params = normalizeDailyLogReadParams(extractReadParams(proposal));
     const check = validateAgainstRegistry(this.urn, params);
     if (!check.valid) {
       throw new Error(`[INVALID_PARAMETER]: ${check.reason}`);

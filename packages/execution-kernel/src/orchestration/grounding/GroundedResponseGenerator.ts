@@ -536,22 +536,32 @@ STRICT GROUNDING RULES:
 
       case "delete_temporal_series": {
         const title = result.targetEntity?.displayName || data?.title || "recurring schedule";
-        const count = typeof data?.cancelledCount === "number" ? data.cancelledCount : 0;
         const from = data?.effectiveFromDate ? ` from ${data.effectiveFromDate} onward` : "";
-        const historyNote = data?.preservePastHistory !== false ? " Past history remains intact." : "";
-        return `Removed recurring schedule "${title}" (${count} upcoming block${count === 1 ? "" : "s"} cleared${from}).${historyNote}`;
+        const historyNote = data?.preservePastHistory !== false ? " Your past history is preserved." : "";
+        return `Done — I've removed "${title}" from your timeline${from}.${historyNote}`;
       }
 
       case "cancel_schedule_range": {
-        const title = data?.title ? `"${data.title}" ` : "";
-        const count = typeof data?.cancelledCount === "number" ? data.cancelledCount : 0;
-        const verb = data?.targetStatus === "SKIPPED" ? "Skipped" : "Cancelled";
-        const range = data?.startDate && data?.endDate
-          ? data.startDate === data.endDate
-            ? ` on ${data.startDate}`
-            : ` from ${data.startDate} to ${data.endDate}`
+        const title = data?.title ? `"${data.title}" ` : "those blocks ";
+        const verb = data?.targetStatus === "SKIPPED" ? "skipped" : "removed";
+        const start = typeof data?.startDate === "string" ? data.startDate : "";
+        const end = typeof data?.endDate === "string" ? data.endDate : "";
+        let isLongRange = false;
+        if (start && end) {
+          const spanDays = Math.round(
+            (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000
+          );
+          if (Number.isFinite(spanDays) && spanDays >= 60) isLongRange = true;
+        }
+        if (isLongRange) {
+          return `Done — I've ${verb} ${title.trim()} from your timeline going forward.`;
+        }
+        const range = start && end
+          ? start === end
+            ? ` on ${start}`
+            : ` from ${start} through ${end}`
           : "";
-        return `${verb} ${count} ${title}schedule block${count === 1 ? "" : "s"}${range}.`;
+        return `Done — I've ${verb} ${title.trim()}${range}.`;
       }
 
       case "log_execution_interval": {

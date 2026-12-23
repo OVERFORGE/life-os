@@ -113,7 +113,11 @@ export class TracePersistenceService {
       // Fail-open
     }
 
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
+    // Never write simulation traces into the default production database connection.
+    // Simulation traces remain accessible via recentInMemory and traceLiveEventBus.
+    const isSimulationRun =
+      ctx.environment === "simulation" || ctx.surface === "simulation";
+    if (!isSimulationRun && mongoose.connection && mongoose.connection.readyState === 1) {
       try {
         await ExecutionTraceRecordModel.findOneAndUpdate(
           { traceId: ctx.traceId },
