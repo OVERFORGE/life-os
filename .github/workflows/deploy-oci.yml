@@ -63,7 +63,7 @@ jobs:
           chmod 600 ~/.ssh/oci_key
           APP_DIR="${OCI_APP_DIR:-~/life-os}"
           ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/oci_key "${OCI_USER}@${OCI_HOST}" \
-            "cd ${APP_DIR} && chmod +x scripts/deploy-oci.sh && ./scripts/deploy-oci.sh"
+            "cd ${APP_DIR} && (git checkout -- scripts/deploy-oci.sh || true) && bash scripts/deploy-oci.sh"
 
       - name: Verify public HTTPS healthcheck
         run: |

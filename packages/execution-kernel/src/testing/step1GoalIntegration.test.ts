@@ -19,7 +19,8 @@ import {
   completeGoal,
   deleteGoal,
 } from "../../../../apps/web/features/goals/engine/goalEngine";
-import { handleDeleteGoal } from "../dispatch/executionHandlers/handleDeleteGoal";
+import { handleDeleteGoal } from "../orchestration/kernel/adapters/handleDeleteGoal";
+import { registerKernelAppBindings } from "../persistence/KernelAppBindings";
 import { GoalIntelligenceConsumer } from "../events/consumers/GoalIntelligenceConsumer";
 import { OutboxStorageService, ConcurrencyConflictError } from "../events/persistence/OutboxStorageService";
 import { matchesMongoQuery } from "./helpers/mockMongoMatcher";
@@ -310,6 +311,16 @@ describe("Step 1: Goal Mutation Integration (Dual Boundary)", () => {
   });
 
   it("G-06: handleDeleteGoal kernel handler invokes soft archival deleteGoal", async () => {
+    registerKernelAppBindings({
+      goalEngine: {
+        createGoal,
+        updateGoal,
+        completeGoal,
+        deleteGoal,
+        evaluateGoal: async () => undefined,
+        updateGoalStats: async () => undefined,
+      },
+    });
     const created = await createGoal(
       "user_123",
       { title: "Kernel Delete Test" },
