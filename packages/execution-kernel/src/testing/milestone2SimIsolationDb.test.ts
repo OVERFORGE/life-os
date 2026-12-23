@@ -76,7 +76,8 @@ describe("Milestone 2 Exit Gate: Isolated Full-Pipeline Simulation Infrastructur
     const simUri = simRepl.getUri("lifeos_simulation");
 
     // Open mock production connection on default mongoose.connection and seed a baseline doc
-    await mongoose.connect(prodUri);
+    // Disable autoIndex/autoCreate so Mongoose model registration doesn't race to create empty 0-doc collections.
+    await mongoose.connect(prodUri, { autoIndex: false, autoCreate: false });
     await mongoose.connection.db!.collection("users").insertOne({
       email: "real-prod-user@example.com",
       isSynthetic: false,

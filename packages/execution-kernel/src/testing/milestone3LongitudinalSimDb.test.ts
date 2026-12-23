@@ -70,7 +70,8 @@ describe("Milestone 3 Exit Gates: Longitudinal Simulation, Replay, Cross-Mode Pa
     const prodUri = prodRepl.getUri("life-os-mock-prod");
     const simUri = simRepl.getUri("lifeos_simulation");
 
-    await mongoose.connect(prodUri);
+    // Disable autoIndex/autoCreate so Mongoose model registration doesn't race to create empty 0-doc collections.
+    await mongoose.connect(prodUri, { autoIndex: false, autoCreate: false });
     await mongoose.connection.db!.collection("users").insertOne({
       email: "prod-owner@example.com",
       isSynthetic: false,
