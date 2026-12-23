@@ -110,7 +110,14 @@ export class MemoryOwnershipService {
       // Non-blocking
     }
 
-    const [, exclusiveEdgesRes] = await Promise.all([
+    // Delete exclusive edges strictly BEFORE pulling canonicalId from shared edges
+    // so updateMany cannot race ahead of deleteMany and leave empty orphaned edges.
+    const exclusiveEdgesRes = await MemoryEdgeModel.deleteMany({
+      userId: tenantUserId,
+      sourceMemoryIds: [canonicalId],
+    });
+
+    await Promise.all([
       MemorySuppressionTombstone.findOneAndUpdate(
         { userId: tenantUserId, contentHash },
         {
@@ -124,10 +131,6 @@ export class MemoryOwnershipService {
         },
         { upsert: true, new: true }
       ),
-      MemoryEdgeModel.deleteMany({
-        userId: tenantUserId,
-        sourceMemoryIds: [canonicalId],
-      }),
       MemoryEdgeModel.updateMany(
         { userId: tenantUserId, sourceMemoryIds: canonicalId },
         { $pull: { sourceMemoryIds: canonicalId } }
