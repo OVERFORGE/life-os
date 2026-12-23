@@ -64,13 +64,13 @@ Thumbs.db
 
 
 # ============================================
-# Markdown & Documentation (Only root README.md allowed on GitHub)
+# Markdown & Documentation (Root README.md and documentation/ allowed on GitHub)
 # ============================================
-documentation/
-docs/
 *.md
 **/*.md
 !/README.md
+!/documentation/
+!/documentation/**/*.md
 /graph
 .obsidian
 *firebase-adminsdk*.json

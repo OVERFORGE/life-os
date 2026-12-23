@@ -482,8 +482,8 @@ export class ReplayEngine {
         for (const tool of snapshot.toolResults) {
           toolResultDigest[tool.idempotencyKey] =
             options.mode === "COUNTERFACTUAL_SIMULATION" &&
-            options.counterfactualToolResults &&
-            tool.idempotencyKey in options.counterfactualToolResults
+              options.counterfactualToolResults &&
+              tool.idempotencyKey in options.counterfactualToolResults
               ? options.counterfactualToolResults[tool.idempotencyKey]
               : tool.result;
           toolCallsReplayed += 1;
@@ -495,7 +495,7 @@ export class ReplayEngine {
         const status =
           (options.mode === "POLICY_RE_EVALUATION" ||
             options.mode === "COUNTERFACTUAL_SIMULATION") &&
-          options.overridePolicy?.forceStatus
+            options.overridePolicy?.forceStatus
             ? options.overridePolicy.forceStatus
             : snapshot.expectedOutcome.status;
 
@@ -588,7 +588,7 @@ export class ReplayEngine {
             const counterfactualOverride =
               options.mode === "COUNTERFACTUAL_SIMULATION" && options.counterfactualToolResults
                 ? options.counterfactualToolResults[recorded?.idempotencyKey || ""] ??
-                  options.counterfactualToolResults[stepIdMatch]
+                options.counterfactualToolResults[stepIdMatch]
                 : undefined;
 
             if (counterfactualOverride !== undefined) {
@@ -622,12 +622,12 @@ export class ReplayEngine {
 
       const planToRun = options.overrideInput
         ? {
-            ...snapshot.plan,
-            steps: snapshot.plan.steps.map((s: any) => ({
-              ...s,
-              parameters: { ...(s.parameters || {}), ...options.overrideInput },
-            })),
-          }
+          ...snapshot.plan,
+          steps: snapshot.plan.steps.map((s: any) => ({
+            ...s,
+            parameters: { ...(s.parameters || {}), ...options.overrideInput },
+          })),
+        }
         : snapshot.plan;
 
       const coordResult = await withSpan(

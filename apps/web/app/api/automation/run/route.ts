@@ -88,7 +88,7 @@ export async function POST(req: Request) {
           routingStrategy: "SCHEDULED_AUTOMATION",
           terminationReason,
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }
 }

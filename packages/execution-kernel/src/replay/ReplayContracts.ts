@@ -183,14 +183,14 @@ export interface ReplayExecutionResult {
 export interface CausalChainNode {
   seq: number;
   kind:
-    | "INGRESS"
-    | "SPAN"
-    | "ACTION_AUDIT"
-    | "OUTBOX_EVENT"
-    | "MUTATION_RECEIPT"
-    | "CONSUMER_LEDGER"
-    | "APPROVAL"
-    | "FAILURE";
+  | "INGRESS"
+  | "SPAN"
+  | "ACTION_AUDIT"
+  | "OUTBOX_EVENT"
+  | "MUTATION_RECEIPT"
+  | "CONSUMER_LEDGER"
+  | "APPROVAL"
+  | "FAILURE";
   id: string;
   label: string;
   status: string;

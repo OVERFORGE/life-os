@@ -74,9 +74,9 @@ export async function GET(req: NextRequest) {
           } else {
             try {
               controller.enqueue(encoder.encode(`: keepalive\n\n`));
-            } catch {}
+            } catch { }
           }
-        } catch {}
+        } catch { }
       };
 
       await pushBatch();
@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
         if (unsubscribeLive) unsubscribeLive();
         try {
           controller.close();
-        } catch {}
+        } catch { }
       });
     },
     cancel() {

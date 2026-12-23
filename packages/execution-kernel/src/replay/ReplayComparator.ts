@@ -127,7 +127,7 @@ export class ReplayComparator {
       Array.isArray(baselineOutboxEventIds) &&
       Array.isArray(replayed.outboxEventIds) &&
       JSON.stringify([...baselineOutboxEventIds].sort()) !==
-        JSON.stringify([...replayed.outboxEventIds].sort())
+      JSON.stringify([...replayed.outboxEventIds].sort())
     ) {
       diffs.push({
         category: "OUTBOX_DIVERGENCE",

@@ -187,7 +187,7 @@ export class ConsumerRegistry {
             routingStrategy: "OUTBOX_CONSUMER",
             terminationReason: `${consumer.name}:${result.status}`,
           })
-          .catch(() => {});
+          .catch(() => { });
 
         await this.ledgerModel.findOneAndUpdate(
           { ledgerKey },
@@ -228,7 +228,7 @@ export class ConsumerRegistry {
             routingStrategy: "OUTBOX_CONSUMER",
             terminationReason: err?.message || "CONSUMER_EXCEPTION",
           })
-          .catch(() => {});
+          .catch(() => { });
 
         await this.ledgerModel.findOneAndUpdate(
           { ledgerKey },

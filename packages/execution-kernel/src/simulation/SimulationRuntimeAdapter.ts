@@ -100,7 +100,7 @@ export class RecordedLlmTransport {
   constructor(
     public readonly mode: LlmTransportMode,
     private readonly fixtureHandler?: (promptKey: string, messages: any[]) => Promise<string> | string
-  ) {}
+  ) { }
 
   static hashPrompt(messages: Array<{ role: string; content: string }>): string {
     return crypto

@@ -136,6 +136,6 @@ export async function executeRouteMutation(
         terminationReason: errorMsg || `${opts.actionType}:${finalStatus}`,
         userMessage: opts.rationale,
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 }

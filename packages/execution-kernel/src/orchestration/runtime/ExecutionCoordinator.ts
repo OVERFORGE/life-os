@@ -57,12 +57,12 @@ export interface CoordinatedStepOutcome {
   actionType: string;
   capabilityURN?: string;
   status:
-    | "SUCCEEDED"
-    | "FAILED"
-    | "AWAITING_APPROVAL"
-    | "SKIPPED"
-    | "CANCELLED"
-    | "OUTCOME_UNKNOWN";
+  | "SUCCEEDED"
+  | "FAILED"
+  | "AWAITING_APPROVAL"
+  | "SKIPPED"
+  | "CANCELLED"
+  | "OUTCOME_UNKNOWN";
   mutationConfirmed?: boolean;
   verificationStatus?: string;
   data?: any;
@@ -139,7 +139,7 @@ export class ExecutionCoordinator {
     private readonly approvalStore: PendingApprovalStore = PendingApprovalStore.getInstance(),
     private readonly registry: CapabilityRegistry = CapabilityRegistry.getInstance(),
     private readonly verifier: ObjectiveVerificationEngine = new ObjectiveVerificationEngine()
-  ) {}
+  ) { }
 
   static getInstance(): ExecutionCoordinator {
     if (!ExecutionCoordinator.instance) {
@@ -865,10 +865,10 @@ export class ExecutionCoordinator {
       graphSnapshot: graph.serializeSnapshot(),
       verification: verificationResult
         ? {
-            verified: Boolean(verificationResult.verified),
-            outcomeStatus: verificationResult.outcomeStatus,
-            truthfulDisclosure: verificationResult.truthfulDisclosure,
-          }
+          verified: Boolean(verificationResult.verified),
+          outcomeStatus: verificationResult.outcomeStatus,
+          truthfulDisclosure: verificationResult.truthfulDisclosure,
+        }
         : undefined,
       downstreamPropagation: {
         status: actionsExecuted > 0 ? "PENDING" : "NOT_APPLICABLE",
@@ -1092,23 +1092,23 @@ export class ExecutionCoordinator {
 
     const proposal: ActionProposal = explicitProposal
       ? {
-          ...explicitProposal,
-          id: actionId,
-          idempotencyKey,
-          payload: { ...explicitProposal.payload, ...resolvedParams },
-        }
+        ...explicitProposal,
+        id: actionId,
+        idempotencyKey,
+        payload: { ...explicitProposal.payload, ...resolvedParams },
+      }
       : {
-          id: actionId,
-          domain,
-          actionType,
-          payload: {
-            ...resolvedParams,
-            ...(capURN ? { capabilityURN: capURN } : {}),
-          },
-          rationale: step.description || `Coordinator step ${step.stepId}`,
-          reversibility: "reversible_with_compensation",
-          idempotencyKey,
-        };
+        id: actionId,
+        domain,
+        actionType,
+        payload: {
+          ...resolvedParams,
+          ...(capURN ? { capabilityURN: capURN } : {}),
+        },
+        rationale: step.description || `Coordinator step ${step.stepId}`,
+        reversibility: "reversible_with_compensation",
+        idempotencyKey,
+      };
 
     linkTraceAction(actionId);
 
@@ -1276,8 +1276,8 @@ export class ExecutionCoordinator {
     const capDescriptor = capURN ? this.registry.getCapability(capURN) : undefined;
     return Boolean(
       ctx.governancePolicy.allowAutoApproveLowRiskSimulation &&
-        ctx.environment === "simulation" &&
-        capDescriptor?.isReversible === true
+      ctx.environment === "simulation" &&
+      capDescriptor?.isReversible === true
     );
   }
 

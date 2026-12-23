@@ -251,6 +251,6 @@ export async function POST(
         terminationReason,
         userMessage: `approval:${approvalId}:${decision}`,
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 }
