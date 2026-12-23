@@ -10,35 +10,35 @@ const upsertDailyLogWithOutbox = (...args: any[]) => requireKernelBinding("daily
 const upsertCatalogDocWithOutbox = (...args: any[]) => requireKernelBinding("catalogMutationEngine").upsertCatalogDocWithOutbox(...args);
 
 function parseTimeStr(timeStr: string) {
-    if (!timeStr) return 0;
-    const match = timeStr.trim().match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
-    if (!match) return 0;
-    let hours = parseInt(match[1]);
-    const mins = parseInt(match[2] || "0");
-    const modifier = match[3]?.toLowerCase();
-
-    if (modifier === "pm" && hours < 12) hours += 12;
-    if (modifier === "am" && hours === 12) hours = 0;
-
-    return hours + mins / 60;
+  if (!timeStr) return 0;
+  const match = timeStr.trim().match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (!match) return 0;
+  let hours = parseInt(match[1]);
+  const mins = parseInt(match[2] || "0");
+  const modifier = match[3]?.toLowerCase();
+  
+  if (modifier === "pm" && hours < 12) hours += 12;
+  if (modifier === "am" && hours === 12) hours = 0;
+  
+  return hours + mins / 60;
 }
 
 function calculateTimeDifference(sleepTime: string, wakeTime: string) {
-    const s = parseTimeStr(sleepTime);
-    const w = parseTimeStr(wakeTime);
-    let diff = w - s;
-    if (diff < 0) diff += 24;
-    return diff;
+  const s = parseTimeStr(sleepTime);
+  const w = parseTimeStr(wakeTime);
+  let diff = w - s;
+  if (diff < 0) diff += 24; 
+  return diff;
 }
 
 function calculateMentalScore({ sleepHours, gym, deepWorkHours }: any) {
-    let energy = 5, focus = 5, mood = 5, stress = 5, anxiety = 5;
-    if (sleepHours >= 7 && sleepHours <= 9) { energy += 2; focus += 2; mood += 1; stress -= 1; }
-    else if (sleepHours < 5 && sleepHours > 0) { energy -= 3; focus -= 2; mood -= 2; stress += 2; anxiety += 1; }
-    if (gym) { energy += 1; mood += 2; stress -= 2; anxiety -= 1; }
-    if (deepWorkHours >= 4) { focus += 2; mood += 1; stress += 1; }
-    const cap = (val: number) => Math.max(1, Math.min(10, val));
-    return { energy: cap(energy), focus: cap(focus), mood: cap(mood), stress: cap(stress), anxiety: cap(anxiety) };
+  let energy = 5, focus = 5, mood = 5, stress = 5, anxiety = 5;
+  if (sleepHours >= 7 && sleepHours <= 9) { energy += 2; focus += 2; mood += 1; stress -= 1; } 
+  else if (sleepHours < 5 && sleepHours > 0) { energy -= 3; focus -= 2; mood -= 2; stress += 2; anxiety += 1; }
+  if (gym) { energy += 1; mood += 2; stress -= 2; anxiety -= 1; }
+  if (deepWorkHours >= 4) { focus += 2; mood += 1; stress += 1; }
+  const cap = (val: number) => Math.max(1, Math.min(10, val));
+  return { energy: cap(energy), focus: cap(focus), mood: cap(mood), stress: cap(stress), anxiety: cap(anxiety) };
 }
 
 function shouldAccumulate(key: string): boolean {
@@ -100,7 +100,7 @@ export async function handleLogActivity(payload: any, userId: string) {
         session.wakeTime = payload.wakeTime;
         log.sleep.wakeTime = payload.wakeTime;
     }
-
+    
     // If they report both sleep and wake concurrently (like in the morning), map the sleep backwards
     if (payload.sleepTime) {
         if (payload.wakeTime) {
@@ -108,7 +108,7 @@ export async function handleLogActivity(payload: any, userId: string) {
             const offsetDate = new Date(`${dateUsed}T12:00:00Z`);
             offsetDate.setUTCDate(offsetDate.getUTCDate() - 1);
             const yesterday = offsetDate.toISOString().split("T")[0];
-
+            
             await upsertDailyLogWithOutbox({
                 userId,
                 date: yesterday,
@@ -174,7 +174,7 @@ export async function handleLogActivity(payload: any, userId: string) {
         await NotificationLog.create({
             userId, title: "Day Complete 🌙", body: "Auto-calculated mental scores. Feel free to override them if inaccurate.", type: "system"
         });
-
+        
         log.meta = log.meta || {};
         const scoreStr = Object.entries(mentalOutput).map(([k, v]) => `${k}: ${v}`).join(", ");
         log.meta.ai_instruction = `Day just closed. Auto-calculated mental scores: [${scoreStr}]. Tell the user these are auto-calculated baseline scores, but they can explicitly override them if they feel differently.`;
@@ -210,10 +210,10 @@ export async function handleLogActivity(payload: any, userId: string) {
         },
         options: { source: "kernel.log_activity.session_sync" },
     });
-
+    
     if (session.isComplete) {
-        // Phase 5: Retired legacy computeDayInsights chat keyword heuristic;
-        // canonical state & insights are derived via Kernel Outbox consumers.
+       // Phase 5: Retired legacy computeDayInsights chat keyword heuristic;
+       // canonical state & insights are derived via Kernel Outbox consumers.
     }
 
     // Recalculate goal stats and scores instantly to reflect the new logs in the UI

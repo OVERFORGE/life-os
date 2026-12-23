@@ -721,16 +721,16 @@ export class LifeOSOrchestrationGraph {
 
         const loadedState: any = hydrated.conversation
           ? {
-            conversation: hydrated.conversation,
-            recentMessages: hydrated.recentMessages,
-            stm: hydrated.stm,
-          }
-          : hydrated.stm || hydrated.recentMessages.length > 0
-            ? {
-              conversation: null,
+              conversation: hydrated.conversation,
               recentMessages: hydrated.recentMessages,
               stm: hydrated.stm,
             }
+          : hydrated.stm || hydrated.recentMessages.length > 0
+            ? {
+                conversation: null,
+                recentMessages: hydrated.recentMessages,
+                stm: hydrated.stm,
+              }
             : null;
         const stm = loadedState?.stm || null;
         let pendingOp: IPendingOperationContext | null = stm?.pendingOperation || null;
@@ -1965,8 +1965,8 @@ export class LifeOSOrchestrationGraph {
             desc?.requiresApproval === false && desc?.isReversible === true;
           const requiresApproval = desc
             ? desc.requiresApproval === true ||
-            (!isExplicitNoApprovalReversible &&
-              (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK"))
+              (!isExplicitNoApprovalReversible &&
+                (desc.requiredResources || []).some((r) => r.accessMode === "EXCLUSIVE_LOCK"))
             : true;
           const isReadOperation = desc
             ? (desc.operationKind === "READ" ||

@@ -94,7 +94,7 @@ export class Supervisor {
     _legacyFastPath?: any,
     private reactOrchestrator?: ReActOrchestrator,
     private kernel?: any
-  ) { }
+  ) {}
 
   getRouter(): DynamicRouter {
     return this.router;

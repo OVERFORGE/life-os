@@ -19,7 +19,7 @@ import {
   completeGoal,
   deleteGoal,
 } from "../../../../apps/web/features/goals/engine/goalEngine";
-import { handleDeleteGoal } from "../orchestration/kernel/adapters/handleDeleteGoal";
+import { handleDeleteGoal } from "../dispatch/executionHandlers/handleDeleteGoal";
 import { GoalIntelligenceConsumer } from "../events/consumers/GoalIntelligenceConsumer";
 import { OutboxStorageService, ConcurrencyConflictError } from "../events/persistence/OutboxStorageService";
 import { matchesMongoQuery } from "./helpers/mockMongoMatcher";
