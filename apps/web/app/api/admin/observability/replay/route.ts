@@ -55,7 +55,14 @@ export async function POST(req: NextRequest) {
           { "metadata.executionId": trace.executionId },
         ],
       }).lean(),
-      PendingApprovalModel.find({ executionId: trace.executionId }).lean().catch(() => []),
+      PendingApprovalModel.find({
+        $or: [
+          { executionId: trace.executionId },
+          { originTraceId: trace.traceId },
+        ],
+      })
+        .lean()
+        .catch(() => []),
     ]);
 
     const eventIds = outboxEvents.map((e: any) => String(e.eventId)).filter(Boolean);
@@ -68,7 +75,13 @@ export async function POST(req: NextRequest) {
         : Promise.resolve([]),
     ]);
 
-    const snapshot = ReplayEngine.captureFromTrace({ trace, audits });
+    const snapshot = ReplayEngine.captureFromTrace({
+      trace,
+      audits,
+      outboxEvents,
+      pendingApprovals,
+      seed: typeof body?.seed === "number" ? body.seed : undefined,
+    });
 
     if (body?.persistSnapshot !== false) {
       await ReplaySnapshotModel.findOneAndUpdate(
@@ -79,14 +92,17 @@ export async function POST(req: NextRequest) {
             capturedAt: new Date(snapshot.capturedAtMs),
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       ).catch(() => null);
     }
 
     const replayResult = await ReplayEngine.executeReplay(snapshot, {
       mode,
+      seed: typeof body?.seed === "number" ? body.seed : undefined,
+      overrideInput: body?.overrideInput,
       overridePolicy: body?.overridePolicy,
       counterfactualToolResults: body?.counterfactualToolResults,
+      persistTrace: true,
     });
 
     const causalReport = CausalDiagnosticsEngine.reconstruct({
@@ -100,6 +116,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       snapshotId: snapshot.snapshotId,
+      executionKind: replayResult.executionKind,
+      sideEffectPolicy: replayResult.sideEffectPolicy,
+      missingEvidence: replayResult.missingEvidence,
       replay: replayResult,
       causal: causalReport,
     });

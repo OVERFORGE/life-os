@@ -14,11 +14,22 @@
  */
 
 import crypto from "node:crypto";
-import { ExecutionCoordinator } from "../orchestration/runtime/ExecutionCoordinator";
+import {
+  ExecutionCoordinator,
+  type CoordinatedExecutionOptions,
+} from "../orchestration/runtime/ExecutionCoordinator";
 import { createRequestContext, type RequestContext } from "../orchestration/runtime/RequestContext";
 import { PendingApprovalStore } from "../orchestration/approval/PendingApprovalStore";
+import {
+  createTraceContext,
+  runWithTraceContext,
+  withSpan,
+} from "../orchestration/observability/TraceContext";
+import { TracePersistenceService } from "../orchestration/observability/TracePersistenceService";
 import type { ActionProposal } from "../orchestration/contracts/ActionProposalContracts";
 import type { WorkflowExecutionPlan } from "../orchestration/contracts/WorkflowExecutionContracts";
+import type { SupervisorRequest, SupervisorResponse } from "../orchestration/supervisor/Supervisor";
+import type { DynamicRouter } from "../orchestration/supervisor/DynamicRouter";
 
 export class SimulationIsolationViolationError extends Error {
   constructor(message: string) {
@@ -192,6 +203,24 @@ export function assertSimulationSideEffectAllowed(capabilityURN?: string): void 
   }
 }
 
+/**
+ * Fail-closed environment guard ensuring simulation never targets a production DB URI.
+ */
+export function assertSimulationEnvironmentIsolated(dbUri?: string): void {
+  if (!dbUri) return;
+  const prodUri = process.env.MONGODB_URI;
+  if (prodUri && dbUri.trim() === prodUri.trim()) {
+    throw new SimulationIsolationViolationError(
+      "Simulation database URI matches production MONGODB_URI."
+    );
+  }
+  if (/\/life-os(?:\?|$)/i.test(dbUri) && !/lifeos_simulation/i.test(dbUri)) {
+    throw new SimulationIsolationViolationError(
+      `Simulation database URI '${dbUri.replace(/\/\/[^@]+@/, "//***@")}' targets production database.`
+    );
+  }
+}
+
 export class SimulationRuntimeAdapter {
   public readonly clock: FrozenSimulationClock;
   public readonly rng: SeededPrng;
@@ -253,15 +282,51 @@ export class SimulationRuntimeAdapter {
   async runPlan(
     userId: string,
     plan: WorkflowExecutionPlan,
-    explicitProposals?: ActionProposal[]
+    explicitProposals?: ActionProposal[],
+    options?: CoordinatedExecutionOptions & { persistTrace?: boolean }
   ) {
     for (const step of plan.steps) {
-      if (this.policy.hitlMode === "AUTO_APPROVE_LOW_RISK") {
-        assertSimulationSideEffectAllowed((step as any).capabilityURN);
-      }
+      assertSimulationSideEffectAllowed((step as any).capabilityURN);
     }
     const ctx = this.createContext({ userId });
-    const result = await this.coordinator.executePlan(ctx, plan, explicitProposals);
+    const traceCtx = createTraceContext({
+      traceId: ctx.traceId,
+      requestId: ctx.requestId,
+      executionId: ctx.executionId,
+      userId,
+      surface: "simulation",
+      environment: "simulation",
+    });
+
+    const result = await runWithTraceContext(traceCtx, async () => {
+      return withSpan(
+        {
+          layer: "routing",
+          component: "SimulationRuntimeAdapter",
+          operation: "runPlan",
+          inputs: { stepCount: plan.steps.length, hitlMode: this.policy.hitlMode },
+        },
+        async (span) => {
+          const r = await this.coordinator.executePlan(ctx, plan, explicitProposals, options);
+          span.setOutput({ status: r.status, actionsExecuted: r.actionsExecuted });
+          return r;
+        }
+      );
+    });
+
+    if (options?.persistTrace !== false) {
+      await TracePersistenceService.getInstance().persistTrace({
+        ctx: traceCtx,
+        status:
+          result.status === "AWAITING_APPROVAL"
+            ? "AWAITING_CONFIRMATION"
+            : result.status === "SUCCEEDED"
+              ? "COMPLETED"
+              : "FAILED",
+        terminationReason: `SIMULATION:${result.status}`,
+        userMessage: plan.userRequest,
+      });
+    }
 
     if (result.status === "AWAITING_APPROVAL" && result.pendingApprovalId) {
       const claim = await this.approvalStore.claim({
@@ -304,5 +369,53 @@ export class SimulationRuntimeAdapter {
       this.clock.now()
     );
     return result;
+  }
+
+  /**
+   * Executes a conversational turn through the shared ExecutionCoordinator
+   * inside an isolated simulation TraceContext.
+   */
+  async runTurn(
+    req: SupervisorRequest,
+    router: DynamicRouter
+  ): Promise<SupervisorResponse> {
+    const ctx = this.createContext({
+      userId: req.userId,
+      conversationId: req.conversationId,
+      requestId: req.requestId,
+      executionId: req.executionId,
+      timezone: req.timezone,
+    });
+    const traceCtx = createTraceContext({
+      traceId: ctx.traceId,
+      requestId: ctx.requestId,
+      executionId: ctx.executionId,
+      conversationId: ctx.conversationId,
+      userId: req.userId,
+      surface: "simulation",
+      environment: "simulation",
+    });
+
+    const response = await runWithTraceContext(traceCtx, () =>
+      this.coordinator.executeTurn(ctx, { req, router })
+    );
+
+    this.deliverySink.capture(
+      "message",
+      req.userId,
+      { executionId: response.executionId, response: response.response },
+      this.clock.now()
+    );
+
+    await TracePersistenceService.getInstance().persistTrace({
+      ctx: traceCtx,
+      status: "COMPLETED",
+      routingStrategy: response.routingDecision?.strategy,
+      terminationReason: response.terminationReason,
+      userMessage: req.message,
+      finalResponse: response.response,
+    });
+
+    return response;
   }
 }

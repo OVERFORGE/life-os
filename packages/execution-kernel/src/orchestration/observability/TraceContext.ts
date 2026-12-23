@@ -8,7 +8,14 @@ export type TraceSurface =
   | "desktop_hud"
   | "kernel_dispatch"
   | "direct_api"
+  | "approval_resume"
+  | "automation"
+  | "outbox_consumer"
+  | "simulation"
+  | "replay"
   | "inngest_worker";
+
+export type TraceEnvironment = "production" | "simulation" | "replay" | "test";
 
 export type TraceLayer =
   | "ingress"
@@ -73,7 +80,7 @@ export interface ActiveTraceContext {
   conversationId?: string;
   userId: string;
   surface: TraceSurface;
-  environment?: "production" | "simulation" | "test";
+  environment?: TraceEnvironment;
   startedAtMs: number;
   activeSpanStack: string[];
   langsmithRunId?: string;
@@ -89,6 +96,79 @@ export interface ActiveTraceContext {
   outboxEventIds: string[];
 }
 
+// ---------------------------------------------------------------------------
+// Fail-open incremental Live Span Event Bus (Workstream D6)
+// ---------------------------------------------------------------------------
+
+export interface TraceLiveEvent {
+  seq: number;
+  type: "span_started" | "span_completed" | "trace_finalized";
+  traceId: string;
+  parentTraceId?: string;
+  executionId: string;
+  surface: TraceSurface;
+  environment: TraceEnvironment;
+  timestampMs: number;
+  span?: Partial<TraceStepRecord>;
+  status?: string;
+}
+
+type TraceLiveListener = (event: TraceLiveEvent) => void;
+
+class TraceLiveEventBusImpl {
+  private seq = 0;
+  private readonly buffer: TraceLiveEvent[] = [];
+  private readonly MAX_BUFFER = 500;
+  private readonly listeners = new Set<TraceLiveListener>();
+
+  emit(event: Omit<TraceLiveEvent, "seq">): TraceLiveEvent {
+    const full: TraceLiveEvent = { seq: ++this.seq, ...event };
+    this.buffer.push(full);
+    if (this.buffer.length > this.MAX_BUFFER) {
+      this.buffer.shift();
+    }
+    for (const listener of this.listeners) {
+      try {
+        listener(full);
+      } catch {
+        // Fail-open: never break execution on subscriber error
+      }
+    }
+    return full;
+  }
+
+  subscribe(listener: TraceLiveListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getSince(sinceSeq: number): TraceLiveEvent[] {
+    if (!Number.isFinite(sinceSeq) || sinceSeq <= 0) {
+      return this.buffer.slice(-50);
+    }
+    return this.buffer.filter((e) => e.seq > sinceSeq);
+  }
+
+  getLatestSeq(): number {
+    return this.seq;
+  }
+
+  resetForTests(): void {
+    this.buffer.length = 0;
+    this.seq = 0;
+  }
+}
+
+const g = globalThis as unknown as { __lifeosTraceLiveBus?: TraceLiveEventBusImpl };
+export const traceLiveEventBus: TraceLiveEventBusImpl =
+  g.__lifeosTraceLiveBus || (g.__lifeosTraceLiveBus = new TraceLiveEventBusImpl());
+
+// ---------------------------------------------------------------------------
+// AsyncLocalStorage Trace Context
+// ---------------------------------------------------------------------------
+
 const traceStorage = new AsyncLocalStorage<ActiveTraceContext>();
 
 export function getActiveTraceContext(): ActiveTraceContext | undefined {
@@ -103,10 +183,20 @@ export function createTraceContext(params: {
   conversationId?: string;
   userId: string;
   surface: TraceSurface;
-  environment?: "production" | "simulation" | "test";
+  environment?: TraceEnvironment;
   langsmithRunId?: string;
   langsmithUrl?: string;
+  replayEvidenceId?: string;
 }): ActiveTraceContext {
+  const defaultEnv: TraceEnvironment =
+    process.env.LIFEOS_RUNTIME_ENV === "simulation"
+      ? "simulation"
+      : process.env.LIFEOS_RUNTIME_ENV === "replay"
+        ? "replay"
+        : process.env.NODE_ENV === "test"
+          ? "test"
+          : "production";
+
   return {
     traceId: params.traceId || generateId("trc"),
     parentTraceId: params.parentTraceId,
@@ -115,17 +205,12 @@ export function createTraceContext(params: {
     conversationId: params.conversationId,
     userId: params.userId,
     surface: params.surface,
-    environment:
-      params.environment ||
-      (process.env.LIFEOS_RUNTIME_ENV === "simulation"
-        ? "simulation"
-        : process.env.NODE_ENV === "test"
-          ? "test"
-          : "production"),
+    environment: params.environment || defaultEnv,
     startedAtMs: Date.now(),
     activeSpanStack: [],
     langsmithRunId: params.langsmithRunId,
     langsmithUrl: params.langsmithUrl,
+    replayEvidenceId: params.replayEvidenceId,
     steps: [],
     llmCalls: [],
     kernelActionIds: [],
@@ -133,10 +218,10 @@ export function createTraceContext(params: {
   };
 }
 
-export function runWithTraceContext<T>(
+export async function runWithTraceContext<T>(
   ctx: ActiveTraceContext,
-  fn: () => Promise<T> | T
-): Promise<T> | T {
+  fn: () => Promise<T>
+): Promise<T> {
   return traceStorage.run(ctx, fn);
 }
 
@@ -148,7 +233,7 @@ export function recordTraceStep(step: Omit<TraceStepRecord, "stepId"> & { stepId
     (ctx.activeSpanStack.length > 0
       ? ctx.activeSpanStack[ctx.activeSpanStack.length - 1]
       : undefined);
-  ctx.steps.push({
+  const record: TraceStepRecord = {
     stepId: step.stepId || generateId("stp"),
     parentSpanId,
     layer: step.layer,
@@ -162,7 +247,32 @@ export function recordTraceStep(step: Omit<TraceStepRecord, "stepId"> & { stepId
     outputs: step.outputs !== undefined ? sanitizeTracePayload(step.outputs) : undefined,
     error: step.error ? String(sanitizeTracePayload(step.error)) : undefined,
     errorCode: step.errorCode,
-  });
+  };
+  ctx.steps.push(record);
+  try {
+    traceLiveEventBus.emit({
+      type: "span_completed",
+      traceId: ctx.traceId,
+      parentTraceId: ctx.parentTraceId,
+      executionId: ctx.executionId,
+      surface: ctx.surface,
+      environment: ctx.environment || "production",
+      timestampMs: Date.now(),
+      span: {
+        stepId: record.stepId,
+        parentSpanId: record.parentSpanId,
+        layer: record.layer,
+        component: record.component,
+        operation: record.operation,
+        status: record.status,
+        durationMs: record.durationMs,
+        errorCode: record.errorCode,
+      },
+      status: record.status,
+    });
+  } catch {
+    // Fail-open
+  }
 }
 
 export interface ActiveSpanHandle {
@@ -175,8 +285,8 @@ export interface ActiveSpanHandle {
 
 /**
  * Standard fail-open nested span wrapper.
- * Automatically captures parent/child span relationships, duration, sanitized payloads,
- * and error classification without ever altering the wrapped function's result or error.
+ * Automatically captures parent/child span relationships, emits incremental live
+ * span_started/span_completed events, and never alters the wrapped function's result or error.
  */
 export async function withSpan<T>(
   opts: {
@@ -214,6 +324,29 @@ export async function withSpan<T>(
 
   if (ctx) {
     ctx.activeSpanStack.push(spanId);
+    try {
+      traceLiveEventBus.emit({
+        type: "span_started",
+        traceId: ctx.traceId,
+        parentTraceId: ctx.parentTraceId,
+        executionId: ctx.executionId,
+        surface: ctx.surface,
+        environment: ctx.environment || "production",
+        timestampMs: startedAtMs,
+        span: {
+          stepId: spanId,
+          parentSpanId,
+          layer: opts.layer,
+          component: opts.component,
+          operation: opts.operation,
+          status: "RUNNING",
+          startedAtMs,
+        },
+        status: "RUNNING",
+      });
+    } catch {
+      // Fail-open
+    }
   }
   try {
     const result = await fn(handle);

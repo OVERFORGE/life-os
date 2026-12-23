@@ -63,14 +63,16 @@ function run() {
     "apps/web/app/api/admin/observability/traces/route.ts",
     "apps/web/app/api/admin/observability/traces/[id]/route.ts",
     "apps/web/app/api/admin/observability/errors/route.ts",
+    "apps/web/app/api/admin/observability/events/route.ts",
     "apps/web/app/api/admin/observability/simulations/compare/route.ts",
+    "apps/web/app/api/admin/observability/replay/route.ts",
   ];
   for (const rel of routes) {
     const abs = path.resolve(__dirname, "../../../..", rel);
     const src = fs.readFileSync(abs, "utf8");
     assert.ok(src.includes("requireAdminSession"), `${rel} must guard with requireAdminSession()`);
   }
-  console.log("PASS 3: All 4 Phase 6 admin observability routes enforce requireAdminSession()");
+  console.log("PASS 3: All 6 admin observability routes enforce requireAdminSession()");
 
   // 4. Verify UI renders new panels and fixes Live Follow auto-hijack
   const pageSrc = fs.readFileSync(
@@ -79,12 +81,14 @@ function run() {
   );
   assert.ok(pageSrc.includes("TraceWaterfallAndGraph"));
   assert.ok(pageSrc.includes("ErrorExplorerPanel"));
+  assert.ok(pageSrc.includes("EventExplorerPanel"));
   assert.ok(pageSrc.includes("SimulationComparePanel"));
+  assert.ok(pageSrc.includes("ReplayExplorerPanel"));
   assert.ok(pageSrc.includes("mutationReceipts"));
   assert.ok(pageSrc.includes("consumerLedger"));
   assert.ok(pageSrc.includes("pendingNewCount"));
   assert.ok(!pageSrc.includes("if (parsed.traces[0]?.traceId && liveFollow) {\n            setSelectedId(parsed.traces[0].traceId);"));
-  console.log("PASS 4: Admin observability UI includes waterfall, graph, RCA, errors, compare, and non-hijacking Live Alerts");
+  console.log("PASS 4: Admin observability UI includes waterfall, true causal graph, RCA, errors, events, compare, replay, and non-hijacking Live Alerts");
 
   console.log("=== ALL PHASE 6 CHECKS PASSED (4/4) ===");
 }

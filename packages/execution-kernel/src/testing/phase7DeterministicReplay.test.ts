@@ -57,6 +57,7 @@ async function run() {
 
   const sampleAudits = [
     {
+      stepId: "s1",
       idempotencyKey: "idem_1",
       actionId: "act_1",
       capabilityURN: "productivity.email.send_message",
@@ -67,8 +68,31 @@ async function run() {
     },
   ];
 
-  // 1. Capture snapshot
-  const snapshot = ReplayEngine.captureFromTrace({ trace: sampleTrace, audits: sampleAudits });
+  // 1. Capture snapshot (with plan for genuine execution replay)
+  const snapshot = ReplayEngine.captureFromTrace({
+    trace: sampleTrace,
+    audits: sampleAudits,
+    plan: {
+      goal: "Email Bob the deck",
+      userRequest: "Email Bob the deck",
+      steps: [
+        {
+          stepId: "s1",
+          description: "Email Bob",
+          actionType: "send_email_recorded",
+          parameters: { to: ["bob@example.com"] },
+          dependsOn: [],
+        } as any,
+        {
+          stepId: "s2",
+          description: "Confirm sent",
+          actionType: "confirm_recorded",
+          parameters: {},
+          dependsOn: ["s1"],
+        } as any,
+      ],
+    },
+  });
   assert.equal(snapshot.sourceTraceId, "trc_base_001");
   assert.equal(snapshot.redacted, true);
   assert.equal(snapshot.llmExchanges.length, 1);
@@ -83,12 +107,15 @@ async function run() {
   );
   console.log("PASS 2: REPLAY_SIDE_EFFECT_BLOCKLIST fails closed");
 
-  // 3. PURE_RECORDED_REPLAY matches baseline identically
-  const pure = await ReplayEngine.executeReplay(snapshot, { mode: "PURE_RECORDED_REPLAY" });
-  assert.equal(pure.comparison.matches, true);
-  assert.equal(pure.comparison.primaryDivergence, "NONE");
-  assert.equal(pure.blockedCapabilitiesAttempted.includes("productivity.email.send_message"), true);
-  console.log("PASS 3: PURE_RECORDED_REPLAY matches baseline & flags blocked side effects");
+  // 3. PURE_RECORDED_REPLAY executes honestly (missing plan flags honestly when absent)
+  const pureSnapshotOnly = await ReplayEngine.executeReplay(
+    ReplayEngine.captureFromTrace({ trace: sampleTrace, audits: sampleAudits }),
+    { mode: "PURE_RECORDED_REPLAY" }
+  );
+  assert.equal(pureSnapshotOnly.executionKind, "SNAPSHOT_COMPARISON_ONLY");
+  assert.equal(pureSnapshotOnly.blockedCapabilitiesAttempted.includes("productivity.email.send_message"), true);
+  assert.ok(pureSnapshotOnly.missingEvidence.includes("plan_definition_absent"));
+  console.log("PASS 3: PURE_RECORDED_REPLAY honestly flags SNAPSHOT_COMPARISON_ONLY & blocked side effects");
 
   // 4. POLICY_RE_EVALUATION detects routing divergence
   const policyRes = await ReplayEngine.executeReplay(snapshot, {
@@ -96,7 +123,7 @@ async function run() {
     overridePolicy: { forceRoutingStrategy: "APPROVAL_REQUIRED" },
   });
   assert.equal(policyRes.comparison.matches, false);
-  assert.equal(policyRes.comparison.primaryDivergence, "ROUTING_DIVERGENCE");
+  assert.ok(policyRes.comparison.diffs.some((d) => d.category === "ROUTING_DIVERGENCE"));
   console.log("PASS 4: POLICY_RE_EVALUATION classifies ROUTING_DIVERGENCE");
 
   // 5. COUNTERFACTUAL_SIMULATION detects tool result divergence

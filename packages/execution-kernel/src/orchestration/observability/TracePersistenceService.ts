@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { ExecutionTraceRecordModel } from "../../server/db/models/ExecutionTraceRecordModel";
-import { ActiveTraceContext } from "./TraceContext";
+import { ActiveTraceContext, traceLiveEventBus } from "./TraceContext";
 import { sanitizeTracePayload } from "./TracePrivacy";
 
 export interface FinalizeTraceInput {
@@ -96,6 +96,21 @@ export class TracePersistenceService {
     this.recentInMemory.unshift(docPayload);
     if (this.recentInMemory.length > this.MAX_IN_MEMORY) {
       this.recentInMemory.length = this.MAX_IN_MEMORY;
+    }
+
+    try {
+      traceLiveEventBus.emit({
+        type: "trace_finalized",
+        traceId: ctx.traceId,
+        parentTraceId: ctx.parentTraceId,
+        executionId: ctx.executionId,
+        surface: ctx.surface,
+        environment: ctx.environment || "production",
+        timestampMs: endedAtMs,
+        status: input.status,
+      });
+    } catch {
+      // Fail-open
     }
 
     if (mongoose.connection && mongoose.connection.readyState === 1) {

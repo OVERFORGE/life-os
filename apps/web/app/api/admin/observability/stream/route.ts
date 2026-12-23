@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { connectDB } from "@/server/db/connect";
 import { requireAdminSession } from "@/lib/adminAuth";
 import { ExecutionTraceRecordModel } from "@/server/db/models/ExecutionTraceRecordModel";
+import { traceLiveEventBus, type TraceLiveEvent } from "@life-os/execution-kernel";
 
 export const dynamic = "force-dynamic";
 
@@ -11,12 +12,46 @@ export async function GET(req: NextRequest) {
 
   await connectDB();
 
+  const { searchParams } = new URL(req.url);
+  const lastEventIdHeader = req.headers.get("last-event-id");
+  const sinceSeqParam = searchParams.get("sinceSeq") || lastEventIdHeader || "0";
+  const initialSinceSeq = Number.parseInt(sinceSeqParam, 10) || 0;
+
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setInterval> | null = null;
+  let unsubscribeLive: (() => void) | null = null;
   let lastSeenIso = new Date(Date.now() - 5000).toISOString();
+  const seenSeqs = new Set<number>();
 
   const stream = new ReadableStream({
     async start(controller) {
+      const sendEvent = (payload: any, id?: number) => {
+        try {
+          const idLine = id !== undefined ? `id: ${id}\n` : "";
+          controller.enqueue(encoder.encode(`${idLine}data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // Stream closed
+        }
+      };
+
+      const emitLiveEvent = (ev: TraceLiveEvent) => {
+        if (seenSeqs.has(ev.seq)) return;
+        seenSeqs.add(ev.seq);
+        if (seenSeqs.size > 1000) {
+          const oldest = seenSeqs.values().next().value;
+          if (oldest !== undefined) seenSeqs.delete(oldest);
+        }
+        sendEvent({ type: "live_span", event: ev }, ev.seq);
+      };
+
+      // Replay missed incremental span events on reconnect
+      for (const missed of traceLiveEventBus.getSince(initialSinceSeq)) {
+        emitLiveEvent(missed);
+      }
+
+      // Subscribe to incremental span_started / span_completed / trace_finalized events
+      unsubscribeLive = traceLiveEventBus.subscribe(emitLiveEvent);
+
       const pushBatch = async () => {
         try {
           const docs = await ExecutionTraceRecordModel.find({
@@ -25,7 +60,7 @@ export async function GET(req: NextRequest) {
             .sort({ startedAt: -1 })
             .limit(20)
             .select(
-              "traceId parentTraceId requestId executionId userId surface status routingStrategy terminationReason startedAt durationMs userMessagePreview langsmithUrl updatedAt"
+              "traceId parentTraceId requestId executionId userId environment surface status routingStrategy terminationReason startedAt durationMs userMessagePreview langsmithUrl updatedAt"
             )
             .lean();
 
@@ -35,13 +70,13 @@ export async function GET(req: NextRequest) {
               return dt > max ? dt : max;
             }, new Date(lastSeenIso));
             lastSeenIso = newest.toISOString();
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ type: "traces_update", traces: docs })}\n\n`)
-            );
+            sendEvent({ type: "traces_update", traces: docs });
           } else {
-            controller.enqueue(encoder.encode(`: keepalive\n\n`));
+            try {
+              controller.enqueue(encoder.encode(`: keepalive\n\n`));
+            } catch {}
           }
-        } catch (_) {}
+        } catch {}
       };
 
       await pushBatch();
@@ -49,13 +84,15 @@ export async function GET(req: NextRequest) {
 
       req.signal.addEventListener("abort", () => {
         if (timer) clearInterval(timer);
+        if (unsubscribeLive) unsubscribeLive();
         try {
           controller.close();
-        } catch (_) {}
+        } catch {}
       });
     },
     cancel() {
       if (timer) clearInterval(timer);
+      if (unsubscribeLive) unsubscribeLive();
     },
   });
 

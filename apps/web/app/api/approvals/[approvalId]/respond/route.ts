@@ -6,6 +6,11 @@ import { ensureKernelAdaptersRegistered } from "@/server/kernel/routeMutationHel
 import {
   KernelCapabilityService,
   PendingApprovalStore,
+  createTraceContext,
+  runWithTraceContext,
+  withSpan,
+  linkTraceAction,
+  TracePersistenceService,
   type ActionProposal,
   type ApprovalDecision,
 } from "@life-os/execution-kernel";
@@ -14,9 +19,9 @@ import {
  * POST /api/approvals/[approvalId]/respond
  *
  * Unified HMAC-signed Human-in-the-Loop approval endpoint.
- * Enforces user ownership, cryptographic signature verification, expiry,
- * atomic 2-phase claim with lease fencing, replay protection, and causal
- * originTraceId -> resumedTraceId linkage.
+ * Establishes a NEW executionId & resumedTraceId causally linked to originTraceId,
+ * records explicit spans for claim/validation (including rejections/expiry),
+ * decision, and resumed execution, and persists the trace fail-open.
  */
 export async function POST(
   req: NextRequest,
@@ -46,121 +51,206 @@ export async function POST(
   ensureKernelAdaptersRegistered();
 
   const resumedTraceId = `trc_resumed_${crypto.randomUUID()}`;
-  const store = PendingApprovalStore.getInstance();
-
-  const claim = await store.claim({
-    approvalId,
+  const resumedExecutionId = `exec_resumed_${crypto.randomUUID()}`;
+  const requestId = req.headers.get("x-request-id")?.trim() || `req_apr_${crypto.randomUUID()}`;
+  const traceCtx = createTraceContext({
+    traceId: resumedTraceId,
+    requestId,
+    executionId: resumedExecutionId,
     userId: String(userId),
-    resumedTraceId,
-    providedSignature: typeof body?.signature === "string" ? body.signature : undefined,
+    surface: "approval_resume",
   });
 
-  if (!claim.ok) {
-    return NextResponse.json(
-      {
-        ok: false,
-        code: claim.code,
-        error: claim.message,
-        currentStatus: claim.currentStatus,
-      },
-      { status: claim.statusCode }
-    );
-  }
-
-  const { approval, leaseToken } = claim;
-
-  if (decision === "reject" || decision === "cancel") {
-    const finalStatus = decision === "reject" ? "REJECTED" : "CANCELLED";
-    await store.finalize({
-      approvalId: approval.approvalId,
-      leaseToken,
-      status: finalStatus,
-      reason: typeof body?.reason === "string" ? body.reason : undefined,
-    });
-    return NextResponse.json({
-      ok: true,
-      approvalId: approval.approvalId,
-      status: finalStatus,
-      originTraceId: approval.originTraceId,
-      resumedTraceId,
-    });
-  }
-
-  const proposal: ActionProposal = {
-    id: `apr_exec_${approval.approvalId}`,
-    domain: approval.domain,
-    actionType: approval.actionType as any,
-    payload: {
-      ...approval.canonicalPayload,
-      ...(approval.capabilityURN ? { capabilityURN: approval.capabilityURN } : {}),
-      ...(approval.providerId ? { providerId: approval.providerId } : {}),
-      approvalId: approval.approvalId,
-      userExplicitlyConfirmedSchema: true,
-    },
-    rationale: `Approved via unified PendingApproval ${approval.approvalId}`,
-    reversibility: "irreversible_external",
-    idempotencyKey: `apr_${approval.approvalId}_${approval.canonicalPayloadHash.slice(0, 24)}`,
-  };
+  const store = PendingApprovalStore.getInstance();
+  let traceStatus: "COMPLETED" | "FAILED" = "FAILED";
+  let terminationReason = "APPROVAL_PENDING";
 
   try {
-    const execResult = await KernelCapabilityService.getInstance().executeAction(
-      String(userId),
-      proposal
-    );
-
-    if (!execResult.success) {
-      await store.finalize({
-        approvalId: approval.approvalId,
-        leaseToken,
-        status: "FAILED",
-        error: execResult.error || "Execution failed after approval",
-      });
-      return NextResponse.json(
+    return await runWithTraceContext(traceCtx, async () => {
+      const claim = await withSpan(
         {
-          ok: false,
+          layer: "routing",
+          component: "PendingApprovalStore",
+          operation: "claimApproval",
+          inputs: { approvalId, decision },
+        },
+        async (span) => {
+          const r = await store.claim({
+            approvalId,
+            userId: String(userId),
+            resumedTraceId,
+            providedSignature: typeof body?.signature === "string" ? body.signature : undefined,
+          });
+          if (!r.ok) {
+            span.setErrorCode(r.code);
+            span.setOutput({ ok: false, code: r.code, currentStatus: r.currentStatus });
+          } else {
+            traceCtx.parentTraceId = r.approval.originTraceId;
+            span.setOutput({
+              ok: true,
+              originTraceId: r.approval.originTraceId,
+              originExecutionId: r.approval.executionId,
+            });
+          }
+          return r;
+        }
+      );
+
+      if (!claim.ok) {
+        traceCtx.errorCode = claim.code;
+        terminationReason = `APPROVAL_${claim.code}`;
+        return NextResponse.json(
+          {
+            ok: false,
+            code: claim.code,
+            error: claim.message,
+            currentStatus: claim.currentStatus,
+            resumedTraceId,
+          },
+          { status: claim.statusCode }
+        );
+      }
+
+      const { approval, leaseToken } = claim;
+
+      if (decision === "reject" || decision === "cancel") {
+        const finalStatus = decision === "reject" ? "REJECTED" : "CANCELLED";
+        await withSpan(
+          {
+            layer: "routing",
+            component: "PendingApprovalStore",
+            operation: `finalize:${finalStatus}`,
+            inputs: { approvalId: approval.approvalId, decision },
+          },
+          () =>
+            store.finalize({
+              approvalId: approval.approvalId,
+              leaseToken,
+              status: finalStatus,
+              reason: typeof body?.reason === "string" ? body.reason : undefined,
+            })
+        );
+        traceStatus = "COMPLETED";
+        terminationReason = `APPROVAL_${finalStatus}`;
+        return NextResponse.json({
+          ok: true,
           approvalId: approval.approvalId,
-          status: "FAILED",
-          error: execResult.error || "Execution failed after approval",
+          status: finalStatus,
+          executionId: resumedExecutionId,
           originTraceId: approval.originTraceId,
           resumedTraceId,
+        });
+      }
+
+      const proposal: ActionProposal = {
+        id: `apr_exec_${approval.approvalId}`,
+        domain: approval.domain,
+        actionType: approval.actionType as any,
+        payload: {
+          ...approval.canonicalPayload,
+          ...(approval.capabilityURN ? { capabilityURN: approval.capabilityURN } : {}),
+          ...(approval.providerId ? { providerId: approval.providerId } : {}),
+          approvalId: approval.approvalId,
+          userExplicitlyConfirmedSchema: true,
         },
-        { status: 500 }
-      );
-    }
+        rationale: `Approved via unified PendingApproval ${approval.approvalId}`,
+        reversibility: "irreversible_external",
+        idempotencyKey: `apr_${approval.approvalId}_${approval.canonicalPayloadHash.slice(0, 24)}`,
+      };
+      linkTraceAction(proposal.id);
 
-    await store.finalize({
-      approvalId: approval.approvalId,
-      leaseToken,
-      status: "EXECUTED",
-      result: execResult.data,
-    });
+      try {
+        const execResult = await withSpan(
+          {
+            layer: "kernel",
+            component: "KernelCapabilityService",
+            operation: `approved:${approval.actionType}`,
+            inputs: { approvalId: approval.approvalId, capabilityURN: approval.capabilityURN },
+          },
+          async (span) => {
+            const r = await KernelCapabilityService.getInstance().executeAction(
+              String(userId),
+              proposal
+            );
+            span.setOutput({ success: r.success, status: r.status, error: r.error });
+            return r;
+          }
+        );
 
-    return NextResponse.json({
-      ok: true,
-      approvalId: approval.approvalId,
-      status: "EXECUTED",
-      executionId: approval.executionId,
-      originTraceId: approval.originTraceId,
-      resumedTraceId,
-      data: execResult.data,
+        if (!execResult.success) {
+          await store.finalize({
+            approvalId: approval.approvalId,
+            leaseToken,
+            status: "FAILED",
+            error: execResult.error || "Execution failed after approval",
+          });
+          traceCtx.errorCode = execResult.status || "POST_APPROVAL_FAILED";
+          terminationReason = execResult.error || "POST_APPROVAL_FAILED";
+          return NextResponse.json(
+            {
+              ok: false,
+              approvalId: approval.approvalId,
+              status: "FAILED",
+              error: execResult.error || "Execution failed after approval",
+              executionId: resumedExecutionId,
+              originTraceId: approval.originTraceId,
+              resumedTraceId,
+            },
+            { status: 500 }
+          );
+        }
+
+        await store.finalize({
+          approvalId: approval.approvalId,
+          leaseToken,
+          status: "EXECUTED",
+          result: execResult.data,
+        });
+
+        traceStatus = "COMPLETED";
+        terminationReason = "APPROVAL_EXECUTED";
+        return NextResponse.json({
+          ok: true,
+          approvalId: approval.approvalId,
+          status: "EXECUTED",
+          executionId: resumedExecutionId,
+          originExecutionId: approval.executionId,
+          originTraceId: approval.originTraceId,
+          resumedTraceId,
+          data: execResult.data,
+        });
+      } catch (err: any) {
+        await store.finalize({
+          approvalId: approval.approvalId,
+          leaseToken,
+          status: "FAILED",
+          error: err?.message || "Unexpected execution failure",
+        });
+        traceCtx.errorCode = err?.code || "POST_APPROVAL_EXCEPTION";
+        terminationReason = err?.message || "POST_APPROVAL_EXCEPTION";
+        return NextResponse.json(
+          {
+            ok: false,
+            approvalId: approval.approvalId,
+            status: "FAILED",
+            error: err?.message || "Unexpected execution failure",
+            executionId: resumedExecutionId,
+            originTraceId: approval.originTraceId,
+            resumedTraceId,
+          },
+          { status: 500 }
+        );
+      }
     });
-  } catch (err: any) {
-    await store.finalize({
-      approvalId: approval.approvalId,
-      leaseToken,
-      status: "FAILED",
-      error: err?.message || "Unexpected execution failure",
-    });
-    return NextResponse.json(
-      {
-        ok: false,
-        approvalId: approval.approvalId,
-        status: "FAILED",
-        error: err?.message || "Unexpected execution failure",
-        originTraceId: approval.originTraceId,
-        resumedTraceId,
-      },
-      { status: 500 }
-    );
+  } finally {
+    await TracePersistenceService.getInstance()
+      .persistTrace({
+        ctx: traceCtx,
+        status: traceStatus,
+        routingStrategy: "APPROVAL_RESUMPTION",
+        terminationReason,
+        userMessage: `approval:${approvalId}:${decision}`,
+      })
+      .catch(() => {});
   }
 }

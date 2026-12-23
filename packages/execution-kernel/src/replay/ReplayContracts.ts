@@ -1,15 +1,32 @@
 /**
  * ReplayContracts.ts
  *
- * Phase 7 contracts for deterministic replay and causal diagnostics.
- * Defines 4 explicit replay modes and the fail-closed side-effect blocklist.
+ * Phase 7 / Post-Phase 0-7 Hardening contracts for genuine deterministic replay
+ * and causal diagnostics. Clearly distinguishes:
+ *  - GENUINE_EXECUTION_REPLAY (re-runs plan through isolated ExecutionCoordinator)
+ *  - SNAPSHOT_COMPARISON_ONLY (historical trace lacks replayable plan/evidence)
  */
+
+import type { ActionProposal } from "../orchestration/contracts/ActionProposalContracts";
+import type { WorkflowExecutionPlan } from "../orchestration/contracts/WorkflowExecutionContracts";
+import type { GovernancePolicy } from "../orchestration/runtime/RequestContext";
 
 export type ReplayMode =
   | "PURE_RECORDED_REPLAY"
   | "POLICY_RE_EVALUATION"
   | "DRY_RUN_PLANNER"
   | "COUNTERFACTUAL_SIMULATION";
+
+export type ReplayExecutionKind =
+  | "GENUINE_EXECUTION_REPLAY"
+  | "DRY_RUN_PLAN_VALIDATION"
+  | "SNAPSHOT_COMPARISON_ONLY";
+
+export type DivergenceClass =
+  | "EXPECTED_NONDETERMINISTIC"
+  | "GENUINE_DIVERGENCE"
+  | "MISSING_HISTORICAL_EVIDENCE"
+  | "UNSUPPORTED_REPLAY_OPERATION";
 
 export const REPLAY_SIDE_EFFECT_BLOCKLIST = new Set<string>([
   "productivity.email.send_message",
@@ -32,6 +49,28 @@ export class ReplayIsolationViolationError extends Error {
   }
 }
 
+export interface ReplayLlmExchange {
+  key: string;
+  promptHash: string;
+  messages?: Array<{ role: string; content: string }>;
+  model?: string;
+  provider?: string;
+  parameters?: Record<string, any>;
+  response: string;
+}
+
+export interface ReplayToolResultRecord {
+  stepId?: string;
+  idempotencyKey: string;
+  capabilityURN: string;
+  actionType?: string;
+  providerId?: string;
+  input?: Record<string, any>;
+  result: any;
+  status: string;
+  error?: string;
+}
+
 export interface ReplaySnapshotPayload {
   snapshotId: string;
   sourceTraceId: string;
@@ -39,45 +78,55 @@ export interface ReplaySnapshotPayload {
   requestId?: string;
   userId: string;
   environment: string;
+  schemaVersion?: number;
+  softwareVersion?: string;
+  seed?: number;
   capturedAtMs: number;
   redacted: boolean;
   sanitizedInput: Record<string, any>;
   contextSummary: Record<string, any>;
+  routingDecision?: Record<string, any>;
+  plan?: WorkflowExecutionPlan;
+  proposals?: ActionProposal[];
+  approvalDecisions?: Array<{ approvalId: string; status: string; decision?: string }>;
+  outboxEventIds?: string[];
+  stateRevisions?: Record<string, number>;
+  executionOrder?: string[];
   worldModelSummary?: Record<string, any>;
   memorySummary?: Record<string, any>;
-  llmExchanges: Array<{
-    key: string;
-    promptHash: string;
-    model?: string;
-    provider?: string;
-    response: string;
-  }>;
-  toolResults: Array<{
-    idempotencyKey: string;
-    capabilityURN: string;
-    providerId?: string;
-    result: any;
-    status: string;
-  }>;
+  missingEvidenceFlags?: string[];
+  llmExchanges: ReplayLlmExchange[];
+  toolResults: ReplayToolResultRecord[];
   expectedOutcome: {
     status: string;
     routingStrategy?: string;
     stepCount: number;
+    executionOrder?: string[];
     errorCode?: string;
+    seed?: number;
   };
-  policySnapshot?: Record<string, any>;
+  policySnapshot?: Partial<GovernancePolicy> & {
+    forceRoutingStrategy?: string;
+    forceStatus?: string;
+  };
 }
 
 export type DivergenceCategory =
   | "NONE"
   | "STATUS_DIVERGENCE"
   | "ROUTING_DIVERGENCE"
+  | "PLAN_STRUCTURE_DIVERGENCE"
+  | "ORDERING_DIVERGENCE"
   | "STEP_COUNT_DIVERGENCE"
   | "ERROR_DIVERGENCE"
-  | "TOOL_RESULT_DIVERGENCE";
+  | "TOOL_RESULT_DIVERGENCE"
+  | "OUTBOX_DIVERGENCE"
+  | "SEED_DIVERGENCE"
+  | "MISSING_EVIDENCE";
 
 export interface ReplayDiffEntry {
   category: Exclude<DivergenceCategory, "NONE">;
+  divergenceClass: DivergenceClass;
   field: string;
   baseline: any;
   replayed: any;
@@ -92,17 +141,40 @@ export interface ReplayComparisonResult {
 
 export interface ReplayExecutionResult {
   replayId: string;
+  replayTraceId: string;
+  parentTraceId: string;
   mode: ReplayMode;
+  executionKind: ReplayExecutionKind;
   sourceTraceId: string;
   snapshotId: string;
   executedAtMs: number;
+  seed: number;
+  sideEffectPolicy: {
+    productionDbWritesAllowed: false;
+    externalMutationsAllowed: false;
+    liveLlmCallsAllowed: false;
+    realDeliveryAllowed: false;
+    blockedCapabilities: string[];
+  };
+  missingEvidence: string[];
+  dryRunPlanReport?: {
+    valid: boolean;
+    errorCode?: string;
+    errors: string[];
+    plannedWaves: string[][];
+    resourceClaims: Record<string, string[]>;
+  };
   replayedOutcome: {
     status: string;
     routingStrategy?: string;
     stepCount: number;
+    executionOrder: string[];
     errorCode?: string;
     toolCallsReplayed: number;
     llmCallsReplayed: number;
+    actionsExecuted: number;
+    pendingApprovalId?: string;
+    seededSample?: number;
   };
   comparison: ReplayComparisonResult;
   blockedCapabilitiesAttempted: string[];

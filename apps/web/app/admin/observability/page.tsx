@@ -19,6 +19,10 @@ import {
   ErrorExplorerPanel,
   SimulationComparePanel,
 } from "@/features/admin/observability/ErrorsAndSimulationsPanels";
+import {
+  EventExplorerPanel,
+  ReplayExplorerPanel,
+} from "@/features/admin/observability/EventAndReplayPanels";
 
 interface TraceSummary {
   traceId: string;
@@ -95,7 +99,7 @@ interface TraceDetailResponse {
   };
 }
 
-type PageMode = "traces" | "errors" | "simulations";
+type PageMode = "traces" | "errors" | "events" | "simulations" | "replay";
 type TraceWideTab = "llm" | "kernel_outbox" | "consumers_memory" | "rca" | "frontend" | "workers";
 
 const STATUS_BADGE: Record<string, string> = {
@@ -132,6 +136,7 @@ export default function AdminObservabilityPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [liveFollow, setLiveFollow] = useState(true);
+  const [liveSpanCount, setLiveSpanCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -215,7 +220,9 @@ export default function AdminObservabilityPage() {
     es.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
-        if (parsed.type === "traces_update" && Array.isArray(parsed.traces) && parsed.traces.length > 0) {
+        if (parsed.type === "live_span") {
+          setLiveSpanCount((c) => c + 1);
+        } else if (parsed.type === "traces_update" && Array.isArray(parsed.traces) && parsed.traces.length > 0) {
           const newestId = parsed.traces[0]?.traceId;
           if (!selectedIdRef.current && newestId) {
             setSelectedId(newestId);
@@ -279,7 +286,7 @@ export default function AdminObservabilityPage() {
             }`}
           >
             <Radio className="w-3.5 h-3.5" />
-            {liveFollow ? "Live Alerts: ON" : "Live Alerts: OFF"}
+            {liveFollow ? `Live Alerts: ON (${liveSpanCount} spans)` : "Live Alerts: OFF"}
           </button>
           <button
             type="button"
@@ -293,12 +300,14 @@ export default function AdminObservabilityPage() {
       </div>
 
       {/* Mode Tabs */}
-      <div className="flex items-center gap-2 border-b border-stone-800 pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-stone-800 pb-2">
         {(
           [
-            ["traces", "Traces Inspector"],
+            ["traces", "Execution Explorer"],
             ["errors", "Error Explorer"],
+            ["events", "Event Explorer"],
             ["simulations", "Simulation Comparator"],
+            ["replay", "Replay Explorer"],
           ] as [PageMode, string][]
         ).map(([mode, label]) => (
           <button
@@ -321,8 +330,12 @@ export default function AdminObservabilityPage() {
           environmentFilter={environmentFilter}
           onOpenTrace={openTraceFromOtherTab}
         />
+      ) : pageMode === "events" ? (
+        <EventExplorerPanel />
       ) : pageMode === "simulations" ? (
         <SimulationComparePanel />
+      ) : pageMode === "replay" ? (
+        <ReplayExplorerPanel defaultTraceId={selectedId} />
       ) : (
         <>
           {/* Filters */}
@@ -545,12 +558,17 @@ export default function AdminObservabilityPage() {
                     </div>
                   </div>
 
-                  {/* Waterfall & Dynamic Component Graph */}
+                  {/* Waterfall & True Causal Relationship Graph */}
                   <TraceWaterfallAndGraph
+                    traceId={detail.trace.traceId}
                     steps={steps}
                     totalDurationMs={detail.trace.durationMs}
                     activeStepIdx={activeStepIdx}
                     onSelectStep={setActiveStepIdx}
+                    outboxEvents={detail.correlated.outboxEvents}
+                    consumerLedger={detail.correlated.consumerLedger}
+                    pendingApprovals={detail.correlated.pendingApprovals}
+                    linkedWorkerTraces={detail.correlated.linkedWorkerTraces}
                   />
 
                   {/* Step-by-Step Debugger */}

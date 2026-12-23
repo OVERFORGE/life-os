@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo } from "react";
+import { buildCausalGraph } from "@/features/admin/observability/causalGraphBuilder";
 
 export interface SpanLike {
   stepId: string;
@@ -16,15 +17,36 @@ export interface SpanLike {
 }
 
 export function TraceWaterfallAndGraph({
+  traceId,
   steps,
   totalDurationMs,
   activeStepIdx,
   onSelectStep,
+  outboxEvents,
+  consumerLedger,
+  pendingApprovals,
+  linkedWorkerTraces,
 }: {
+  traceId?: string;
   steps: SpanLike[];
   totalDurationMs: number;
   activeStepIdx: number;
   onSelectStep: (idx: number) => void;
+  outboxEvents?: Array<{ eventId: string; type?: string; deliveryStatus?: string }>;
+  consumerLedger?: Array<{ eventId: string; consumerName: string; status: string }>;
+  pendingApprovals?: Array<{
+    approvalId: string;
+    status: string;
+    originTraceId?: string;
+    resumedTraceId?: string;
+  }>;
+  linkedWorkerTraces?: Array<{
+    traceId: string;
+    parentTraceId?: string;
+    surface?: string;
+    status?: string;
+    durationMs?: number;
+  }>;
 }) {
   const { minStart, spanWindow, depths } = useMemo(() => {
     if (steps.length === 0) {
@@ -54,41 +76,20 @@ export function TraceWaterfallAndGraph({
     };
   }, [steps, totalDurationMs]);
 
-  const componentEdges = useMemo(() => {
-    const nodes = new Map<string, { component: string; count: number; failed: number; totalMs: number }>();
-    const edges = new Map<string, { from: string; to: string; count: number }>();
+  const causalGraph = useMemo(
+    () =>
+      buildCausalGraph({
+        traceId,
+        steps,
+        outboxEvents,
+        consumerLedger,
+        pendingApprovals,
+        linkedWorkerTraces,
+      }),
+    [traceId, steps, outboxEvents, consumerLedger, pendingApprovals, linkedWorkerTraces]
+  );
 
-    for (let i = 0; i < steps.length; i++) {
-      const s = steps[i];
-      const existing = nodes.get(s.component) || {
-        component: s.component,
-        count: 0,
-        failed: 0,
-        totalMs: 0,
-      };
-      existing.count += 1;
-      if (s.status === "FAILED" || s.error) existing.failed += 1;
-      existing.totalMs += Number(s.durationMs || 0);
-      nodes.set(s.component, existing);
-
-      if (i > 0) {
-        const prev = steps[i - 1].component;
-        if (prev !== s.component) {
-          const edgeKey = `${prev}=>${s.component}`;
-          const e = edges.get(edgeKey) || { from: prev, to: s.component, count: 0 };
-          e.count += 1;
-          edges.set(edgeKey, e);
-        }
-      }
-    }
-
-    return {
-      nodes: Array.from(nodes.values()),
-      edges: Array.from(edges.values()),
-    };
-  }, [steps]);
-
-  if (steps.length === 0) {
+  if (steps.length === 0 && causalGraph.nodes.length === 0) {
     return null;
   }
 
@@ -98,7 +99,7 @@ export function TraceWaterfallAndGraph({
       <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 space-y-2">
         <div className="flex items-center justify-between">
           <div className="text-xs font-mono uppercase tracking-wider text-amber-400">
-            Waterfall Timeline
+            Causal Waterfall Timeline
           </div>
           <div className="text-[10px] font-mono text-stone-500">
             Window: {spanWindow}ms
@@ -147,47 +148,59 @@ export function TraceWaterfallAndGraph({
         </div>
       </div>
 
-      {/* Dynamic Runtime Component Graph */}
+      {/* True Causal Relationship Graph */}
       <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="text-xs font-mono uppercase tracking-wider text-amber-400">
-            Dynamic Component Graph
+            Causal Relationship Graph
           </div>
           <div className="text-[10px] font-mono text-stone-500">
-            {componentEdges.nodes.length} nodes · {componentEdges.edges.length} edges
+            {causalGraph.nodes.length} nodes · {causalGraph.edges.length} causal edges
           </div>
         </div>
-        <div className="flex flex-wrap gap-2 max-h-[14vh] overflow-y-auto">
-          {componentEdges.nodes.map((node) => (
+        {causalGraph.missingParentRefs.length > 0 && (
+          <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-mono text-amber-200">
+            {causalGraph.missingParentRefs.length} missing parentSpanId reference(s) detected (no edge fabricated).
+          </div>
+        )}
+        <div className="flex flex-wrap gap-1.5 max-h-[14vh] overflow-y-auto">
+          {causalGraph.nodes.map((node) => (
             <div
-              key={node.component}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono ${
-                node.failed > 0
+              key={node.id}
+              className={`px-2 py-1 rounded border text-[10px] font-mono ${
+                node.status === "FAILED"
                   ? "bg-rose-500/10 border-rose-500/40 text-rose-200"
-                  : "bg-stone-900 border-stone-800 text-stone-200"
+                  : node.kind === "OUTBOX_EVENT" || node.kind === "CONSUMER"
+                    ? "bg-sky-500/10 border-sky-500/30 text-sky-200"
+                    : node.kind === "APPROVAL"
+                      ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                      : "bg-stone-900 border-stone-800 text-stone-200"
               }`}
             >
-              <div className="font-semibold">{node.component}</div>
-              <div className="text-[10px] text-stone-400">
-                {node.count}× · {node.totalMs}ms
-                {node.failed > 0 ? ` · ${node.failed} err` : ""}
-              </div>
+              <span className="opacity-60">{node.kind}:</span> {node.label}
+              {node.missingParentSpanId ? " [missing parent]" : ""}
             </div>
           ))}
         </div>
         <div className="space-y-1 max-h-[12vh] overflow-y-auto border-t border-stone-800/80 pt-2">
-          {componentEdges.edges.map((edge) => (
-            <div
-              key={`${edge.from}->${edge.to}`}
-              className="text-[10px] font-mono text-stone-400 flex items-center justify-between"
-            >
-              <span className="truncate">
-                <span className="text-stone-200">{edge.from}</span> →{" "}
-                <span className="text-amber-300">{edge.to}</span>
-              </span>
-              <span>×{edge.count}</span>
+          {causalGraph.edges.length === 0 ? (
+            <div className="text-[10px] font-mono text-stone-500">
+              No explicit causal edges recorded.
             </div>
-          ))}
+          ) : (
+            causalGraph.edges.map((edge, idx) => (
+              <div
+                key={`${edge.from}->${edge.to}:${idx}`}
+                className="text-[10px] font-mono text-stone-400 flex items-center justify-between gap-2"
+              >
+                <span className="truncate">
+                  <span className="text-stone-200">{edge.from}</span> →{" "}
+                  <span className="text-amber-300">{edge.to}</span>
+                </span>
+                <span className="shrink-0 text-stone-500">{edge.kind}</span>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

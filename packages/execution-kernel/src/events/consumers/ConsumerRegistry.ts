@@ -18,6 +18,14 @@ import {
   ConsumerProcessingLedgerModel,
   IConsumerProcessingLedgerDoc,
 } from "../../server/db/models/ConsumerProcessingLedgerModel";
+import {
+  createTraceContext,
+  runWithTraceContext,
+  withSpan,
+  linkTraceOutboxEvent,
+} from "../../orchestration/observability/TraceContext";
+import { TracePersistenceService } from "../../orchestration/observability/TracePersistenceService";
+import { generateId } from "../../shared/ids";
 
 export interface ICanonicalConsumer {
   name: string;
@@ -122,9 +130,64 @@ export class ConsumerRegistry {
       }
 
       const start = Date.now();
+      const envMeta = (envelope as any).metadata || {};
+      const parentTraceId =
+        typeof envMeta.traceId === "string" && envMeta.traceId.trim()
+          ? envMeta.traceId.trim()
+          : undefined;
+      const consumerTraceCtx = createTraceContext({
+        parentTraceId,
+        requestId:
+          typeof envMeta.requestId === "string" && envMeta.requestId.trim()
+            ? envMeta.requestId.trim()
+            : generateId("req"),
+        executionId:
+          typeof envMeta.executionId === "string" && envMeta.executionId.trim()
+            ? envMeta.executionId.trim()
+            : generateId("exec"),
+        userId: String(envelope.userId || "unknown"),
+        surface: "outbox_consumer",
+      });
+
       try {
-        const result = await consumer.process(envelope, leaseGeneration);
+        const result = await runWithTraceContext(consumerTraceCtx, async () => {
+          linkTraceOutboxEvent(envelope.eventId);
+          return withSpan(
+            {
+              layer: "outbox",
+              component: consumer.name,
+              operation: envelope.type,
+              inputs: {
+                eventId: envelope.eventId,
+                aggregateId: envelope.aggregateId,
+                leaseGeneration,
+                parentTraceId,
+              },
+            },
+            async (span) => {
+              const r = await consumer.process(envelope, leaseGeneration);
+              span.setOutput({ status: r.status, error: r.error });
+              if (r.status === "FAILED_RETRYABLE" || r.status === "FAILED_TERMINAL") {
+                span.setErrorCode(r.status);
+                consumerTraceCtx.errorCode = r.status;
+              }
+              return r;
+            }
+          );
+        });
         const durationMs = Date.now() - start;
+
+        await TracePersistenceService.getInstance()
+          .persistTrace({
+            ctx: consumerTraceCtx,
+            status:
+              result.status === "FAILED_RETRYABLE" || result.status === "FAILED_TERMINAL"
+                ? "FAILED"
+                : "COMPLETED",
+            routingStrategy: "OUTBOX_CONSUMER",
+            terminationReason: `${consumer.name}:${result.status}`,
+          })
+          .catch(() => {});
 
         await this.ledgerModel.findOneAndUpdate(
           { ledgerKey },
@@ -141,6 +204,8 @@ export class ConsumerRegistry {
               executionDurationMs: durationMs,
               leaseGeneration,
               errorDetails: result.error || null,
+              traceId: consumerTraceCtx.traceId,
+              parentTraceId: parentTraceId || null,
               processedAt: new Date(),
             },
           },
@@ -155,6 +220,16 @@ export class ConsumerRegistry {
         }
       } catch (err: any) {
         const durationMs = Date.now() - start;
+        consumerTraceCtx.errorCode = err?.code || "CONSUMER_EXCEPTION";
+        await TracePersistenceService.getInstance()
+          .persistTrace({
+            ctx: consumerTraceCtx,
+            status: "FAILED",
+            routingStrategy: "OUTBOX_CONSUMER",
+            terminationReason: err?.message || "CONSUMER_EXCEPTION",
+          })
+          .catch(() => {});
+
         await this.ledgerModel.findOneAndUpdate(
           { ledgerKey },
           {
@@ -170,6 +245,8 @@ export class ConsumerRegistry {
               executionDurationMs: durationMs,
               leaseGeneration,
               errorDetails: err?.message || "Unhandled exception in consumer",
+              traceId: consumerTraceCtx.traceId,
+              parentTraceId: parentTraceId || null,
               processedAt: new Date(),
             },
           },

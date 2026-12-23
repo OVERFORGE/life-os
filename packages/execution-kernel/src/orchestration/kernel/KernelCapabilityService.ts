@@ -137,6 +137,10 @@ export class KernelCapabilityService implements IKernelCapabilityService {
   private workerId: string;
   private aggregateModelResolver?: (type: string) => any;
 
+  public getRegistry(): ActionAdapterRegistry {
+    return this.registry;
+  }
+
   // Bounded in-Memory L1 idempotency cache (mirrors durable ActionAuditRecord collection)
   private static readonly MAX_L1_AUDIT_ENTRIES = 2000;
   private auditStore: Map<string, StoredActionAudit> = new Map();
