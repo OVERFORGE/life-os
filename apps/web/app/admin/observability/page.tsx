@@ -513,6 +513,14 @@ export default function AdminObservabilityPage() {
                   {/* Trace Summary */}
                   <div className="bg-stone-950 border border-stone-800 rounded-xl p-4 flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-wider">
+                        <span className="px-2 py-0.5 rounded border border-stone-700 bg-stone-900 text-stone-300">
+                          Recorded Trace Inspection
+                        </span>
+                        <span className="px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-200">
+                          env: {detail.trace.environment || "unknown"}
+                        </span>
+                      </div>
                       <div className="text-xs font-mono text-stone-400 break-all">
                         Trace <span className="text-stone-200">{detail.trace.traceId}</span> · Exec{" "}
                         <span className="text-stone-200">{detail.trace.executionId}</span>
@@ -561,11 +569,15 @@ export default function AdminObservabilityPage() {
                   {/* Waterfall & True Causal Relationship Graph */}
                   <TraceWaterfallAndGraph
                     traceId={detail.trace.traceId}
+                    parentTraceId={detail.trace.parentTraceId}
+                    executionId={detail.trace.executionId}
                     steps={steps}
                     totalDurationMs={detail.trace.durationMs}
                     activeStepIdx={activeStepIdx}
                     onSelectStep={setActiveStepIdx}
+                    audits={detail.correlated.audits}
                     outboxEvents={detail.correlated.outboxEvents}
+                    mutationReceipts={detail.correlated.mutationReceipts}
                     consumerLedger={detail.correlated.consumerLedger}
                     pendingApprovals={detail.correlated.pendingApprovals}
                     linkedWorkerTraces={detail.correlated.linkedWorkerTraces}

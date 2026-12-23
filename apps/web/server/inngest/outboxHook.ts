@@ -92,6 +92,10 @@ export function registerOutboxInngestHook(): void {
             userId: e.userId,
             expectedEpoch: e.mutationIntent?.fencingEpoch ?? 0,
             correlationId: e.correlationId,
+            traceId: e.metadata?.traceId,
+            parentTraceId: e.metadata?.parentTraceId,
+            executionId: e.metadata?.executionId,
+            requestId: e.metadata?.requestId,
           },
         }));
 

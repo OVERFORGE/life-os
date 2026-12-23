@@ -42,6 +42,11 @@ export interface PendingApprovalRecord {
   decisionReason?: string;
   executionResult?: any;
   executionError?: string;
+  continuationState?: {
+    plan: any;
+    approvedStepId: string;
+    priorCompletedOutputs: Record<string, any>;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -58,6 +63,11 @@ export interface CreatePendingApprovalInput {
   providerId?: string;
   summary: string;
   payload: Record<string, any>;
+  continuationState?: {
+    plan: any;
+    approvedStepId: string;
+    priorCompletedOutputs: Record<string, any>;
+  };
   ttlMs?: number;
 }
 

@@ -22,8 +22,8 @@ Because async queue workers do not share `AsyncLocalStorage`, `OutboxStorageServ
 
 ## Live Streaming & Causal Graphs
 
-- **Incremental live events:** `traceLiveEventBus` holds an in-process 500-event ring buffer with monotonic sequence numbers (`span_started`, `span_completed`, `trace_finalized`). `GET /api/admin/observability/stream` replays missed events via `sinceSeq` / `Last-Event-ID` alongside a 2-second DB poll fallback.
-- **True causal graph:** `apps/web/features/admin/observability/causalGraphBuilder.ts` builds graphs strictly from persisted `parentSpanId`, `eventId`, `approvalId`, and `parentTraceId` links. Missing parent references are surfaced explicitly—no edges are guessed from array order.
+- **Incremental live events:** `traceLiveEventBus` holds an in-process 500-event ring buffer (with a 100-listener cap and `droppedEvents` backpressure counter) emitting `span_started`, `span_completed`, `span_failed`, and `trace_finalized`. `GET /api/admin/observability/stream` replays missed events via `sinceSeq` / `Last-Event-ID`, guards against slow-consumer backpressure (`controller.desiredSize`), and keeps a 2-second DB poll fallback.
+- **True causal graph:** `packages/execution-kernel/src/orchestration/observability/causalGraphBuilder.ts` (exported cleanly to the web client via `@life-os/execution-kernel/causal-graph`) builds graphs strictly from persisted `parentTraceId`, `parentSpanId`, `executionId`, `eventId`, `approvalId`, and audit/receipt links. Missing parents and unlinked nodes are surfaced explicitly in `missingParentRefs` and `unknownRelationshipNodeIds`—no edges are guessed from array order.
 
 ## Privacy & Redaction
 
@@ -57,11 +57,15 @@ Available at `/admin/observability` (every backing API enforces `requireAdminSes
 
 ### Isolation & Honest Classification
 
-Every replay runs against `InMemoryKernelCollection`, `FrozenSimulationClock`, `SeededPrng`, and replay-safe adapters. `REPLAY_SIDE_EFFECT_BLOCKLIST` and `assertNoProductionDbAccess()` fail closed on prohibited capabilities or production database targets.
+Every replay instantiates a fresh `ReplayHarness` (`InMemoryKernelCollection`, `PendingApprovalStore({ forceInMemory: true })`, `FrozenSimulationClock`, `SeededPrng`, `RecordedLlmTransport`, and fresh registry/kernel/coordinator instances) and verifies zero overlap with production singletons. `REPLAY_SIDE_EFFECT_BLOCKLIST` and `assertNoProductionDbAccess()` fail closed on prohibited capabilities or production database targets.
 
-Responses explicitly declare `executionKind`:
-- `GENUINE_EXECUTION_REPLAY` when a full recorded plan was executed.
-- `DRY_RUN_PLAN_VALIDATION` when only planning/validation ran.
+Responses explicitly declare one of 7 `executionKind` values:
+- `GENUINE_EXECUTION_REPLAY` when `PURE_RECORDED_REPLAY` executes a recorded plan through `ReplayHarness`.
+- `POLICY_RE_EVALUATION` when a plan is re-executed against overridden governance/routing policy.
+- `DRY_RUN_EXECUTION` when only validation, wave ordering, and conflict checks run (zero mutations).
+- `COUNTERFACTUAL_SIMULATION` when alternative inputs/tool outcomes execute through downstream steps.
 - `SNAPSHOT_COMPARISON_ONLY` when an older trace lacks a stored plan definition.
+- `INSUFFICIENT_REPLAY_EVIDENCE` when required evidence is absent under strict mode or dry-run without a plan.
+- `REPLAY_FAILED` when replay fails or is blocked by an isolation violation.
 
 `ReplayComparator` classifies diffs into `GENUINE_DIVERGENCE`, `EXPECTED_NONDETERMINISTIC`, `MISSING_HISTORICAL_EVIDENCE`, or `UNSUPPORTED_REPLAY_OPERATION`. `CausalDiagnosticsEngine` merges spans, audits, outbox events, receipts, ledger rows, and approvals into a single timeline separating observed facts from hypotheses.

@@ -102,7 +102,7 @@ export interface ActiveTraceContext {
 
 export interface TraceLiveEvent {
   seq: number;
-  type: "span_started" | "span_completed" | "trace_finalized";
+  type: "span_started" | "span_completed" | "span_failed" | "trace_finalized";
   traceId: string;
   parentTraceId?: string;
   executionId: string;
@@ -117,8 +117,10 @@ type TraceLiveListener = (event: TraceLiveEvent) => void;
 
 class TraceLiveEventBusImpl {
   private seq = 0;
+  private droppedEvents = 0;
   private readonly buffer: TraceLiveEvent[] = [];
   private readonly MAX_BUFFER = 500;
+  private readonly MAX_LISTENERS = 100;
   private readonly listeners = new Set<TraceLiveListener>();
 
   emit(event: Omit<TraceLiveEvent, "seq">): TraceLiveEvent {
@@ -126,6 +128,7 @@ class TraceLiveEventBusImpl {
     this.buffer.push(full);
     if (this.buffer.length > this.MAX_BUFFER) {
       this.buffer.shift();
+      this.droppedEvents += 1;
     }
     for (const listener of this.listeners) {
       try {
@@ -138,6 +141,10 @@ class TraceLiveEventBusImpl {
   }
 
   subscribe(listener: TraceLiveListener): () => void {
+    if (this.listeners.size >= this.MAX_LISTENERS) {
+      this.droppedEvents += 1;
+      return () => { };
+    }
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -155,9 +162,19 @@ class TraceLiveEventBusImpl {
     return this.seq;
   }
 
+  getStats(): { latestSeq: number; bufferSize: number; listenerCount: number; droppedEvents: number } {
+    return {
+      latestSeq: this.seq,
+      bufferSize: this.buffer.length,
+      listenerCount: this.listeners.size,
+      droppedEvents: this.droppedEvents,
+    };
+  }
+
   resetForTests(): void {
     this.buffer.length = 0;
     this.seq = 0;
+    this.droppedEvents = 0;
   }
 }
 
@@ -251,7 +268,7 @@ export function recordTraceStep(step: Omit<TraceStepRecord, "stepId"> & { stepId
   ctx.steps.push(record);
   try {
     traceLiveEventBus.emit({
-      type: "span_completed",
+      type: record.status === "FAILED" ? "span_failed" : "span_completed",
       traceId: ctx.traceId,
       parentTraceId: ctx.parentTraceId,
       executionId: ctx.executionId,

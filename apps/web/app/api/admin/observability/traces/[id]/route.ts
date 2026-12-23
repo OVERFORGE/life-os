@@ -84,7 +84,7 @@ export async function GET(_req: NextRequest, props: RouteParams) {
       PendingApprovalModel.find({
         $or: [
           { executionId: trace.executionId },
-          { originalTraceId: trace.traceId },
+          { originTraceId: trace.traceId },
           { resumedTraceId: trace.traceId },
         ],
       })
@@ -127,10 +127,10 @@ export async function GET(_req: NextRequest, props: RouteParams) {
         .catch(() => []),
       eventIds.length
         ? ConsumerProcessingLedgerModel.find({ eventId: { $in: eventIds } })
-            .sort({ updatedAt: -1 })
-            .limit(100)
-            .lean()
-            .catch(() => [])
+          .sort({ updatedAt: -1 })
+          .limit(100)
+          .lean()
+          .catch(() => [])
         : Promise.resolve([]),
     ]);
 

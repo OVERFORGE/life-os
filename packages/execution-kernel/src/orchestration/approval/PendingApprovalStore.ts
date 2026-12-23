@@ -83,6 +83,13 @@ function safeTimingEqualHex(a: string, b: string): boolean {
 export class PendingApprovalStore {
   private static instance: PendingApprovalStore;
   private memoryStore = new Map<string, PendingApprovalRecord>();
+  private readonly forceInMemory: boolean;
+  private readonly clock: () => number;
+
+  constructor(options?: { forceInMemory?: boolean; clock?: () => number }) {
+    this.forceInMemory = Boolean(options?.forceInMemory);
+    this.clock = options?.clock || (() => Date.now());
+  }
 
   static getInstance(): PendingApprovalStore {
     if (!PendingApprovalStore.instance) {
@@ -92,6 +99,7 @@ export class PendingApprovalStore {
   }
 
   private useDb(): boolean {
+    if (this.forceInMemory) return false;
     return Boolean(mongoose.connection && mongoose.connection.readyState === 1);
   }
 
@@ -99,7 +107,7 @@ export class PendingApprovalStore {
     const approvalId = input.approvalId || `apr_${crypto.randomUUID()}`;
     const nonce = crypto.randomBytes(16).toString("hex");
     const ttlMs = input.ttlMs ?? DEFAULT_APPROVAL_TTL_MS;
-    const now = new Date();
+    const now = new Date(this.clock());
     const expiresAt = new Date(now.getTime() + ttlMs);
     const canonicalJson = StepDataResolver.canonicalize(input.payload || {});
     const canonicalPayload = JSON.parse(canonicalJson);
@@ -137,6 +145,7 @@ export class PendingApprovalStore {
       leaseExpiresAt: null,
       expiresAt,
       respondedAt: null,
+      continuationState: input.continuationState,
       createdAt: now,
       updatedAt: now,
     };
@@ -164,7 +173,7 @@ export class PendingApprovalStore {
     if (!safeTimingEqualHex(expected, record.signature)) {
       return false;
     }
-    if (providedSignature && !safeTimingEqualHex(expected, providedSignature)) {
+    if (providedSignature !== undefined && !safeTimingEqualHex(expected, providedSignature)) {
       return false;
     }
     return true;
@@ -215,6 +224,7 @@ export class PendingApprovalStore {
     resumedTraceId: string;
     providedSignature?: string;
     leaseDurationMs?: number;
+    nowMs?: number;
   }): Promise<ClaimApprovalResult | ClaimApprovalError> {
     const existing = await this.findById(params.approvalId);
     if (!existing) {
@@ -241,7 +251,7 @@ export class PendingApprovalStore {
         statusCode: 403,
       };
     }
-    const now = new Date();
+    const now = new Date(params.nowMs ?? this.clock());
     if (new Date(existing.expiresAt).getTime() <= now.getTime()) {
       if (this.useDb() && existing.status === "AWAITING_APPROVAL") {
         await PendingApprovalModel.updateOne(

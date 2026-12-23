@@ -28,4 +28,5 @@ export * from "./runtime/ContextHydrator";
 export * from "./runtime/ExecutionCoordinator";
 export * from "./approval/PendingApprovalContracts";
 export * from "./approval/PendingApprovalStore";
+export * from "./observability/causalGraphBuilder";
 export * from "./persistence/CrashRecoveryEngine";

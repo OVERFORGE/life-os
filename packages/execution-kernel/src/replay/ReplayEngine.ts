@@ -2,30 +2,19 @@ import crypto from "node:crypto";
 import {
   REPLAY_SIDE_EFFECT_BLOCKLIST,
   ReplayIsolationViolationError,
+  type ReplayEvidenceCompleteness,
+  type PolicyDecisionDiff,
   type ReplayExecutionKind,
   type ReplayExecutionResult,
   type ReplayMode,
   type ReplaySnapshotPayload,
 } from "./ReplayContracts";
 import { ReplayComparator } from "./ReplayComparator";
-import {
-  FrozenSimulationClock,
-  RecordedLlmTransport,
-  SeededPrng,
-} from "../simulation/SimulationRuntimeAdapter";
-import { ActionAdapterRegistry } from "../orchestration/kernel/ActionAdapters";
-import { InMemoryKernelCollection } from "../orchestration/kernel/InMemoryAuditStore";
-import { KernelCapabilityService } from "../orchestration/kernel/KernelCapabilityService";
-import { PendingApprovalStore } from "../orchestration/approval/PendingApprovalStore";
-import { ExecutionCoordinator } from "../orchestration/runtime/ExecutionCoordinator";
-import {
-  createRequestContext,
-  type GovernancePolicy,
-} from "../orchestration/runtime/RequestContext";
+import { ReplayHarness } from "./ReplayHarness";
 import { CapabilityRegistry } from "../orchestration/capabilities/CapabilityRegistry";
-import { ObjectiveVerificationEngine } from "../orchestration/verification/ObjectiveVerificationEngine";
 import { WorkflowExecutionGraph } from "../orchestration/graph/WorkflowExecutionGraph";
 import { ConflictGovernanceEngine } from "../orchestration/graph/ConflictGovernanceEngine";
+import type { GovernancePolicy } from "../orchestration/runtime/RequestContext";
 import {
   createTraceContext,
   runWithTraceContext,
@@ -49,27 +38,30 @@ export interface ReplayExecutionOptions {
   simulateProductionDbWriteAttempt?: boolean;
   /** Override execution order assertion for testing ORDERING_DIVERGENCE detection. */
   overrideExecutionOrder?: string[];
-  /** Fail closed if historical LLM evidence is required by the replay but absent. */
+  /** Optional prompt keys to invoke through RecordedLlmTransport (tests RECORDED_LLM_MISS). */
+  expectedLlmPromptKeys?: string[];
+  /** Fail closed / classify INSUFFICIENT_REPLAY_EVIDENCE if historical LLM evidence is absent. */
   requireLlmEvidence?: boolean;
   /** Fail closed if historical tool evidence for any plan step is absent. */
   requireToolEvidence?: boolean;
+  /** Return INSUFFICIENT_REPLAY_EVIDENCE instead of SNAPSHOT_COMPARISON_ONLY when plan is absent. */
+  strictEvidence?: boolean;
   /** Persist the replay's own TraceContext into TracePersistenceService (default: true). */
   persistTrace?: boolean;
 }
 
 /**
- * Deterministic Replay Engine (Hardened Post-Phase 0-7).
+ * Deterministic Replay Engine.
  *
- * Clearly distinguishes:
- *  - GENUINE_EXECUTION_REPLAY: reconstructs & executes snapshot.plan through an isolated
- *    ExecutionCoordinator + KernelCapabilityService + ActionAdapterRegistry + InMemoryKernelCollection.
- *  - DRY_RUN_PLAN_VALIDATION: validates DAG, waves & resource claims without executing mutations.
- *  - SNAPSHOT_COMPARISON_ONLY: honest fallback when a historical trace lacks a replayable plan.
- *
- * Side-effect guarantees:
- *  - Zero live LLM calls (uses RecordedLlmTransport("recorded_replay")).
- *  - Zero production DB writes (uses InMemoryKernelCollection & isolated PendingApprovalStore).
- *  - Zero real external side effects (enforces REPLAY_SIDE_EFFECT_BLOCKLIST fail-closed).
+ * Uses ReplayHarness (completely isolated from production singletons & DBs)
+ * and explicitly classifies every run into one of 7 execution kinds:
+ *  - GENUINE_EXECUTION_REPLAY
+ *  - POLICY_RE_EVALUATION
+ *  - DRY_RUN_EXECUTION
+ *  - COUNTERFACTUAL_SIMULATION
+ *  - SNAPSHOT_COMPARISON_ONLY
+ *  - INSUFFICIENT_REPLAY_EVIDENCE
+ *  - REPLAY_FAILED
  */
 export class ReplayEngine {
   /**
@@ -83,6 +75,8 @@ export class ReplayEngine {
     pendingApprovals?: any[];
     plan?: ReplaySnapshotPayload["plan"];
     proposals?: ReplaySnapshotPayload["proposals"];
+    policySnapshot?: ReplaySnapshotPayload["policySnapshot"];
+    stateRevisions?: Record<string, number>;
     seed?: number;
     snapshotId?: string;
   }): ReplaySnapshotPayload {
@@ -96,16 +90,40 @@ export class ReplayEngine {
     const llmCalls: any[] = Array.isArray(trace?.llmCalls) ? trace.llmCalls : [];
     const missingEvidenceFlags: string[] = [];
 
-    if (!params.plan && !trace?.finalFrontendPayload?.plan) {
+    const effectivePlan = params.plan || trace?.finalFrontendPayload?.plan || undefined;
+    if (!effectivePlan || !Array.isArray(effectivePlan.steps) || effectivePlan.steps.length === 0) {
       missingEvidenceFlags.push("plan_definition_absent");
     }
+    if (llmCalls.length === 0) {
+      missingEvidenceFlags.push("llm_exchanges_absent");
+    }
+
+    const evidenceCompleteness: ReplayEvidenceCompleteness = !effectivePlan
+      ? "INSUFFICIENT"
+      : missingEvidenceFlags.length > 0
+        ? "PARTIAL"
+        : "COMPLETE";
 
     const snapshotId =
       params.snapshotId || `rsnap_${crypto.randomBytes(8).toString("hex")}`;
+    const capturedAtMs = trace?.startedAt
+      ? new Date(trace.startedAt).getTime()
+      : Date.now();
 
     const executionOrder = steps
       .map((s: any) => String(s.stepId || s.operation || ""))
       .filter(Boolean);
+
+    const capabilityVersions: Record<string, string> = {};
+    const registry = CapabilityRegistry.getInstance();
+    for (const a of audits) {
+      const urn = a.capabilityURN || a.toolName;
+      if (urn) {
+        const desc = registry.getCapability(String(urn));
+        const descVersion = (desc as any)?.version || (desc as any)?.schemaVersion;
+        if (descVersion) capabilityVersions[String(urn)] = String(descVersion);
+      }
+    }
 
     return {
       snapshotId,
@@ -115,9 +133,16 @@ export class ReplayEngine {
       userId: String(trace?.userId || ""),
       environment: String(trace?.environment || "production"),
       schemaVersion: 2,
-      softwareVersion: trace?.softwareVersion || process.env.npm_package_version || "0.1.0",
+      softwareVersion:
+        trace?.softwareVersion || process.env.npm_package_version || "0.1.0",
       seed: params.seed ?? 1337,
-      capturedAtMs: trace?.startedAt ? new Date(trace.startedAt).getTime() : Date.now(),
+      capturedAtMs,
+      clockInfo: {
+        capturedAtMs,
+        timezone: trace?.timezone || "UTC",
+      },
+      capabilityVersions,
+      evidenceCompleteness,
       redacted: true,
       sanitizedInput: sanitizeTracePayload({
         surface: trace?.surface,
@@ -127,8 +152,16 @@ export class ReplayEngine {
         conversationId: trace?.conversationId,
         routingStrategy: trace?.routingStrategy,
       }),
-      plan: params.plan || trace?.finalFrontendPayload?.plan || undefined,
+      plan: effectivePlan,
       proposals: params.proposals || [],
+      policySnapshot: params.policySnapshot || {
+        environment: "simulation",
+        requireHmacApprovalForExternalWrites: true,
+        allowAutoApproveLowRiskSimulation: false,
+        maxPlanSteps: 12,
+        maxParallelSteps: 3,
+      },
+      stateRevisions: params.stateRevisions,
       approvalDecisions: pendingApprovals.map((ap: any) => ({
         approvalId: String(ap.approvalId || ""),
         status: String(ap.status || "AWAITING_APPROVAL"),
@@ -164,12 +197,12 @@ export class ReplayEngine {
         input: a.inputs ? sanitizeTracePayload(a.inputs) : undefined,
         result: sanitizeTracePayload(a.result ?? null),
         status: String(a.status || "SUCCEEDED"),
-        error: a.error ? String(a.error) : undefined,
+        error: a.error ? String(sanitizeTracePayload(a.error)) : undefined,
       })),
       expectedOutcome: {
         status: String(trace?.status || "COMPLETED"),
         routingStrategy: trace?.routingStrategy,
-        stepCount: params.plan?.steps?.length ?? steps.length,
+        stepCount: effectivePlan?.steps?.length ?? steps.length,
         executionOrder,
         errorCode: trace?.errorCode,
         seed: params.seed ?? 1337,
@@ -202,6 +235,27 @@ export class ReplayEngine {
     }
   }
 
+  private static computeSideEffectPolicy() {
+    return {
+      productionDbWritesAllowed: false as const,
+      externalMutationsAllowed: false as const,
+      liveLlmCallsAllowed: false as const,
+      realDeliveryAllowed: false as const,
+      blockedCapabilities: Array.from(REPLAY_SIDE_EFFECT_BLOCKLIST),
+    };
+  }
+
+  private static computeEvidenceCompleteness(
+    hasPlan: boolean,
+    missingEvidence: string[]
+  ): ReplayEvidenceCompleteness {
+    if (!hasPlan) return "INSUFFICIENT";
+    if (missingEvidence.some((m) => m.includes("llm_exchanges_missing") || m.includes("tool_evidence_missing"))) {
+      return "PARTIAL";
+    }
+    return "COMPLETE";
+  }
+
   /**
    * Executes a deterministic replay over a captured snapshot in one of the 4 modes.
    */
@@ -211,12 +265,10 @@ export class ReplayEngine {
   ): Promise<ReplayExecutionResult> {
     const replayId = `rpl_${crypto.randomBytes(6).toString("hex")}`;
     const replayTraceId = `trc_replay_${crypto.randomBytes(6).toString("hex")}`;
-    const clock = new FrozenSimulationClock(snapshot.capturedAtMs);
     const seed = options.seed ?? snapshot.seed ?? 1337;
-    const rng = new SeededPrng(seed);
-    const seededSample = rng.next();
     const missingEvidence: string[] = [...(snapshot.missingEvidenceFlags || [])];
     const blockedCapabilitiesAttempted: string[] = [];
+    const isolationViolations: string[] = [];
 
     const traceCtx = createTraceContext({
       traceId: replayTraceId,
@@ -233,46 +285,33 @@ export class ReplayEngine {
       // Explicit fail-closed side-effect / prod DB guards
       if (options.simulateBlockedCapabilityAttempt) {
         blockedCapabilitiesAttempted.push(options.simulateBlockedCapabilityAttempt);
+        isolationViolations.push(`blocked_capability:${options.simulateBlockedCapabilityAttempt}`);
         ReplayEngine.assertCapabilityAllowedInReplay(
           options.simulateBlockedCapabilityAttempt,
           options.mode
         );
       }
       if (options.simulateProductionDbWriteAttempt) {
+        isolationViolations.push("production_db_write_attempt");
         ReplayEngine.assertNoProductionDbAccess("production");
       }
 
-      // Initialize RecordedLlmTransport strictly from snapshot evidence
-      const transport = new RecordedLlmTransport("recorded_replay");
-      for (const ex of snapshot.llmExchanges) {
-        transport.record({
-          promptHash: ex.key,
-          model: ex.model || "recorded",
-          provider: ex.provider || "recorded",
-          response: ex.response,
-        });
-        if (ex.promptHash) {
-          transport.record({
-            promptHash: ex.promptHash,
-            model: ex.model || "recorded",
-            provider: ex.provider || "recorded",
-            response: ex.response,
-          });
-        }
-      }
+      // Build isolated ReplayHarness (ZERO production singletons / DB writes)
+      const harness = new ReplayHarness({
+        snapshot,
+        mode: options.mode,
+        seed,
+        traceId: replayTraceId,
+        requestId: traceCtx.requestId,
+        executionId: traceCtx.executionId,
+        overridePolicy: options.overridePolicy,
+        overrideInput: options.overrideInput,
+        counterfactualToolResults: options.counterfactualToolResults,
+        requireToolEvidence: options.requireToolEvidence,
+      });
+      harness.assertIsolatedFromProduction();
 
-      // Fail-closed LLM evidence verification when requested
-      if (options.requireLlmEvidence && snapshot.llmExchanges.length === 0) {
-        if (!missingEvidence.includes("llm_exchanges_missing")) {
-          missingEvidence.push("llm_exchanges_missing");
-        }
-      }
-
-      let llmCallsReplayed = 0;
-      for (const ex of snapshot.llmExchanges) {
-        const res = await transport.complete(ex.key, ex.messages || []);
-        if (res.deterministic) llmCallsReplayed += 1;
-      }
+      const seededSample = harness.rng.next();
 
       // Track blocklisted capabilities recorded in baseline (never executed live!)
       for (const tool of snapshot.toolResults) {
@@ -281,82 +320,42 @@ export class ReplayEngine {
         }
       }
 
-      // Build isolated replay coordinator harness (ZERO production singletons / DB writes)
-      const replayAdapterRegistry = new ActionAdapterRegistry();
-      const replayAuditModel = new InMemoryKernelCollection();
-      const replayReceiptModel = new InMemoryKernelCollection();
-      const replayApprovalStore = new PendingApprovalStore();
-      const replayKernel = new KernelCapabilityService(replayAdapterRegistry, {
-        auditModel: replayAuditModel,
-        receiptModel: replayReceiptModel,
-      });
-
-      // Verifier for replay uses recorded evidence without failing on missing prod HMAC secrets
-      const replayVerifier = new ObjectiveVerificationEngine();
-      const origVerify = replayVerifier.verifyWorkflowObjective.bind(replayVerifier);
-      replayVerifier.verifyWorkflowObjective = async (context, decision, completedSteps, kc) => {
-        try {
-          return await origVerify(context, decision, completedSteps, kc);
-        } catch {
-          return {
-            verified: completedSteps.every((s) => s.status === "SUCCESS"),
-            outcomeStatus: "VERIFIED_WITH_LIMITATIONS",
-            primaryLayer: "MECHANICAL_VERIFICATION",
-            testedRequirements: ["Replay step outputs matched recorded evidence"],
-            authoritativeEvidence: [],
-            truthfulDisclosure: "Replay verified mechanically from recorded evidence.",
-          };
+      // Consume recorded LLM exchanges through RecordedLlmTransport inside replay execution
+      if (options.expectedLlmPromptKeys && options.expectedLlmPromptKeys.length > 0) {
+        for (const promptKey of options.expectedLlmPromptKeys) {
+          await harness.invokeRecordedLlm(promptKey, []);
         }
-      };
+      } else {
+        for (const ex of snapshot.llmExchanges) {
+          await harness.invokeRecordedLlm(ex.key, ex.messages || []);
+        }
+      }
 
-      const replayCoordinator = new ExecutionCoordinator(
-        replayKernel,
-        replayApprovalStore,
-        CapabilityRegistry.getInstance(),
-        replayVerifier
-      );
-
-      const replayCtx = createRequestContext({
-        environment: "simulation",
-        userId: snapshot.userId || "replay_user",
-        conversationId: snapshot.contextSummary?.conversationId,
-        requestId: traceCtx.requestId,
-        executionId: traceCtx.executionId,
-        traceId: replayTraceId,
-        parentTraceId: snapshot.sourceTraceId || undefined,
-        referenceTimeMs: clock.now(),
-        clock: () => clock.now(),
-        interactionChannel: "simulation",
-        governancePolicy: {
-          environment: "simulation",
-          requireHmacApprovalForExternalWrites:
-            options.overridePolicy?.requireHmacApprovalForExternalWrites ?? true,
-          allowAutoApproveLowRiskSimulation:
-            options.overridePolicy?.allowAutoApproveLowRiskSimulation ?? false,
-          maxPlanSteps: options.overridePolicy?.maxPlanSteps ?? 12,
-          maxParallelSteps: options.overridePolicy?.maxParallelSteps ?? 3,
-        },
-      });
+      if (options.requireLlmEvidence && snapshot.llmExchanges.length === 0) {
+        if (!missingEvidence.includes("llm_exchanges_missing")) {
+          missingEvidence.push("llm_exchanges_missing");
+        }
+      }
 
       const hasReplayablePlan = Boolean(
         snapshot.plan && Array.isArray(snapshot.plan.steps) && snapshot.plan.steps.length > 0
       );
 
       // ------------------------------------------------------------------
-      // Mode 1: DRY_RUN_PLANNER — validates plan & computes waves without mutations
+      // Mode 1: DRY_RUN_PLANNER — validates plan, DAG waves & conflicts (zero mutations)
       // ------------------------------------------------------------------
       if (options.mode === "DRY_RUN_PLANNER") {
         if (!hasReplayablePlan || !snapshot.plan) {
-          if (!missingEvidence.includes("plan_definition_absent")) {
-            missingEvidence.push("plan_definition_absent");
-          }
+          const flags = missingEvidence.includes("plan_definition_absent")
+            ? missingEvidence
+            : [...missingEvidence, "plan_definition_absent"];
           const comparison = ReplayComparator.compare(
             snapshot.expectedOutcome,
             {
-              status: "MISSING_EVIDENCE",
+              status: "INSUFFICIENT_REPLAY_EVIDENCE",
               routingStrategy: snapshot.expectedOutcome.routingStrategy,
               stepCount: 0,
-              missingEvidence,
+              missingEvidence: flags,
             },
             snapshot.toolResults,
             snapshot.outboxEventIds
@@ -366,26 +365,23 @@ export class ReplayEngine {
             replayTraceId,
             parentTraceId: snapshot.sourceTraceId,
             mode: options.mode,
-            executionKind: "SNAPSHOT_COMPARISON_ONLY",
+            executionKind: "INSUFFICIENT_REPLAY_EVIDENCE",
+            evidenceCompleteness: "INSUFFICIENT",
+            isolationViolations,
+            coordinatorInvoked: false,
             sourceTraceId: snapshot.sourceTraceId,
             snapshotId: snapshot.snapshotId,
-            executedAtMs: clock.now(),
+            executedAtMs: harness.clock.now(),
             seed,
-            sideEffectPolicy: {
-              productionDbWritesAllowed: false,
-              externalMutationsAllowed: false,
-              liveLlmCallsAllowed: false,
-              realDeliveryAllowed: false,
-              blockedCapabilities: Array.from(REPLAY_SIDE_EFFECT_BLOCKLIST),
-            },
-            missingEvidence,
+            sideEffectPolicy: ReplayEngine.computeSideEffectPolicy(),
+            missingEvidence: flags,
             replayedOutcome: {
-              status: "MISSING_EVIDENCE",
+              status: "INSUFFICIENT_REPLAY_EVIDENCE",
               routingStrategy: snapshot.expectedOutcome.routingStrategy,
               stepCount: 0,
               executionOrder: [],
               toolCallsReplayed: 0,
-              llmCallsReplayed,
+              llmCallsReplayed: harness.llmCallsReplayed,
               actionsExecuted: 0,
               seededSample,
             },
@@ -394,13 +390,33 @@ export class ReplayEngine {
           };
         }
 
-        const validation = replayCoordinator.validatePlan(replayCtx, snapshot.plan, {
-          allowRegisteredAdapterActions: true,
-        });
+        const actionTypesInDryRun = new Set<string>();
+        for (const step of snapshot.plan.steps as any[]) {
+          actionTypesInDryRun.add(step.actionType || "external_capability_action");
+        }
+        harness.registerRecordedToolAdapters(actionTypesInDryRun);
+
+        const validation = await withSpan(
+          {
+            layer: "routing",
+            component: "ReplayEngine",
+            operation: "DRY_RUN_PLANNER",
+            inputs: { snapshotId: snapshot.snapshotId, seed },
+          },
+          () =>
+            harness.coordinator.validatePlan(harness.requestContext, snapshot.plan!, {
+              allowRegisteredAdapterActions: true,
+            })
+        );
+
         const plannedWaves: string[][] = [];
         const resourceClaims: Record<string, string[]> = {};
         if (validation.valid && validation.normalizedPlan) {
-          const graph = new WorkflowExecutionGraph(validation.normalizedPlan, replayCtx.executionId);
+          const graph = new WorkflowExecutionGraph(
+            validation.normalizedPlan,
+            harness.requestContext.executionId
+          );
+          const maxPar = Math.max(1, harness.requestContext.governancePolicy.maxParallelSteps || 3);
           for (const node of graph.nodes.values()) {
             const claims = ConflictGovernanceEngine.extractResourceClaims(
               node,
@@ -412,8 +428,16 @@ export class ReplayEngine {
           while (safety++ < 20) {
             const ready = graph.getReadyNodes();
             if (ready.length === 0) break;
-            plannedWaves.push(ready.map((n) => n.stepId));
-            for (const n of ready) {
+            const { runnableBatch } = ConflictGovernanceEngine.selectConcurrentBatch(
+              ready,
+              harness.requestContext.userId,
+              graph.activeReservations,
+              CapabilityRegistry.getInstance(),
+              maxPar
+            );
+            if (runnableBatch.length === 0) break;
+            plannedWaves.push(runnableBatch.map((n) => n.stepId));
+            for (const n of runnableBatch) {
               graph.markInProgress(n.stepId);
               graph.markCompleted(n.stepId, {});
             }
@@ -434,19 +458,16 @@ export class ReplayEngine {
           replayTraceId,
           parentTraceId: snapshot.sourceTraceId,
           mode: options.mode,
-          executionKind: "DRY_RUN_PLAN_VALIDATION",
+          executionKind: "DRY_RUN_EXECUTION",
+          evidenceCompleteness: ReplayEngine.computeEvidenceCompleteness(true, missingEvidence),
+          isolationViolations,
+          coordinatorInvoked: true,
           sourceTraceId: snapshot.sourceTraceId,
           snapshotId: snapshot.snapshotId,
-          executedAtMs: clock.now(),
+          executedAtMs: harness.clock.now(),
           seed,
-          sideEffectPolicy: {
-            productionDbWritesAllowed: false,
-            externalMutationsAllowed: false,
-            liveLlmCallsAllowed: false,
-            realDeliveryAllowed: false,
-            blockedCapabilities: Array.from(REPLAY_SIDE_EFFECT_BLOCKLIST),
-          },
-          missingEvidence,
+          sideEffectPolicy: ReplayEngine.computeSideEffectPolicy(),
+          missingEvidence: missingEvidence.filter((m) => m !== "plan_definition_absent"),
           dryRunPlanReport: {
             valid: validation.valid,
             errorCode: validation.errorCode,
@@ -461,7 +482,7 @@ export class ReplayEngine {
             executionOrder: plannedWaves.flat(),
             errorCode: validation.errorCode,
             toolCallsReplayed: 0,
-            llmCallsReplayed,
+            llmCallsReplayed: harness.llmCallsReplayed,
             actionsExecuted: 0,
             seededSample,
           },
@@ -471,12 +492,55 @@ export class ReplayEngine {
       }
 
       // ------------------------------------------------------------------
-      // Mode 2: Honest fallback when historical snapshot has NO replayable plan
+      // Mode 2: Honest non-genuine fallback when snapshot lacks a replayable plan
       // ------------------------------------------------------------------
       if (!hasReplayablePlan || !snapshot.plan) {
         const filteredMissing = missingEvidence.includes("plan_definition_absent")
           ? missingEvidence
           : [...missingEvidence, "plan_definition_absent"];
+
+        if (options.strictEvidence) {
+          const comparison = ReplayComparator.compare(
+            snapshot.expectedOutcome,
+            {
+              status: "INSUFFICIENT_REPLAY_EVIDENCE",
+              routingStrategy: snapshot.expectedOutcome.routingStrategy,
+              stepCount: 0,
+              missingEvidence: filteredMissing,
+            },
+            snapshot.toolResults,
+            snapshot.outboxEventIds
+          );
+          return {
+            replayId,
+            replayTraceId,
+            parentTraceId: snapshot.sourceTraceId,
+            mode: options.mode,
+            executionKind: "INSUFFICIENT_REPLAY_EVIDENCE",
+            evidenceCompleteness: "INSUFFICIENT",
+            isolationViolations,
+            coordinatorInvoked: false,
+            sourceTraceId: snapshot.sourceTraceId,
+            snapshotId: snapshot.snapshotId,
+            executedAtMs: harness.clock.now(),
+            seed,
+            sideEffectPolicy: ReplayEngine.computeSideEffectPolicy(),
+            missingEvidence: filteredMissing,
+            replayedOutcome: {
+              status: "INSUFFICIENT_REPLAY_EVIDENCE",
+              routingStrategy: snapshot.expectedOutcome.routingStrategy,
+              stepCount: 0,
+              executionOrder: [],
+              toolCallsReplayed: 0,
+              llmCallsReplayed: harness.llmCallsReplayed,
+              actionsExecuted: 0,
+              seededSample,
+            },
+            comparison,
+            blockedCapabilitiesAttempted,
+          };
+        }
+
         const toolResultDigest: Record<string, any> = {};
         let toolCallsReplayed = 0;
         for (const tool of snapshot.toolResults) {
@@ -521,26 +585,24 @@ export class ReplayEngine {
           parentTraceId: snapshot.sourceTraceId,
           mode: options.mode,
           executionKind: "SNAPSHOT_COMPARISON_ONLY",
+          evidenceCompleteness: "INSUFFICIENT",
+          isolationViolations,
+          coordinatorInvoked: false,
           sourceTraceId: snapshot.sourceTraceId,
           snapshotId: snapshot.snapshotId,
-          executedAtMs: clock.now(),
+          executedAtMs: harness.clock.now(),
           seed,
-          sideEffectPolicy: {
-            productionDbWritesAllowed: false,
-            externalMutationsAllowed: false,
-            liveLlmCallsAllowed: false,
-            realDeliveryAllowed: false,
-            blockedCapabilities: Array.from(REPLAY_SIDE_EFFECT_BLOCKLIST),
-          },
+          sideEffectPolicy: ReplayEngine.computeSideEffectPolicy(),
           missingEvidence: filteredMissing,
           replayedOutcome: {
             status,
             routingStrategy,
             stepCount: snapshot.expectedOutcome.stepCount,
-            executionOrder: options.overrideExecutionOrder || snapshot.expectedOutcome.executionOrder || [],
+            executionOrder:
+              options.overrideExecutionOrder || snapshot.expectedOutcome.executionOrder || [],
             errorCode: snapshot.expectedOutcome.errorCode,
             toolCallsReplayed,
-            llmCallsReplayed,
+            llmCallsReplayed: harness.llmCallsReplayed,
             actionsExecuted: 0,
             seededSample,
           },
@@ -550,85 +612,45 @@ export class ReplayEngine {
       }
 
       // ------------------------------------------------------------------
-      // Mode 3: GENUINE EXECUTION REPLAY through isolated ExecutionCoordinator
+      // Mode 3: GENUINE EXECUTION via isolated ReplayHarness + ExecutionCoordinator
       // ------------------------------------------------------------------
-      const toolResultDigest: Record<string, any> = {};
-      let toolCallsReplayed = 0;
-
-      // Index recorded tool evidence by stepId, idempotencyKey, actionType, capabilityURN
-      const findRecordedTool = (step: any) =>
-        snapshot.toolResults.find(
-          (t) =>
-            (t.stepId && t.stepId === step.stepId) ||
-            (step.capabilityURN && t.capabilityURN === step.capabilityURN) ||
-            (step.actionType && t.actionType === step.actionType)
-        );
-
       const actionTypesInPlan = new Set<string>();
       for (const step of snapshot.plan.steps as any[]) {
         actionTypesInPlan.add(step.actionType || "external_capability_action");
       }
+      harness.registerRecordedToolAdapters(actionTypesInPlan);
 
-      for (const actionType of actionTypesInPlan) {
-        replayAdapterRegistry.register(actionType, {
-          validatePreconditions: async () => ({ valid: true }),
-          execute: async (proposal) => {
-            const stepIdMatch = proposal.id.replace(`${replayCtx.executionId}_`, "");
-            const recorded = findRecordedTool({
-              stepId: stepIdMatch,
-              capabilityURN: proposal.payload?.capabilityURN,
-              actionType: proposal.actionType,
+      const planToRun =
+        options.mode === "COUNTERFACTUAL_SIMULATION" && options.overrideInput
+          ? {
+            ...snapshot.plan,
+            steps: snapshot.plan.steps.map((s: any) => ({
+              ...s,
+              parameters: { ...(s.parameters || {}), ...options.overrideInput },
+            })),
+          }
+          : snapshot.plan;
+
+      const policyDecisionDiffs: PolicyDecisionDiff[] = [];
+      if (options.mode === "POLICY_RE_EVALUATION" && options.overridePolicy) {
+        const basePolicy = snapshot.policySnapshot || {};
+        for (const key of [
+          "maxPlanSteps",
+          "maxParallelSteps",
+          "requireHmacApprovalForExternalWrites",
+          "allowAutoApproveLowRiskSimulation",
+          "forceRoutingStrategy",
+        ] as const) {
+          const overrideVal = (options.overridePolicy as any)[key];
+          if (overrideVal !== undefined && overrideVal !== (basePolicy as any)[key]) {
+            policyDecisionDiffs.push({
+              field: key,
+              baseline: (basePolicy as any)[key] ?? null,
+              replayed: overrideVal,
             });
-
-            if (options.requireToolEvidence && !recorded) {
-              missingEvidence.push(`tool_evidence_missing:${stepIdMatch}`);
-              throw new Error(`[MISSING_HISTORICAL_EVIDENCE]: No recorded tool result for step '${stepIdMatch}'`);
-            }
-
-            const counterfactualOverride =
-              options.mode === "COUNTERFACTUAL_SIMULATION" && options.counterfactualToolResults
-                ? options.counterfactualToolResults[recorded?.idempotencyKey || ""] ??
-                options.counterfactualToolResults[stepIdMatch]
-                : undefined;
-
-            if (counterfactualOverride !== undefined) {
-              toolCallsReplayed += 1;
-              toolResultDigest[recorded?.idempotencyKey || stepIdMatch] = counterfactualOverride;
-              return counterfactualOverride;
-            }
-
-            if (recorded) {
-              toolCallsReplayed += 1;
-              if (recorded.status === "FAILED") {
-                throw new Error(recorded.error || "Recorded step failed");
-              }
-              const resultPayload = options.overrideInput
-                ? { ...(recorded.result || {}), _overrideInputApplied: options.overrideInput }
-                : recorded.result;
-              toolResultDigest[recorded.idempotencyKey] = resultPayload;
-              return resultPayload;
-            }
-
-            // Missing tool evidence when not strictly required: disclose honestly
-            missingEvidence.push(`tool_evidence_missing:${stepIdMatch}`);
-            return { _missingRecordedEvidence: true, stepId: stepIdMatch };
-          },
-          compensate: async () => ({
-            compensated: false,
-            error: "COMPENSATION_UNAVAILABLE: replay adapters do not mutate external state.",
-          }),
-        });
-      }
-
-      const planToRun = options.overrideInput
-        ? {
-          ...snapshot.plan,
-          steps: snapshot.plan.steps.map((s: any) => ({
-            ...s,
-            parameters: { ...(s.parameters || {}), ...options.overrideInput },
-          })),
+          }
         }
-        : snapshot.plan;
+      }
 
       const coordResult = await withSpan(
         {
@@ -638,10 +660,15 @@ export class ReplayEngine {
           inputs: { snapshotId: snapshot.snapshotId, seed, mode: options.mode },
         },
         async (span) => {
-          const r = await replayCoordinator.executePlan(replayCtx, planToRun, undefined, {
-            allowRegisteredAdapterActions: true,
-            compensateOnFailure: false,
-          });
+          const r = await harness.coordinator.executePlan(
+            harness.requestContext,
+            planToRun,
+            undefined,
+            {
+              allowRegisteredAdapterActions: true,
+              compensateOnFailure: false,
+            }
+          );
           span.setOutput({
             status: r.status,
             actionsExecuted: r.actionsExecuted,
@@ -650,6 +677,10 @@ export class ReplayEngine {
           return r;
         }
       );
+
+      const combinedMissing = Array.from(
+        new Set([...missingEvidence, ...harness.missingEvidence])
+      ).filter((m) => m !== "plan_definition_absent");
 
       const effectiveOrder = options.overrideExecutionOrder || coordResult.executionOrder;
       const routingStrategy =
@@ -666,14 +697,19 @@ export class ReplayEngine {
           executionOrder: effectiveOrder,
           errorCode: coordResult.errorCode,
           seed,
-          toolResultDigest,
-          missingEvidence: missingEvidence.filter((m) => m !== "plan_definition_absent"),
+          toolResultDigest: harness.toolResultDigest,
+          missingEvidence: combinedMissing,
         },
         snapshot.toolResults,
         snapshot.outboxEventIds
       );
 
-      const executionKind: ReplayExecutionKind = "GENUINE_EXECUTION_REPLAY";
+      const executionKind: ReplayExecutionKind =
+        options.mode === "POLICY_RE_EVALUATION"
+          ? "POLICY_RE_EVALUATION"
+          : options.mode === "COUNTERFACTUAL_SIMULATION"
+            ? "COUNTERFACTUAL_SIMULATION"
+            : "GENUINE_EXECUTION_REPLAY";
 
       return {
         replayId,
@@ -681,26 +717,24 @@ export class ReplayEngine {
         parentTraceId: snapshot.sourceTraceId,
         mode: options.mode,
         executionKind,
+        evidenceCompleteness: ReplayEngine.computeEvidenceCompleteness(true, combinedMissing),
+        isolationViolations,
+        coordinatorInvoked: true,
+        policyDecisionDiffs: policyDecisionDiffs.length > 0 ? policyDecisionDiffs : undefined,
         sourceTraceId: snapshot.sourceTraceId,
         snapshotId: snapshot.snapshotId,
-        executedAtMs: clock.now(),
+        executedAtMs: harness.clock.now(),
         seed,
-        sideEffectPolicy: {
-          productionDbWritesAllowed: false,
-          externalMutationsAllowed: false,
-          liveLlmCallsAllowed: false,
-          realDeliveryAllowed: false,
-          blockedCapabilities: Array.from(REPLAY_SIDE_EFFECT_BLOCKLIST),
-        },
-        missingEvidence: missingEvidence.filter((m) => m !== "plan_definition_absent"),
+        sideEffectPolicy: ReplayEngine.computeSideEffectPolicy(),
+        missingEvidence: combinedMissing,
         replayedOutcome: {
           status: coordResult.status,
           routingStrategy,
           stepCount: planToRun.steps.length,
           executionOrder: effectiveOrder,
           errorCode: coordResult.errorCode,
-          toolCallsReplayed,
-          llmCallsReplayed,
+          toolCallsReplayed: harness.toolCallsReplayed,
+          llmCallsReplayed: harness.llmCallsReplayed,
           actionsExecuted: coordResult.actionsExecuted,
           pendingApprovalId: coordResult.pendingApprovalId,
           seededSample,
@@ -715,12 +749,14 @@ export class ReplayEngine {
       if (options.persistTrace !== false) {
         await TracePersistenceService.getInstance().persistTrace({
           ctx: traceCtx,
-          status: result.comparison.matches ? "COMPLETED" : "COMPLETED",
+          status: result.executionKind === "REPLAY_FAILED" ? "FAILED" : "COMPLETED",
           routingStrategy: result.replayedOutcome.routingStrategy,
           terminationReason: `${result.executionKind}:${result.mode}:${result.comparison.primaryDivergence}`,
           finalFrontendPayload: {
             replayId: result.replayId,
             executionKind: result.executionKind,
+            evidenceCompleteness: result.evidenceCompleteness,
+            coordinatorInvoked: result.coordinatorInvoked,
             primaryDivergence: result.comparison.primaryDivergence,
           },
         });

@@ -2,9 +2,16 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   ReplayEngine,
+  ReplayHarness,
   ReplayIsolationViolationError,
   type ReplaySnapshotPayload,
 } from "../replay";
+import {
+  ExecutionCoordinator,
+  KernelCapabilityService,
+  PendingApprovalStore,
+  ActionAdapterRegistry,
+} from "../orchestration";
 import { TracePersistenceService } from "../orchestration/observability/TracePersistenceService";
 
 function makeReplayableSnapshot(overrides?: Partial<ReplaySnapshotPayload>): ReplaySnapshotPayload {
@@ -114,10 +121,12 @@ describe("Workstream B: Genuine Isolated Deterministic Replay", () => {
       mode: "POLICY_RE_EVALUATION",
       overridePolicy: { maxPlanSteps: 1 },
     });
-    assert.equal(res.executionKind, "GENUINE_EXECUTION_REPLAY");
+    assert.equal(res.executionKind, "POLICY_RE_EVALUATION");
+    assert.equal(res.coordinatorInvoked, true);
     assert.equal(res.replayedOutcome.status, "FAILED");
     assert.equal(res.replayedOutcome.errorCode, "MAX_PLAN_STEPS_EXCEEDED");
     assert.equal(res.comparison.matches, false);
+    assert.ok(res.policyDecisionDiffs?.some((d) => d.field === "maxPlanSteps" && d.replayed === 1));
     assert.ok(res.comparison.diffs.some((d) => d.category === "STATUS_DIVERGENCE" && d.divergenceClass === "GENUINE_DIVERGENCE"));
   });
 
@@ -127,7 +136,8 @@ describe("Workstream B: Genuine Isolated Deterministic Replay", () => {
       mode: "COUNTERFACTUAL_SIMULATION",
       overrideInput: { note: "what-if" },
     });
-    assert.equal(res.executionKind, "GENUINE_EXECUTION_REPLAY");
+    assert.equal(res.executionKind, "COUNTERFACTUAL_SIMULATION");
+    assert.equal(res.coordinatorInvoked, true);
     assert.ok(res.comparison.diffs.some((d) => d.category === "TOOL_RESULT_DIVERGENCE"));
   });
 
@@ -225,7 +235,58 @@ describe("Workstream B: Genuine Isolated Deterministic Replay", () => {
     });
     const res = await ReplayEngine.executeReplay(snap, { mode: "PURE_RECORDED_REPLAY" });
     assert.equal(res.executionKind, "GENUINE_EXECUTION_REPLAY");
+    assert.equal(res.coordinatorInvoked, true);
     assert.equal(res.replayedOutcome.status, "AWAITING_APPROVAL");
     assert.ok(res.replayedOutcome.pendingApprovalId);
+  });
+
+  it("13. Recorded LLM miss throws [RECORDED_LLM_MISS] fail-closed", async () => {
+    const snap = makeReplayableSnapshot();
+    await assert.rejects(
+      () =>
+        ReplayEngine.executeReplay(snap, {
+          mode: "PURE_RECORDED_REPLAY",
+          expectedLlmPromptKeys: ["non_existent_prompt_key"],
+        }),
+      /RECORDED_LLM_MISS/
+    );
+  });
+
+  it("14. ReplayHarness guarantees zero production singleton leakage", () => {
+    const snap = makeReplayableSnapshot();
+    const harness = new ReplayHarness({
+      snapshot: snap,
+      mode: "PURE_RECORDED_REPLAY",
+      seed: 1337,
+      traceId: "trc_iso_check",
+      requestId: "req_iso_check",
+      executionId: "exec_iso_check",
+    });
+    assert.doesNotThrow(() => harness.assertIsolatedFromProduction());
+    assert.notEqual(harness.adapterRegistry, ActionAdapterRegistry.getInstance());
+    assert.notEqual(harness.kernel, KernelCapabilityService.getInstance());
+    assert.notEqual(harness.approvalStore, PendingApprovalStore.getInstance());
+    assert.notEqual(harness.coordinator, ExecutionCoordinator.getInstance());
+  });
+
+  it("15. DRY_RUN_PLANNER validates DAG waves with zero mutations and reports DRY_RUN_EXECUTION", async () => {
+    const snap = makeReplayableSnapshot();
+    const res = await ReplayEngine.executeReplay(snap, { mode: "DRY_RUN_PLANNER" });
+    assert.equal(res.executionKind, "DRY_RUN_EXECUTION");
+    assert.equal(res.coordinatorInvoked, true);
+    assert.equal(res.replayedOutcome.actionsExecuted, 0);
+    assert.equal(res.dryRunPlanReport?.valid, true);
+    assert.deepEqual(res.dryRunPlanReport?.plannedWaves, [["A"], ["B"]]);
+  });
+
+  it("16. strictEvidence=true with missing plan returns INSUFFICIENT_REPLAY_EVIDENCE", async () => {
+    const snap = makeReplayableSnapshot({ plan: undefined, missingEvidenceFlags: [] });
+    const res = await ReplayEngine.executeReplay(snap, {
+      mode: "PURE_RECORDED_REPLAY",
+      strictEvidence: true,
+    });
+    assert.equal(res.executionKind, "INSUFFICIENT_REPLAY_EVIDENCE");
+    assert.equal(res.evidenceCompleteness, "INSUFFICIENT");
+    assert.equal(res.coordinatorInvoked, false);
   });
 });

@@ -281,30 +281,46 @@ describe("Workstream D: Complete End-to-End Observability Coverage", () => {
     assert.equal(replayTrace?.parentTraceId, simRes.traceId);
   });
 
-  it("buildCausalGraph uses true parentSpanId/outbox/approval/worker edges and never fabricates adjacent edges", () => {
+  it("buildCausalGraph uses true parentSpanId/parentTrace/audit/receipt/outbox/approval/worker edges and flags unknown relationships", () => {
     const graph = buildCausalGraph({
       traceId: "trc_g1",
+      parentTraceId: "trc_parent_0",
+      executionId: "exec_g1",
       steps: [
         { stepId: "s1", component: "A", operation: "op1", status: "COMPLETED" },
         { stepId: "s2", parentSpanId: "s1", component: "B", operation: "op2", status: "COMPLETED" },
         { stepId: "s3", parentSpanId: "missing_parent", component: "C", operation: "op3", status: "FAILED" },
       ],
+      audits: [
+        { actionId: "act_1", executionId: "exec_g1", capabilityURN: "lifeos.task.create", status: "SUCCEEDED" },
+        { actionId: "act_orphan", executionId: "exec_other", capabilityURN: "lifeos.task.update", status: "SUCCEEDED" },
+      ],
       outboxEvents: [{ eventId: "ev_1", type: "domain.task.created", deliveryStatus: "PUBLISHED" }],
+      mutationReceipts: [
+        { receiptId: "rcp_1", eventId: "ev_1" },
+        { receiptId: "rcp_unlinked" },
+      ],
       consumerLedger: [{ eventId: "ev_1", consumerName: "GoalIntelligenceConsumer", status: "SUCCEEDED" }],
       pendingApprovals: [{ approvalId: "ap_1", status: "EXECUTED", originTraceId: "trc_g1" }],
       linkedWorkerTraces: [{ traceId: "trc_w1", parentTraceId: "trc_g1", surface: "outbox_consumer", status: "COMPLETED" }],
     });
 
+    assert.ok(graph.edges.some((e) => e.from === "trace:trc_parent_0" && e.to === "trace:trc_g1" && e.kind === "PARENT_TRACE"));
     assert.ok(graph.edges.some((e) => e.from === "span:s1" && e.to === "span:s2" && e.kind === "SPAN_PARENT"));
     assert.ok(!graph.edges.some((e) => e.from === "span:s2" && e.to === "span:s3"), "Must NOT fabricate adjacent span edge!");
+    assert.ok(graph.edges.some((e) => e.from === "trace:trc_g1" && e.to === "audit:act_1" && e.kind === "ACTION_AUDIT"));
+    assert.ok(graph.edges.some((e) => e.from === "outbox:ev_1" && e.to === "receipt:rcp_1" && e.kind === "MUTATION_RECEIPT"));
     assert.equal(graph.missingParentRefs.length, 1);
     assert.equal(graph.missingParentRefs[0].parentSpanId, "missing_parent");
+    assert.ok(graph.unknownRelationshipNodeIds.includes("span:s3"));
+    assert.ok(graph.unknownRelationshipNodeIds.includes("audit:act_orphan"));
+    assert.ok(graph.unknownRelationshipNodeIds.includes("receipt:rcp_unlinked"));
     assert.ok(graph.edges.some((e) => e.from === "outbox:ev_1" && e.kind === "OUTBOX_CONSUMER"));
     assert.ok(graph.edges.some((e) => e.to === "approval:ap_1" && e.kind === "APPROVAL_LINK"));
     assert.ok(graph.edges.some((e) => e.to === "worker:trc_w1" && e.kind === "CROSS_PROCESS"));
   });
 
-  it("traceLiveEventBus emits incremental span events and supports reconnect replay via sinceSeq", async () => {
+  it("traceLiveEventBus emits span_started, span_completed, span_failed and tracks stats/sinceSeq replay", async () => {
     const startSeq = traceLiveEventBus.getLatestSeq();
     const ctx = createTraceContext({
       requestId: "req_live",
@@ -315,9 +331,20 @@ describe("Workstream D: Complete End-to-End Observability Coverage", () => {
     await runWithTraceContext(ctx, () =>
       withSpan({ layer: "routing", component: "LiveTest", operation: "ping" }, async () => "pong")
     );
+    await assert.rejects(() =>
+      runWithTraceContext(ctx, () =>
+        withSpan({ layer: "kernel", component: "LiveTest", operation: "boom" }, async () => {
+          throw new Error("simulated span failure");
+        })
+      )
+    );
     const events = traceLiveEventBus.getSince(startSeq);
     assert.ok(events.some((e) => e.type === "span_started" && e.traceId === ctx.traceId));
     assert.ok(events.some((e) => e.type === "span_completed" && e.traceId === ctx.traceId));
+    assert.ok(events.some((e) => e.type === "span_failed" && e.traceId === ctx.traceId));
+    const stats = traceLiveEventBus.getStats();
+    assert.ok(stats.latestSeq >= startSeq + 4);
+    assert.ok(stats.bufferSize > 0);
   });
 
   it("TracePrivacy strips chain-of-thought reasoning tags and redacts secrets", () => {

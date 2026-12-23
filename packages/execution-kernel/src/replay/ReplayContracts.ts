@@ -1,10 +1,9 @@
 /**
  * ReplayContracts.ts
  *
- * Phase 7 / Post-Phase 0-7 Hardening contracts for genuine deterministic replay
- * and causal diagnostics. Clearly distinguishes:
- *  - GENUINE_EXECUTION_REPLAY (re-runs plan through isolated ExecutionCoordinator)
- *  - SNAPSHOT_COMPARISON_ONLY (historical trace lacks replayable plan/evidence)
+ * Contracts for genuine deterministic replay and causal diagnostics.
+ * Explicitly distinguishes all 7 execution classifications so snapshot
+ * comparison or incomplete evidence is NEVER presented as genuine replay.
  */
 
 import type { ActionProposal } from "../orchestration/contracts/ActionProposalContracts";
@@ -19,8 +18,14 @@ export type ReplayMode =
 
 export type ReplayExecutionKind =
   | "GENUINE_EXECUTION_REPLAY"
-  | "DRY_RUN_PLAN_VALIDATION"
-  | "SNAPSHOT_COMPARISON_ONLY";
+  | "POLICY_RE_EVALUATION"
+  | "DRY_RUN_EXECUTION"
+  | "COUNTERFACTUAL_SIMULATION"
+  | "SNAPSHOT_COMPARISON_ONLY"
+  | "INSUFFICIENT_REPLAY_EVIDENCE"
+  | "REPLAY_FAILED";
+
+export type ReplayEvidenceCompleteness = "COMPLETE" | "PARTIAL" | "INSUFFICIENT";
 
 export type DivergenceClass =
   | "EXPECTED_NONDETERMINISTIC"
@@ -82,6 +87,12 @@ export interface ReplaySnapshotPayload {
   softwareVersion?: string;
   seed?: number;
   capturedAtMs: number;
+  clockInfo?: {
+    capturedAtMs: number;
+    timezone?: string;
+  };
+  capabilityVersions?: Record<string, string>;
+  evidenceCompleteness?: ReplayEvidenceCompleteness;
   redacted: boolean;
   sanitizedInput: Record<string, any>;
   contextSummary: Record<string, any>;
@@ -139,12 +150,22 @@ export interface ReplayComparisonResult {
   diffs: ReplayDiffEntry[];
 }
 
+export interface PolicyDecisionDiff {
+  field: string;
+  baseline: any;
+  replayed: any;
+}
+
 export interface ReplayExecutionResult {
   replayId: string;
   replayTraceId: string;
   parentTraceId: string;
   mode: ReplayMode;
   executionKind: ReplayExecutionKind;
+  evidenceCompleteness: ReplayEvidenceCompleteness;
+  isolationViolations: string[];
+  coordinatorInvoked: boolean;
+  policyDecisionDiffs?: PolicyDecisionDiff[];
   sourceTraceId: string;
   snapshotId: string;
   executedAtMs: number;

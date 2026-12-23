@@ -11,6 +11,7 @@ import { withSpan, linkTraceAction } from "../observability/TraceContext";
 import type { ActionProposal } from "../contracts/ActionProposalContracts";
 import type {
   PlanStepDefinition,
+  ResourceReservation,
   WorkflowExecutionPlan,
   WorkflowGraphSnapshot,
 } from "../contracts/WorkflowExecutionContracts";
@@ -81,8 +82,10 @@ export interface CoordinatedExecutionOptions {
   approvedStepId?: string;
   /** Explicit approvalId authorizing approvedStepId. */
   approvedApprovalId?: string;
-  /** Disable PlanValidator catalog lookup ONLY for synthetic internal unit-test actionTypes explicitly registered in the kernel's ActionAdapterRegistry. Structural DAG/cycle/budget checks ALWAYS run. */
+  /** Disable PlanValidator catalog lookup ONLY for synthetic internal unit-test actionTypes explicitly registered in the kernel's ActionAdapterRegistry. Structural DAG/cycle/budget/depth/$ref/registered-schema checks ALWAYS run. */
   allowRegisteredAdapterActions?: boolean;
+  /** Pre-existing resource reservations (e.g. AMBIGUOUS_RETAINED reservations from a prior run). */
+  initialReservations?: ResourceReservation[];
 }
 
 export interface CoordinatedExecutionResult {
@@ -323,20 +326,27 @@ export class ExecutionCoordinator {
     }
 
     const queue: string[] = [];
+    const depthMap = new Map<string, number>();
     for (const [id, deg] of inDegree.entries()) {
-      if (deg === 0) queue.push(id);
+      if (deg === 0) {
+        queue.push(id);
+        depthMap.set(id, 1);
+      }
     }
-    let visited = 0;
+    const topoOrder: string[] = [];
     while (queue.length > 0) {
       const u = queue.shift()!;
-      visited += 1;
+      topoOrder.push(u);
+      const currentDepth = depthMap.get(u) || 1;
       for (const v of adjacency.get(u) || []) {
+        const nextDepth = Math.max(depthMap.get(v) || 1, currentDepth + 1);
+        depthMap.set(v, nextDepth);
         const nextDeg = (inDegree.get(v) || 1) - 1;
         inDegree.set(v, nextDeg);
         if (nextDeg === 0) queue.push(v);
       }
     }
-    if (visited !== plan.steps.length) {
+    if (topoOrder.length !== plan.steps.length) {
       return {
         valid: false,
         errorCode: "DEPENDENCY_CYCLE_DETECTED",
@@ -378,6 +388,79 @@ export class ExecutionCoordinator {
           errorCode: codeMatch?.[1] || "PLAN_VALIDATION_FAILED",
           errors: validatorResult.errors || [validatorResult.reason || "Plan validation failed"],
         };
+      }
+
+      // Even with allowRegisteredAdapterActions, still enforce:
+      // (a) Schema validation for every step whose URN IS registered in CapabilityRegistry
+      for (const s of normalizedInput.steps) {
+        const urn = (s as any).capabilityURN || (s as any).actionType;
+        if (urn && this.registry.hasCapability(urn)) {
+          const descriptor = this.registry.getCapability(urn);
+          const paramCheck = CapabilityRegistry.validateObjectAgainstSchema(
+            descriptor?.parametersSchema,
+            (s as any).parameters,
+            { allowDynamicRefs: true }
+          );
+          if (!paramCheck.valid) {
+            return {
+              valid: false,
+              errorCode: "INVALID_STEP_PARAMETERS",
+              errors: paramCheck.errors || [
+                paramCheck.reason || `Invalid parameters for step "${s.stepId}".`,
+              ],
+            };
+          }
+        }
+      }
+
+      // (b) Critical path depth limit (<= 5)
+      let maxDepth = 0;
+      for (const d of depthMap.values()) {
+        if (d > maxDepth) maxDepth = d;
+      }
+      if (maxDepth > 5) {
+        return {
+          valid: false,
+          errorCode: "PLAN_DEPTH_EXCEEDED",
+          errors: [`Graph critical path depth (${maxDepth}) exceeds maximum limit of 5.`],
+        };
+      }
+
+      // (c) Forward $ref causal ordering validation
+      const topoIndex = new Map<string, number>();
+      topoOrder.forEach((id, idx) => topoIndex.set(id, idx));
+      for (const s of normalizedInput.steps) {
+        const refs = PlanValidator.extractReferences((s as any).parameters);
+        const declared = new Set(s.dependsOn || []);
+        for (const ref of refs) {
+          if (!stepIds.has(ref.targetStepId)) {
+            return {
+              valid: false,
+              errorCode: "UNDECLARED_DEPENDENCY_REFERENCE",
+              errors: [
+                `Step "${s.stepId}" references undeclared step "${ref.targetStepId}" ($ref:${ref.raw}).`,
+              ],
+            };
+          }
+          if (!declared.has(ref.targetStepId)) {
+            return {
+              valid: false,
+              errorCode: "UNDECLARED_DEPENDENCY_REFERENCE",
+              errors: [
+                `Step "${s.stepId}" references step "${ref.targetStepId}" without declaring it in dependsOn.`,
+              ],
+            };
+          }
+          if ((topoIndex.get(ref.targetStepId) ?? 0) >= (topoIndex.get(s.stepId) ?? 0)) {
+            return {
+              valid: false,
+              errorCode: "CAUSAL_ORDERING_VIOLATION",
+              errors: [
+                `Step "${s.stepId}" references downstream or concurrent step "${ref.targetStepId}".`,
+              ],
+            };
+          }
+        }
       }
     }
 
@@ -465,24 +548,50 @@ export class ExecutionCoordinator {
 
     // 2. Build authoritative DAG graph
     const graph = new WorkflowExecutionGraph(validatedPlan, ctx.executionId);
+    if (options?.initialReservations && options.initialReservations.length > 0) {
+      graph.activeReservations = options.initialReservations.map((r) => ({ ...r }));
+    }
     const completedPayloads = new Map<string, any>();
     const outcomesByStepId = new Map<string, CoordinatedStepOutcome>();
     const executionOrder: string[] = [];
     const executedStack: ExecutedStepRecord[] = [];
     let actionsExecuted = 0;
 
-    // Hydrate any prior completed outputs (used during approval resumption)
+    // Hydrate any prior completed outputs to a fixed point so downstream nodes advance properly
     if (options?.priorCompletedOutputs) {
-      for (const [stepId, payload] of Object.entries(options.priorCompletedOutputs)) {
+      const priorEntries = Object.entries(options.priorCompletedOutputs);
+      for (const [stepId, payload] of priorEntries) {
+        completedPayloads.set(stepId, payload);
         const node = graph.nodes.get(stepId);
         if (node) {
-          completedPayloads.set(stepId, payload);
+          outcomesByStepId.set(stepId, {
+            stepId,
+            executionId: ctx.executionId,
+            actionId: `${ctx.executionId}_${stepId}_prior`,
+            idempotencyKey: `coord_prior_${stepId}`,
+            actionType: (node.step as any).actionType || "external_capability_action",
+            capabilityURN: (node.step as any).capabilityURN,
+            status: "SUCCEEDED",
+            mutationConfirmed: true,
+            data: payload,
+          });
+        }
+      }
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const [stepId, payload] of priorEntries) {
+          const node = graph.nodes.get(stepId);
+          if (!node) continue;
           if (node.status === "READY") {
             graph.markInProgress(stepId);
             graph.markCompleted(stepId, payload);
-          } else if (node.status === "PENDING") {
-            node.status = "COMPLETED";
-            node.output = payload;
+            progressed = true;
+          } else if (node.status === "WAITING_FOR_APPROVAL") {
+            graph.approveNode(stepId);
+            graph.markInProgress(stepId);
+            graph.markCompleted(stepId, payload);
+            progressed = true;
           }
         }
       }
@@ -539,6 +648,7 @@ export class ExecutionCoordinator {
           awaitingNode.step,
           explicitByStepId.get(awaitingNode.stepId),
           completedPayloads,
+          validatedPlan,
           graph
         );
         outcomesByStepId.set(awaitingNode.stepId, paused.outcome);
@@ -578,7 +688,8 @@ export class ExecutionCoordinator {
         readyNodes,
         ctx.userId,
         graph.activeReservations,
-        this.registry
+        this.registry,
+        maxParallel
       );
       const boundedBatch = runnableBatch.slice(0, maxParallel);
       if (boundedBatch.length === 0) {
@@ -620,6 +731,7 @@ export class ExecutionCoordinator {
             step,
             explicitByStepId.get(node.stepId),
             completedPayloads,
+            validatedPlan,
             graph
           );
           outcomesByStepId.set(node.stepId, paused.outcome);
@@ -684,6 +796,9 @@ export class ExecutionCoordinator {
           actionsExecuted += 1;
           completedPayloads.set(res.stepId, res.outcome.data);
           graph.markCompleted(res.stepId, res.outcome.data);
+          // Release completed step's reservation so subsequent waves in the same plan
+          // can proceed on the same resource; if objective verification later fails
+          // or is inconclusive, we retain reservations explicitly below.
           ConflictGovernanceEngine.releaseReservations({
             stepId: res.stepId,
             graph,
@@ -759,6 +874,20 @@ export class ExecutionCoordinator {
         for (const [stepId, compOutcome] of compSummary.byStepId.entries()) {
           const existing = outcomesByStepId.get(stepId);
           if (existing) existing.compensation = compOutcome;
+          if (compOutcome.compensated) {
+            ConflictGovernanceEngine.releaseReservations({
+              stepId,
+              graph,
+              verificationStatus: "COMPENSATED_VERIFIED",
+            });
+          } else {
+            ConflictGovernanceEngine.releaseReservations({
+              stepId,
+              graph,
+              auditStatus: "OUTCOME_UNKNOWN",
+              verificationStatus: "INCONCLUSIVE",
+            });
+          }
         }
         if (compSummary.anyFailed) {
           compensationStatus = "COMPENSATION_FAILED";
@@ -850,6 +979,19 @@ export class ExecutionCoordinator {
     for (const o of orderedOutcomes) {
       if (o.status === "SUCCEEDED") {
         o.verificationStatus = verificationResult?.outcomeStatus || "VERIFIED_WITH_LIMITATIONS";
+        const isInconclusive = verificationResult?.outcomeStatus === "INCONCLUSIVE";
+        const isFailedVerify =
+          !verificationResult?.verified || verificationResult?.outcomeStatus === "NOT_VERIFIED";
+        ConflictGovernanceEngine.releaseReservations({
+          stepId: o.stepId,
+          graph,
+          auditStatus: "SUCCEEDED",
+          verificationStatus: isInconclusive
+            ? "INCONCLUSIVE"
+            : isFailedVerify
+              ? "NOT_VERIFIED"
+              : "VERIFIED",
+        });
       }
     }
 
@@ -982,6 +1124,8 @@ export class ExecutionCoordinator {
     ctx: RequestContext,
     params: {
       approvalId: string;
+      decision?: "approve" | "reject" | "cancel";
+      reason?: string;
       providedSignature?: string;
       plan?: WorkflowExecutionPlan;
       approvedStepId?: string;
@@ -989,11 +1133,13 @@ export class ExecutionCoordinator {
     }
   ): Promise<CoordinatedExecutionResult> {
     const startedAt = ctx.clock();
+    const decision = params.decision || "approve";
     const claim = await this.approvalStore.claim({
       approvalId: params.approvalId,
       userId: ctx.userId,
       resumedTraceId: ctx.traceId,
       providedSignature: params.providedSignature,
+      nowMs: ctx.clock(),
     });
 
     if (!claim.ok) {
@@ -1018,12 +1164,40 @@ export class ExecutionCoordinator {
       parentExecutionId: approval.executionId,
     };
 
-    const resumePlan: WorkflowExecutionPlan = params.plan || {
+    if (decision === "reject" || decision === "cancel") {
+      const finalApprovalStatus = decision === "reject" ? "REJECTED" : "CANCELLED";
+      await this.approvalStore.finalize({
+        approvalId: approval.approvalId,
+        leaseToken,
+        status: finalApprovalStatus,
+        reason: params.reason || `Approval ${decision}ed`,
+      });
+      return {
+        executionId: ctx.executionId,
+        traceId: ctx.traceId,
+        parentTraceId: approval.originTraceId,
+        status: decision === "reject" ? "FAILED" : "CANCELLED",
+        steps: [],
+        actionsExecuted: 0,
+        executionOrder: [],
+        errorCode: decision === "reject" ? "APPROVAL_REJECTED" : "APPROVAL_CANCELLED",
+        durationMs: Math.max(0, ctx.clock() - startedAt),
+      };
+    }
+
+    const continuation = approval.continuationState;
+    const effectivePlan: WorkflowExecutionPlan | undefined = params.plan || continuation?.plan;
+    const effectiveApprovedStepId =
+      params.approvedStepId || continuation?.approvedStepId || effectivePlan?.steps[0]?.stepId;
+    const effectivePriorOutputs =
+      params.priorCompletedOutputs || continuation?.priorCompletedOutputs;
+
+    const resumePlan: WorkflowExecutionPlan = effectivePlan || {
       goal: approval.summary || `Resume approval ${approval.approvalId}`,
       userRequest: approval.summary || approval.actionType,
       steps: [
         {
-          stepId: params.approvedStepId || `apr_${approval.approvalId}`,
+          stepId: effectiveApprovedStepId || `apr_${approval.approvalId}`,
           description: approval.summary,
           capabilityURN: approval.capabilityURN,
           actionType: approval.actionType,
@@ -1040,9 +1214,9 @@ export class ExecutionCoordinator {
     };
 
     const result = await this.executePlan(linkedCtx, resumePlan, undefined, {
-      approvedStepId: params.approvedStepId || resumePlan.steps[0]?.stepId,
+      approvedStepId: effectiveApprovedStepId || resumePlan.steps[0]?.stepId,
       approvedApprovalId: approval.approvalId,
-      priorCompletedOutputs: params.priorCompletedOutputs,
+      priorCompletedOutputs: effectivePriorOutputs,
       allowRegisteredAdapterActions: true,
     });
 
@@ -1229,6 +1403,7 @@ export class ExecutionCoordinator {
     rawStep: PlanStepDefinition,
     explicitProposal: ActionProposal | undefined,
     completedPayloads: Map<string, any>,
+    validatedPlan: WorkflowExecutionPlan,
     _graph: WorkflowExecutionGraph
   ): Promise<{ approvalId: string; signature: string; outcome: CoordinatedStepOutcome }> {
     const step: any = rawStep;
@@ -1252,6 +1427,11 @@ export class ExecutionCoordinator {
       providerId: resolvedParams?.providerId || capDescriptor?.source,
       summary: step.description || `Approve ${actionType}`,
       payload: resolvedParams,
+      continuationState: {
+        plan: validatedPlan,
+        approvedStepId: step.stepId,
+        priorCompletedOutputs: Object.fromEntries(completedPayloads.entries()),
+      },
     });
 
     return {

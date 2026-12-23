@@ -19,7 +19,8 @@ Located in `packages/execution-kernel/src/simulation/`:
 Two independent guards keep simulations strictly isolated from production:
 
 1. **`assertSimulationEnvironmentIsolated()`** blocks simulation execution against production database targets.
-2. **`ExternalCapabilityRouter.guardBeforeDispatch()`** blocks real external side effects (emails, calendar writes, push notifications, media playback) whenever `environment` is `"simulation"` or `"replay"`.
+2. **`assertIsolatedFromProduction()`** ensures `SimulationRuntimeAdapter` never falls back to production singletons (`ExecutionCoordinator.getInstance()`, `PendingApprovalStore.getInstance()`); by default it constructs fresh isolated instances with `forceInMemory: true` and `InMemoryKernelCollection`.
+3. **`ExternalCapabilityRouter.guardBeforeDispatch()`** blocks real external side effects (emails, calendar writes, storage writes, webhooks, push notifications, media playback) whenever `environment` is `"simulation"` or `"replay"`.
 
 ## Database & Consumer Parity
 

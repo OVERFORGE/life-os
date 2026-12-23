@@ -149,17 +149,22 @@ export class ConflictGovernanceEngine {
     readyNodes: GraphNodeState[],
     tenantId: string,
     activeReservations: ResourceReservation[],
-    registry: CapabilityRegistry = CapabilityRegistry.getInstance()
+    registry: CapabilityRegistry = CapabilityRegistry.getInstance(),
+    maxConcurrent?: number
   ): { runnableBatch: GraphNodeState[]; deferredNodes: GraphNodeState[] } {
     const runnableBatch: GraphNodeState[] = [];
     const deferredNodes: GraphNodeState[] = [];
+    const effectiveMax = Math.max(
+      1,
+      maxConcurrent ?? ConflictGovernanceEngine.MAX_CONCURRENT_ACTIONS
+    );
 
     // Current batch claims
     const currentBatchClaims: ResourceClaim[] = [];
 
     for (const node of readyNodes) {
-      // Concurrency ceiling check (max 3 actions)
-      if (runnableBatch.length >= ConflictGovernanceEngine.MAX_CONCURRENT_ACTIONS) {
+      // Concurrency ceiling check (defaults to MAX_CONCURRENT_ACTIONS = 3)
+      if (runnableBatch.length >= effectiveMax) {
         deferredNodes.push(node);
         continue;
       }

@@ -18,21 +18,36 @@ export interface SpanLike {
 
 export function TraceWaterfallAndGraph({
   traceId,
+  parentTraceId,
+  executionId,
   steps,
   totalDurationMs,
   activeStepIdx,
   onSelectStep,
+  audits,
   outboxEvents,
+  mutationReceipts,
   consumerLedger,
   pendingApprovals,
   linkedWorkerTraces,
 }: {
   traceId?: string;
+  parentTraceId?: string;
+  executionId?: string;
   steps: SpanLike[];
   totalDurationMs: number;
   activeStepIdx: number;
   onSelectStep: (idx: number) => void;
+  audits?: Array<{
+    actionId?: string;
+    idempotencyKey?: string;
+    executionId?: string;
+    actionType?: string;
+    capabilityURN?: string;
+    status?: string;
+  }>;
   outboxEvents?: Array<{ eventId: string; type?: string; deliveryStatus?: string }>;
+  mutationReceipts?: Array<{ receiptId: string; eventId?: string }>;
   consumerLedger?: Array<{ eventId: string; consumerName: string; status: string }>;
   pendingApprovals?: Array<{
     approvalId: string;
@@ -80,13 +95,28 @@ export function TraceWaterfallAndGraph({
     () =>
       buildCausalGraph({
         traceId,
+        parentTraceId,
+        executionId,
         steps,
+        audits,
         outboxEvents,
+        mutationReceipts,
         consumerLedger,
         pendingApprovals,
         linkedWorkerTraces,
       }),
-    [traceId, steps, outboxEvents, consumerLedger, pendingApprovals, linkedWorkerTraces]
+    [
+      traceId,
+      parentTraceId,
+      executionId,
+      steps,
+      audits,
+      outboxEvents,
+      mutationReceipts,
+      consumerLedger,
+      pendingApprovals,
+      linkedWorkerTraces,
+    ]
   );
 
   if (steps.length === 0 && causalGraph.nodes.length === 0) {
@@ -161,6 +191,11 @@ export function TraceWaterfallAndGraph({
         {causalGraph.missingParentRefs.length > 0 && (
           <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-mono text-amber-200">
             {causalGraph.missingParentRefs.length} missing parentSpanId reference(s) detected (no edge fabricated).
+          </div>
+        )}
+        {causalGraph.unknownRelationshipNodeIds.length > 0 && (
+          <div className="px-2.5 py-1.5 rounded bg-stone-900 border border-stone-700 text-[10px] font-mono text-stone-300">
+            {causalGraph.unknownRelationshipNodeIds.length} node(s) have UNKNOWN causal linkage.
           </div>
         )}
         <div className="flex flex-wrap gap-1.5 max-h-[14vh] overflow-y-auto">

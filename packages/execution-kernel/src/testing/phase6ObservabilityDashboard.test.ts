@@ -90,7 +90,30 @@ function run() {
   assert.ok(!pageSrc.includes("if (parsed.traces[0]?.traceId && liveFollow) {\n            setSelectedId(parsed.traces[0].traceId);"));
   console.log("PASS 4: Admin observability UI includes waterfall, true causal graph, RCA, errors, events, compare, replay, and non-hijacking Live Alerts");
 
-  console.log("=== ALL PHASE 6 CHECKS PASSED (4/4) ===");
+  // 5. Verify dashboard truthfulness badges & all 7 replay classifications
+  const panelsSrc = fs.readFileSync(
+    path.resolve(__dirname, "../../../../apps/web/features/admin/observability/EventAndReplayPanels.tsx"),
+    "utf8"
+  );
+  for (const kind of [
+    "GENUINE_EXECUTION_REPLAY",
+    "POLICY_RE_EVALUATION",
+    "DRY_RUN_EXECUTION",
+    "COUNTERFACTUAL_SIMULATION",
+    "SNAPSHOT_COMPARISON_ONLY",
+    "INSUFFICIENT_REPLAY_EVIDENCE",
+    "REPLAY_FAILED",
+  ]) {
+    assert.ok(panelsSrc.includes(kind), `ReplayExplorerPanel missing classification ${kind}`);
+  }
+  assert.ok(panelsSrc.includes("evidenceCompleteness"));
+  assert.ok(panelsSrc.includes("isolationViolations"));
+  assert.ok(panelsSrc.includes("coordinatorInvoked"));
+  assert.ok(pageSrc.includes("Recorded Trace Inspection"));
+  assert.ok(pageSrc.includes("parentTraceId={detail.trace.parentTraceId}"));
+  console.log("PASS 5: ReplayExplorerPanel & Trace Inspector expose truthful classifications, completeness, and isolation status");
+
+  console.log("=== ALL PHASE 6 CHECKS PASSED (5/5) ===");
 }
 
 run();

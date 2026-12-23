@@ -263,10 +263,11 @@ test("Phase 6: Calendar Idempotency & Deterministic Replay (Guardrail 14 & 15)",
     },
   ];
 
-  // Replay timeline projection 3 times
-  const t1 = engine.projectDayTimeline(USER_ID, TEST_DATE, occurrences, [], "UTC");
-  const t2 = engine.projectDayTimeline(USER_ID, TEST_DATE, occurrences, [], "UTC");
-  const t3 = engine.projectDayTimeline(USER_ID, TEST_DATE, occurrences, [], "UTC");
+  // Replay timeline projection 3 times with deterministic referenceTimeMs
+  const fixedRefMs = new Date(`${TEST_DATE}T12:00:00Z`).getTime();
+  const t1 = engine.projectDayTimeline(USER_ID, TEST_DATE, occurrences, [], "UTC", fixedRefMs);
+  const t2 = engine.projectDayTimeline(USER_ID, TEST_DATE, occurrences, [], "UTC", fixedRefMs);
+  const t3 = engine.projectDayTimeline(USER_ID, TEST_DATE, occurrences, [], "UTC", fixedRefMs);
 
   assert.deepEqual(t1, t2, "Timeline projection 1 and 2 must be deeply identical");
   assert.deepEqual(t2, t3, "Timeline projection 2 and 3 must be deeply identical");

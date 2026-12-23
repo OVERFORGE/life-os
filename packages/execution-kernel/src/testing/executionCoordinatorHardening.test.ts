@@ -420,7 +420,11 @@ describe("Workstream A: ExecutionCoordinator Correctness & Hardening", () => {
         approvalId: paused.pendingApprovalId!,
         providedSignature: paused.pendingApprovalSignature,
       });
-      assert.equal(resumed.status, "SUCCEEDED");
+      assert.equal(
+        resumed.status,
+        "SUCCEEDED",
+        `Expected SUCCEEDED, got ${resumed.status} (errorCode=${resumed.errorCode}, verification=${JSON.stringify(resumed.verification)}, steps=${JSON.stringify(resumed.steps.map((s) => ({ id: s.stepId, st: s.status, err: s.error, code: s.errorCode })))})`
+      );
       assert.equal(resumed.parentTraceId, originCtx.traceId);
       assert.notEqual(resumed.traceId, originCtx.traceId);
       assert.notEqual(resumed.executionId, originCtx.executionId);
@@ -514,7 +518,7 @@ describe("Workstream A: ExecutionCoordinator Correctness & Hardening", () => {
       {
         goal: "Unknown outcome quarantine",
         userRequest: "Timeout during write",
-        steps: [{ stepId: "s1", description: "1", actionType: "op_timeout", parameters: {}, dependsOn: [] } as any],
+        steps: [{ stepId: "s1", description: "1", actionType: "op_timeout", parameters: { taskId: "task_timeout_1" }, dependsOn: [] } as any],
       },
       undefined,
       { allowRegisteredAdapterActions: true }
@@ -523,5 +527,335 @@ describe("Workstream A: ExecutionCoordinator Correctness & Hardening", () => {
     assert.equal(attempts, 1, "Must NOT blindly retry uncertain outcome");
     assert.equal(compCalled, false, "Must NOT blindly compensate uncertain outcome");
     assert.equal(res.steps[0].status, "OUTCOME_UNKNOWN");
+    // Reservation must remain retained as AMBIGUOUS_RETAINED
+    assert.ok(
+      res.graphSnapshot?.activeReservations.some((r) => r.status === "AMBIGUOUS_RETAINED"),
+      "Reservation must be retained as AMBIGUOUS_RETAINED on OUTCOME_UNKNOWN"
+    );
+  });
+
+  it("15. Duplicate step IDs are rejected before any mutation occurs", async () => {
+    let executed = 0;
+    const { coordinator } = createIsolatedHarness({
+      op_a: { execute: async () => { executed++; return {}; } },
+    });
+    const ctx = createRequestContext({ userId: "u_dupid", environment: "test" });
+    const res = await coordinator.executePlan(
+      ctx,
+      {
+        goal: "Dup IDs",
+        userRequest: "Duplicate step IDs",
+        steps: [
+          { stepId: "dup", description: "1", actionType: "op_a", parameters: {}, dependsOn: [] } as any,
+          { stepId: "dup", description: "2", actionType: "op_a", parameters: {}, dependsOn: [] } as any,
+        ],
+      },
+      undefined,
+      { allowRegisteredAdapterActions: true }
+    );
+    assert.equal(res.status, "FAILED");
+    assert.equal(res.errorCode, "DUPLICATE_STEP_ID");
+    assert.equal(executed, 0);
+  });
+
+  it("16. Resource conflicts are serialized by ConflictGovernanceEngine", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { coordinator } = createIsolatedHarness({
+      write_file_op: {
+        execute: async () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await delay(40);
+          inFlight -= 1;
+          return { ok: true };
+        },
+        compensate: async () => ({ compensated: true }),
+      },
+    });
+    const ctx = createRequestContext({
+      userId: "u_conflict",
+      environment: "test",
+      governancePolicy: { maxParallelSteps: 3 },
+    });
+    const res = await coordinator.executePlan(
+      ctx,
+      {
+        goal: "Conflicting resource writes",
+        userRequest: "Two writes to the same taskId",
+        steps: [
+          { stepId: "w1", description: "W1", actionType: "write_file_op", parameters: { taskId: "task_shared_1" }, dependsOn: [] } as any,
+          { stepId: "w2", description: "W2", actionType: "write_file_op", parameters: { taskId: "task_shared_1" }, dependsOn: [] } as any,
+        ],
+      },
+      undefined,
+      { allowRegisteredAdapterActions: true }
+    );
+    assert.equal(res.status, "SUCCEEDED");
+    assert.equal(res.actionsExecuted, 2);
+    assert.equal(maxInFlight, 1, "Conflicting exclusive writes to same taskId must not run concurrently");
+  });
+
+  it("17. Ambiguous retained reservation blocks conflicting step from executing", async () => {
+    let executed = 0;
+    const { coordinator } = createIsolatedHarness({
+      op_blocked: {
+        execute: async () => {
+          executed += 1;
+          return { ok: true };
+        },
+      },
+    });
+    const ctx = createRequestContext({ userId: "u_ambig", environment: "test" });
+    const res = await coordinator.executePlan(
+      ctx,
+      {
+        goal: "Blocked by retained reservation",
+        userRequest: "Write to quarantined task",
+        steps: [
+          {
+            stepId: "s1",
+            description: "Write task_q",
+            actionType: "op_blocked",
+            parameters: { taskId: "task_quarantined" },
+            dependsOn: [],
+          } as any,
+        ],
+      },
+      undefined,
+      {
+        allowRegisteredAdapterActions: true,
+        initialReservations: [
+          {
+            reservationId: "res_ambig_1",
+            tenantId: "u_ambig",
+            resourceKey: "task:task_quarantined",
+            stepId: "prev_step",
+            lockType: "EXCLUSIVE",
+            status: "AMBIGUOUS_RETAINED",
+            acquiredAt: new Date(),
+          },
+        ],
+      }
+    );
+    assert.equal(res.status, "OUTCOME_UNKNOWN");
+    assert.equal(res.errorCode, "RESERVATION_CONFLICT_BLOCKED");
+    assert.equal(executed, 0);
+  });
+
+  it("18. Approval rejection finalizes REJECTED with zero execution", async () => {
+    let executed = 0;
+    const { coordinator, approvalStore } = createIsolatedHarness({
+      external_capability_action: {
+        execute: async () => {
+          executed += 1;
+          return { sent: true };
+        },
+      },
+    });
+    const originCtx = createRequestContext({ userId: "u_reject", environment: "production" });
+    const paused = await coordinator.executePlan(originCtx, {
+      goal: "Reject email",
+      userRequest: "Email Bob",
+      steps: [
+        {
+          stepId: "s_email",
+          description: "Email",
+          capabilityURN: "productivity.email.send_message",
+          actionType: "external_capability_action",
+          parameters: { to: ["bob@example.com"], subject: "Hi", body: "Hello" },
+        } as any,
+      ],
+    });
+    assert.equal(paused.status, "AWAITING_APPROVAL");
+
+    const rejectCtx = createRequestContext({ userId: "u_reject", environment: "production" });
+    const rejected = await coordinator.resumeFromApproval(rejectCtx, {
+      approvalId: paused.pendingApprovalId!,
+      decision: "reject",
+      reason: "User declined",
+      providedSignature: paused.pendingApprovalSignature,
+    });
+    assert.equal(rejected.status, "FAILED");
+    assert.equal(rejected.errorCode, "APPROVAL_REJECTED");
+    assert.equal(executed, 0);
+    const rec = await approvalStore.findById(paused.pendingApprovalId!);
+    assert.equal(rec?.status, "REJECTED");
+  });
+
+  it("19. Approval expiry is enforced deterministically using clock", async () => {
+    const t0 = Date.parse("2026-06-01T12:00:00.000Z");
+    const adapterRegistry = new ActionAdapterRegistry();
+    adapterRegistry.register("external_capability_action", {
+      validatePreconditions: async () => ({ valid: true }),
+      execute: async () => ({ sent: true }),
+    });
+    const kernel = new KernelCapabilityService(adapterRegistry, {
+      auditModel: new InMemoryKernelCollection(),
+      receiptModel: new InMemoryKernelCollection(),
+    });
+    const approvalStore = new PendingApprovalStore({ forceInMemory: true, clock: () => t0 });
+    const coordinator = new ExecutionCoordinator(
+      kernel,
+      approvalStore,
+      CapabilityRegistry.getInstance(),
+      new ObjectiveVerificationEngine()
+    );
+
+    const originCtx = createRequestContext({
+      userId: "u_expire",
+      environment: "production",
+      clock: () => t0,
+    });
+    const paused = await coordinator.executePlan(originCtx, {
+      goal: "Expire email",
+      userRequest: "Email Bob",
+      steps: [
+        {
+          stepId: "s_email",
+          description: "Email",
+          capabilityURN: "productivity.email.send_message",
+          actionType: "external_capability_action",
+          parameters: { to: ["bob@example.com"], subject: "Hi", body: "Hello" },
+        } as any,
+      ],
+    });
+    assert.equal(paused.status, "AWAITING_APPROVAL");
+
+    // Advance past 10-minute default TTL
+    const expiredCtx = createRequestContext({
+      userId: "u_expire",
+      environment: "production",
+      clock: () => t0 + 11 * 60 * 1000,
+    });
+    const res = await coordinator.resumeFromApproval(expiredCtx, {
+      approvalId: paused.pendingApprovalId!,
+      providedSignature: paused.pendingApprovalSignature,
+    });
+    assert.equal(res.status, "FAILED");
+    assert.equal(res.errorCode, "APPROVAL_EXPIRED");
+  });
+
+  it("20. Multi-step approval resumption continues without duplicating step 1 and rejects duplicate resume", async () => {
+    const prevSecret = process.env.KERNEL_HMAC_SECRET;
+    process.env.KERNEL_HMAC_SECRET = "test-kernel-hmac-secret-at-least-32-bytes-long!!";
+    try {
+      const runs: string[] = [];
+      const { coordinator, approvalStore } = createIsolatedHarness({
+        prep_step: {
+          execute: async () => {
+            runs.push("prep");
+            return { draft: "Prepared draft" };
+          },
+        },
+        external_capability_action: {
+          execute: async (p) => {
+            runs.push("send");
+            return { sent: true, messageId: "msg_multi_1", draft: p.payload.body };
+          },
+        },
+        log_step: {
+          execute: async () => {
+            runs.push("log");
+            return { logged: true };
+          },
+        },
+      });
+
+      const originCtx = createRequestContext({ userId: "u_multi_hitl", environment: "production" });
+      const paused = await coordinator.executePlan(
+        originCtx,
+        {
+          goal: "Prep -> Approve Email -> Log",
+          userRequest: "Prepare, email, and log",
+          steps: [
+            { stepId: "prep", description: "Prep", actionType: "prep_step", parameters: {}, dependsOn: [] } as any,
+            {
+              stepId: "send",
+              description: "Send email",
+              capabilityURN: "productivity.email.send_message",
+              actionType: "external_capability_action",
+              parameters: { to: ["team@example.com"], subject: "Update", body: "$ref:prep.draft" },
+              dependsOn: ["prep"],
+            } as any,
+            { stepId: "log", description: "Log", actionType: "log_step", parameters: {}, dependsOn: ["send"] } as any,
+          ],
+        },
+        undefined,
+        { allowRegisteredAdapterActions: true }
+      );
+      assert.equal(paused.status, "AWAITING_APPROVAL");
+      assert.deepEqual(runs, ["prep"]);
+
+      const approval = await approvalStore.findById(paused.pendingApprovalId!);
+      assert.ok(approval?.continuationState?.priorCompletedOutputs?.prep);
+
+      const resumeCtx = createRequestContext({ userId: "u_multi_hitl", environment: "production" });
+      const resumed = await coordinator.resumeFromApproval(resumeCtx, {
+        approvalId: paused.pendingApprovalId!,
+        providedSignature: paused.pendingApprovalSignature,
+      });
+      assert.equal(
+        resumed.status,
+        "SUCCEEDED",
+        `Expected SUCCEEDED, got ${resumed.status} (errorCode=${resumed.errorCode}, verification=${JSON.stringify(resumed.verification)}, steps=${JSON.stringify(resumed.steps.map((s) => ({ id: s.stepId, st: s.status, err: s.error, code: s.errorCode })))})`
+      );
+      assert.equal(resumed.parentTraceId, originCtx.traceId);
+      assert.deepEqual(runs, ["prep", "send", "log"], "prep must NOT re-execute on resumption");
+      assert.equal(resumed.steps.find((s) => s.stepId === "prep")?.status, "SUCCEEDED");
+
+      // Duplicate resumption attempt MUST be rejected
+      const dupCtx = createRequestContext({ userId: "u_multi_hitl", environment: "production" });
+      const dupRes = await coordinator.resumeFromApproval(dupCtx, {
+        approvalId: paused.pendingApprovalId!,
+        providedSignature: paused.pendingApprovalSignature,
+      });
+      assert.equal(dupRes.status, "FAILED");
+      assert.equal(dupRes.errorCode, "APPROVAL_ALREADY_RESOLVED");
+      assert.deepEqual(runs, ["prep", "send", "log"]);
+    } finally {
+      if (prevSecret === undefined) delete process.env.KERNEL_HMAC_SECRET;
+      else process.env.KERNEL_HMAC_SECRET = prevSecret;
+    }
+  });
+
+  it("21. Depth > 5 and undeclared $ref are rejected even when allowRegisteredAdapterActions=true", async () => {
+    const { coordinator } = createIsolatedHarness({
+      op_a: { execute: async () => ({ v: 1 }) },
+    });
+    const ctx = createRequestContext({ userId: "u_depth", environment: "test" });
+
+    const deepSteps = Array.from({ length: 6 }, (_, i) => ({
+      stepId: `d${i + 1}`,
+      description: `Depth ${i + 1}`,
+      actionType: "op_a",
+      parameters: {},
+      dependsOn: i === 0 ? [] : [`d${i}`],
+    })) as any[];
+
+    const deepRes = await coordinator.executePlan(
+      ctx,
+      { goal: "Too deep", userRequest: "6 sequential steps", steps: deepSteps },
+      undefined,
+      { allowRegisteredAdapterActions: true }
+    );
+    assert.equal(deepRes.status, "FAILED");
+    assert.equal(deepRes.errorCode, "PLAN_DEPTH_EXCEEDED");
+
+    const refRes = await coordinator.executePlan(
+      ctx,
+      {
+        goal: "Undeclared ref",
+        userRequest: "Bad $ref",
+        steps: [
+          { stepId: "a", description: "a", actionType: "op_a", parameters: {}, dependsOn: [] } as any,
+          { stepId: "b", description: "b", actionType: "op_a", parameters: { x: "$ref:a.v" }, dependsOn: [] } as any,
+        ],
+      },
+      undefined,
+      { allowRegisteredAdapterActions: true }
+    );
+    assert.equal(refRes.status, "FAILED");
+    assert.equal(refRes.errorCode, "UNDECLARED_DEPENDENCY_REFERENCE");
   });
 });

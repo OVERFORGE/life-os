@@ -224,4 +224,36 @@ describe("Workstream C: Production / Simulation Parity & Isolation Hardening", (
     assert.equal(JSON.stringify((KernelMetricsRegistry.getInstance() as any).getSummary?.() || {}), metricsBefore);
     assert.equal(JSON.stringify((new BehavioralProfile() as any).getPatterns?.() || []), behaviorBefore);
   });
+
+  it("5. Default SimulationRuntimeAdapter never uses production singletons and uses frozen clock + seeded PRNG", () => {
+    const t0 = Date.parse("2026-07-04T08:30:00.000Z");
+    const sim1 = new SimulationRuntimeAdapter({ initialTimeMs: t0, seed: 2026 });
+    const sim2 = new SimulationRuntimeAdapter({ initialTimeMs: t0, seed: 2026 });
+
+    assert.doesNotThrow(() => sim1.assertIsolatedFromProduction());
+    assert.equal(sim1.createContext({ userId: "u_clk" }).referenceTimeMs, t0);
+    assert.equal(sim1.rng.next(), sim2.rng.next(), "Seeded PRNG must be reproducible");
+
+    // Passing production singleton fails closed
+    const bad = new SimulationRuntimeAdapter({
+      initialTimeMs: t0,
+      seed: 1,
+      coordinator: ExecutionCoordinator.getInstance(),
+    });
+    assert.throws(() => bad.assertIsolatedFromProduction(), SimulationIsolationViolationError);
+  });
+
+  it("6. All blocked external capabilities fail closed in simulation", () => {
+    for (const cap of [
+      "productivity.email.send_message",
+      "productivity.calendar.create_event",
+      "productivity.calendar.update_event",
+      "productivity.calendar.delete_event",
+      "productivity.storage.write_file",
+      "external.webhook.dispatch",
+      "notification.push.send",
+    ]) {
+      assert.throws(() => assertSimulationSideEffectAllowed(cap), SimulationIsolationViolationError);
+    }
+  });
 });

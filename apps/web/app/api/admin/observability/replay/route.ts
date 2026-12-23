@@ -10,6 +10,7 @@ import { PendingApprovalModel } from "@/server/db/models/PendingApprovalModel";
 import { ReplaySnapshotModel } from "@/server/db/models/ReplaySnapshotModel";
 import {
   ReplayEngine,
+  ReplayIsolationViolationError,
   CausalDiagnosticsEngine,
   type ReplayMode,
 } from "@life-os/execution-kernel";
@@ -117,14 +118,31 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       snapshotId: snapshot.snapshotId,
       executionKind: replayResult.executionKind,
+      evidenceCompleteness: replayResult.evidenceCompleteness,
+      isolationViolations: replayResult.isolationViolations,
+      coordinatorInvoked: replayResult.coordinatorInvoked,
+      policyDecisionDiffs: replayResult.policyDecisionDiffs,
       sideEffectPolicy: replayResult.sideEffectPolicy,
       missingEvidence: replayResult.missingEvidence,
       replay: replayResult,
       causal: causalReport,
     });
   } catch (err: any) {
+    if (err instanceof ReplayIsolationViolationError) {
+      return NextResponse.json(
+        {
+          executionKind: "REPLAY_FAILED",
+          isolationViolations: [err.message],
+          error: err.message,
+        },
+        { status: 403 }
+      );
+    }
     return NextResponse.json(
-      { error: err?.message || "Replay execution failed" },
+      {
+        executionKind: "REPLAY_FAILED",
+        error: err?.message || "Replay execution failed",
+      },
       { status: 500 }
     );
   }

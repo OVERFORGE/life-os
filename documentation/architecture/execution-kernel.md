@@ -45,7 +45,9 @@ Coordinator outcomes distinguish real execution states honestly—including `SUC
 
 ## Human-in-the-Loop Approvals
 
-High-risk or exclusive writes pause at `AWAITING_APPROVAL` and create an HMAC-SHA256–signed record in `PendingApprovalStore`. The signature binds the approval ID, user ID, action type, SHA-256 hash of the canonical JSON payload, `executionId`, `originTraceId`, expiry timestamp, and a random replay nonce.
+High-risk or exclusive writes pause at `AWAITING_APPROVAL` and create an HMAC-SHA256–signed record in `PendingApprovalStore`. The signature binds the approval ID, user ID, action type, SHA-256 hash of the canonical JSON payload, `executionId`, `originTraceId`, expiry timestamp, and a random replay nonce. Multi-step pauses also store `continuationState` (`plan`, `approvedStepId`, and `priorCompletedOutputs`) so approved plans resume from the paused step without re-executing earlier completed steps.
+
+`PendingApprovalStore` supports `{ forceInMemory, clock }` options so replay and simulation harnesses never touch production persistence or wall-clock time.
 
 ```mermaid
 sequenceDiagram

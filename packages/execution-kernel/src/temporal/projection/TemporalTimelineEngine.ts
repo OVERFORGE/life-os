@@ -208,18 +208,18 @@ export class TemporalTimelineEngine {
             ? "ON_TRACK"
             : "PLANNED_PENDING"
           : isSkipped
-          ? "SKIPPED"
-          : isPast
-          ? "MISSED"
-          : "PLANNED_PENDING";
+            ? "SKIPPED"
+            : isPast
+              ? "MISSED"
+              : "PLANNED_PENDING";
 
         const explanation = isBuffer
           ? "Passive transit / buffer window"
           : isSkipped
-          ? "Explicitly skipped by user"
-          : isPast
-          ? "Scheduled block passed without logged execution"
-          : "Upcoming scheduled block";
+            ? "Explicitly skipped by user"
+            : isPast
+              ? "Scheduled block passed without logged execution"
+              : "Upcoming scheduled block";
 
         blocks.push({
           blockId: `block_${occ.occurrenceId}`,
@@ -297,7 +297,7 @@ export class TemporalTimelineEngine {
         skippedOccurrencesCount: skippedCount,
         adHocSessionsCount: adHocCount,
       },
-      projectedAt: Date.now(),
+      projectedAt: referenceTimeMs,
     };
   }
 }

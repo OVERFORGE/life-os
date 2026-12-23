@@ -20,6 +20,11 @@ import {
 } from "../orchestration/runtime/ExecutionCoordinator";
 import { createRequestContext, type RequestContext } from "../orchestration/runtime/RequestContext";
 import { PendingApprovalStore } from "../orchestration/approval/PendingApprovalStore";
+import { ActionAdapterRegistry } from "../orchestration/kernel/ActionAdapters";
+import { InMemoryKernelCollection } from "../orchestration/kernel/InMemoryAuditStore";
+import { KernelCapabilityService } from "../orchestration/kernel/KernelCapabilityService";
+import { CapabilityRegistry } from "../orchestration/capabilities/CapabilityRegistry";
+import { ObjectiveVerificationEngine } from "../orchestration/verification/ObjectiveVerificationEngine";
 import {
   createTraceContext,
   runWithTraceContext,
@@ -188,11 +193,15 @@ export class InMemoryDeliveryCaptureSink {
 export const BLOCKED_SIM_EXTERNAL_CAPABILITIES = new Set([
   "productivity.email.send_message",
   "productivity.calendar.create_event",
+  "productivity.calendar.update_event",
   "productivity.calendar.delete_event",
+  "productivity.storage.write_file",
   "productivity.git.create_issue",
   "mobility.rides.request",
   "commerce.food.order_checkout",
   "commerce.quick.checkout",
+  "external.webhook.dispatch",
+  "notification.push.send",
 ]);
 
 export function assertSimulationSideEffectAllowed(capabilityURN?: string): void {
@@ -250,8 +259,44 @@ export class SimulationRuntimeAdapter {
       allowRealDelivery: false,
     };
     this.deliverySink = new InMemoryDeliveryCaptureSink();
-    this.coordinator = params.coordinator || ExecutionCoordinator.getInstance();
-    this.approvalStore = params.approvalStore || PendingApprovalStore.getInstance();
+    if (params.approvalStore) {
+      this.approvalStore = params.approvalStore;
+    } else {
+      this.approvalStore = new PendingApprovalStore({
+        forceInMemory: true,
+        clock: () => this.clock.now(),
+      });
+    }
+    if (params.coordinator) {
+      this.coordinator = params.coordinator;
+    } else {
+      const isolatedKernel = new KernelCapabilityService(new ActionAdapterRegistry(), {
+        auditModel: new InMemoryKernelCollection(),
+        receiptModel: new InMemoryKernelCollection(),
+      });
+      this.coordinator = new ExecutionCoordinator(
+        isolatedKernel,
+        this.approvalStore,
+        CapabilityRegistry.getInstance(),
+        new ObjectiveVerificationEngine()
+      );
+    }
+  }
+
+  /**
+   * Fails closed if the simulation adapter references production singletons.
+   */
+  assertIsolatedFromProduction(): void {
+    if (this.coordinator === ExecutionCoordinator.getInstance()) {
+      throw new SimulationIsolationViolationError(
+        "SimulationRuntimeAdapter must not use the production ExecutionCoordinator singleton."
+      );
+    }
+    if (this.approvalStore === PendingApprovalStore.getInstance()) {
+      throw new SimulationIsolationViolationError(
+        "SimulationRuntimeAdapter must not use the production PendingApprovalStore singleton."
+      );
+    }
   }
 
   createContext(params: {
@@ -285,6 +330,7 @@ export class SimulationRuntimeAdapter {
     explicitProposals?: ActionProposal[],
     options?: CoordinatedExecutionOptions & { persistTrace?: boolean }
   ) {
+    this.assertIsolatedFromProduction();
     for (const step of plan.steps) {
       assertSimulationSideEffectAllowed((step as any).capabilityURN);
     }
@@ -333,6 +379,7 @@ export class SimulationRuntimeAdapter {
         approvalId: result.pendingApprovalId,
         userId,
         resumedTraceId: `trc_sim_resumed_${ctx.executionId}`,
+        nowMs: this.clock.now(),
       });
       if (claim.ok) {
         if (this.policy.hitlMode === "SCRIPTED_REJECT" || this.policy.hitlMode === "DENY_ALL") {

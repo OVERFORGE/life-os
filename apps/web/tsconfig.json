@@ -28,6 +28,9 @@
       ],
       "@life-os/execution-kernel": [
         "../../packages/execution-kernel/src/index.ts"
+      ],
+      "@life-os/execution-kernel/causal-graph": [
+        "../../packages/execution-kernel/src/orchestration/observability/causalGraphBuilder.ts"
       ]
     }
   },

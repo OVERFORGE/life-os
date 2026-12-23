@@ -32,6 +32,11 @@ export interface IPendingApprovalDoc extends Document {
   decisionReason?: string;
   executionResult?: any;
   executionError?: string;
+  continuationState?: {
+    plan: any;
+    approvedStepId: string;
+    priorCompletedOutputs: Record<string, any>;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -81,6 +86,7 @@ const PendingApprovalSchema = new Schema<IPendingApprovalDoc>(
     decisionReason: { type: String },
     executionResult: { type: Schema.Types.Mixed },
     executionError: { type: String },
+    continuationState: { type: Schema.Types.Mixed },
   },
   { timestamps: true }
 );

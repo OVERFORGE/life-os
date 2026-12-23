@@ -27,6 +27,10 @@ export async function GET(req: NextRequest) {
     async start(controller) {
       const sendEvent = (payload: any, id?: number) => {
         try {
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            // Backpressure guard: drop oldest/live update rather than growing memory unbounded
+            return;
+          }
           const idLine = id !== undefined ? `id: ${id}\n` : "";
           controller.enqueue(encoder.encode(`${idLine}data: ${JSON.stringify(payload)}\n\n`));
         } catch {
