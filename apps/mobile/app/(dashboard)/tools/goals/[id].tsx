@@ -75,7 +75,10 @@ export default function GoalDetailScreen() {
   }, [id]);
 
   useEffect(() => {
-    void loadAll();
+    const timer = setTimeout(() => {
+      void loadAll();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadAll]);
 
   const toggleMilestone = async (msId: string) => {
