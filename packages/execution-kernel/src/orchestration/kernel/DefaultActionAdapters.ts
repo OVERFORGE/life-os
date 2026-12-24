@@ -976,55 +976,328 @@ export class DeleteGoalAdapter implements IKernelActionAdapter {
 }
 
 /**
- * Goal Confirmation Adapter
+ * Goal Proposal Adapter (Creates a pending GoalProposal draft for multi-turn co-design)
  */
-export class ConfirmGoalAdapter implements IKernelActionAdapter {
-  async validatePreconditions(proposal: ActionProposal, _userId: string): Promise<{ valid: boolean; reason?: string }> {
-    if (!proposal.payload?.goalId && !proposal.payload?.proposalId && !proposal.targetEntityId) {
-      return { valid: false, reason: "goalId or proposalId is required to confirm a goal" };
+export class ProposeGoalAdapter implements IKernelActionAdapter {
+  async validatePreconditions(proposal: ActionProposal): Promise<{ valid: boolean; reason?: string }> {
+    const title = proposal.payload?.title || proposal.payload?.name;
+    if (!title || typeof title !== "string" || !title.trim()) {
+      return { valid: false, reason: "Goal title is required to draft a proposal" };
     }
     return { valid: true };
   }
 
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
-    assertDatabaseConnected("confirm_goal");
-    const goalId = (proposal.payload?.goalId || proposal.targetEntityId || proposal.payload?.proposalId)?.toString();
-    if (isDbConnected()) {
-      const { updateGoal } = requireKernelBinding("goalEngine");
-      const clientMutationId = proposal.payload?.clientMutationId || `mut_goal_confirm_${goalId}_${Date.now()}`;
-      const result = await updateGoal(
-        userId,
-        goalId,
-        { status: "active", confirmedAt: new Date() },
-        undefined,
-        { clientMutationId, reason: "Goal confirmed via kernel adapter" }
-      );
-      if (!result.success) {
-        throw new Error(result.error || `Failed to confirm goal ${goalId}`);
+    assertDatabaseConnected("propose_goal");
+    const { GoalProposal } = await import("../../server/db/models/GoalProposal");
+    const { normalizeSignalWeights } = await import("../../signals/SignalCatalog");
+
+    const p = proposal.payload || {};
+    const nature =
+      p.nature === "finite_deliverable" || (Array.isArray(p.milestones) && p.milestones.length > 0)
+        ? "finite_deliverable"
+        : "habitual_cadence";
+
+    const draft = {
+      title: String(p.title || p.name).trim(),
+      description: p.description ? String(p.description).trim() : "",
+      nature,
+      type: p.type || "performance",
+      horizon: p.horizon || "3 Months",
+      targetCompletionDate: p.targetCompletionDate || p.targetDate || null,
+      definitionOfDone: p.definitionOfDone || null,
+      cadence: p.cadence || "daily",
+      rules: p.rules || { minActiveDaysPerWeek: p.cadence === "weekly" ? 1 : 4, graceDaysPerWeek: 2 },
+      signals: Array.isArray(p.signals) ? normalizeSignalWeights(p.signals) : [],
+      newSignals: Array.isArray(p.newSignals) ? p.newSignals : [],
+      milestones: Array.isArray(p.milestones) ? p.milestones : [],
+    };
+
+    const doc = await GoalProposal.create({
+      userId: String(userId),
+      status: "pending",
+      proposal: draft,
+    });
+
+    const proposalId = String(doc._id);
+    return {
+      success: true,
+      proposalId,
+      proposal: draft,
+      title: draft.title,
+      nature,
+      targetEntity: {
+        entityId: proposalId,
+        displayName: draft.title,
+        entityType: "goal" as const,
+        domain: "productivity" as const,
+        status: "proposed",
+      },
+      data: { proposalId, proposal: draft, nature },
+    };
+  }
+
+  async compensate(_proposal: ActionProposal, previousResult: any, userId: string): Promise<CompensationResult> {
+    if (previousResult?.proposalId && isDbConnected()) {
+      const { GoalProposal } = await import("../../server/db/models/GoalProposal");
+      await GoalProposal.updateOne({ _id: previousResult.proposalId, userId }, { $set: { status: "discarded" } });
+    }
+    return { compensated: true, reversalDetails: "Discarded goal proposal draft" };
+  }
+}
+
+/**
+ * Goal Proposal Revision Adapter
+ */
+export class ReviseGoalProposalAdapter implements IKernelActionAdapter {
+  async validatePreconditions(): Promise<{ valid: boolean; reason?: string }> {
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    assertDatabaseConnected("revise_goal_proposal");
+    const { GoalProposal } = await import("../../server/db/models/GoalProposal");
+    const { handleConfirmGoal } = await import("./adapters/handleConfirmGoal");
+    const p = proposal.payload || {};
+
+    if (p.updates && typeof p.updates === "object" && Object.keys(p.updates).length > 0 && !p.modificationInstructions) {
+      const pending = p.proposalId
+        ? await GoalProposal.findOne({ _id: p.proposalId, userId })
+        : await GoalProposal.findOne({ userId, status: "pending" }).sort({ createdAt: -1 });
+      if (!pending) {
+        return { success: false, error: "No pending goal proposal found to revise." };
       }
-      const updated = result.goal;
+      const merged = { ...(pending.proposal || {}), ...p.updates };
+      await GoalProposal.updateOne({ _id: pending._id }, { $set: { proposal: merged, status: "pending" } });
       return {
         success: true,
-        goalId,
-        title: updated?.title || "Goal",
-        goal: updated,
-        targetEntity: {
-          entityId: goalId.toString(),
-          displayName: updated?.title || "Goal",
-          entityType: "goal" as const,
-          domain: "productivity" as const,
-          status: "active",
-        },
+        proposalId: String(pending._id),
+        proposal: merged,
+        data: { proposalId: String(pending._id), proposal: merged, updated: true },
       };
+    }
+
+    return await handleConfirmGoal(
+      {
+        action: "modify",
+        modificationInstructions: p.modificationInstructions || "",
+        updates: p.updates,
+      },
+      userId
+    );
+  }
+
+  async compensate(): Promise<CompensationResult> {
+    return { compensated: false, reversalDetails: "Proposal revision is superseded by next edit" };
+  }
+}
+
+/**
+ * Discard Goal Proposal Adapter
+ */
+export class DiscardGoalProposalAdapter implements IKernelActionAdapter {
+  async validatePreconditions(): Promise<{ valid: boolean; reason?: string }> {
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    assertDatabaseConnected("discard_goal_proposal");
+    const { GoalProposal } = await import("../../server/db/models/GoalProposal");
+    const pid = proposal.payload?.proposalId || proposal.targetEntityId;
+    const filter: Record<string, any> = pid ? { _id: pid, userId } : { userId, status: "pending" };
+    await GoalProposal.updateMany(filter, { $set: { status: "discarded" } });
+    return { success: true, discarded: true, proposalId: pid || null };
+  }
+
+  async compensate(): Promise<CompensationResult> {
+    return { compensated: false, reversalDetails: "Proposal discard is terminal" };
+  }
+}
+
+/**
+ * Log Habit / Custom Signal Adapter (emits domain.signal.logged -> GoalIntelligenceConsumer)
+ */
+export class LogSignalAdapter implements IKernelActionAdapter {
+  async validatePreconditions(proposal: ActionProposal): Promise<{ valid: boolean; reason?: string }> {
+    if (!proposal.payload?.signalKey || typeof proposal.payload.signalKey !== "string") {
+      return { valid: false, reason: "signalKey is required" };
+    }
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    assertDatabaseConnected("log_signal");
+    const { signalKey, value = true, date } = proposal.payload || {};
+    const targetDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ? date
+      : new Date().toISOString().slice(0, 10);
+    const { DailyLog } = await import("../../server/db/models/DailyLog");
+    const { OutboxStorageService } = await import("../../events/persistence/OutboxStorageService");
+
+    const dotPath = signalKey.startsWith("custom.") || signalKey.includes(".")
+      ? signalKey
+      : `custom.${signalKey}`;
+
+    const setUpdate: Record<string, any> = {};
+    if (dotPath.startsWith("custom.")) {
+      setUpdate[`signals.${dotPath.replace(/\./g, "_")}`] = value;
+      setUpdate[`habits.${dotPath.replace(/^custom\./, "")}`] = Boolean(value);
+    } else {
+      setUpdate[dotPath] = value;
+      setUpdate[`signals.${dotPath.replace(/\./g, "_")}`] = value;
+    }
+
+    await DailyLog.findOneAndUpdate(
+      { userId, date: targetDate },
+      { $set: setUpdate },
+      { upsert: true, new: true }
+    );
+
+    try {
+      const crypto = await import("node:crypto");
+      const { OutboxEventModel } = await import("../../server/db/models/OutboxEventModel");
+      await OutboxEventModel.create({
+        eventId: `evt_sig_${crypto.randomUUID()}`,
+        userId: String(userId),
+        category: "DOMAIN_EVENT",
+        type: "domain.signal.logged",
+        aggregateId: `${userId}:${targetDate}`,
+        aggregateType: "daily_log",
+        aggregateVersion: Date.now(),
+        eventOrdinal: 0,
+        causalSequence: Date.now(),
+        correlationId: `cor_sig_${crypto.randomUUID().slice(0, 12)}`,
+        source: "kernel.signal.log",
+        payload: {
+          signalKey: dotPath,
+          value,
+          date: targetDate,
+          invalidationTags: ["goals", "health", "dailylog", "surface"],
+        },
+        metadata: { invalidationTags: ["goals", "health", "dailylog", "surface"] },
+        deliveryStatus: "PENDING",
+        occurredAt: new Date(),
+        recordedAt: new Date(),
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    return {
+      success: true,
+      signalKey: dotPath,
+      value,
+      date: targetDate,
+      data: { signalKey: dotPath, value, date: targetDate },
+    };
+  }
+
+  async compensate(): Promise<CompensationResult> {
+    return { compensated: false, reversalDetails: "Signal logs are append-only" };
+  }
+}
+
+/**
+ * Update Goal Adapter
+ */
+export class UpdateGoalAdapter implements IKernelActionAdapter {
+  async validatePreconditions(proposal: ActionProposal): Promise<{ valid: boolean; reason?: string }> {
+    if (!proposal.payload?.goalId && !proposal.targetEntityId) {
+      return { valid: false, reason: "goalId is required to update a goal" };
+    }
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    assertDatabaseConnected("update_goal");
+    const goalId = String(proposal.payload?.goalId || proposal.targetEntityId);
+    const { updateGoal } = requireKernelBinding("goalEngine");
+    const patch: Record<string, any> = {};
+    for (const k of ["title", "description", "status", "cadence", "signals", "milestones", "targetCompletionDate"]) {
+      if (proposal.payload?.[k] !== undefined) patch[k] = proposal.payload[k];
+    }
+    return await updateGoal(userId, goalId, patch, undefined, { reason: "Goal updated via kernel adapter" });
+  }
+
+  async compensate(): Promise<CompensationResult> {
+    return { compensated: false, reversalDetails: "Update reversal requires prior snapshot" };
+  }
+}
+
+/**
+ * Goal Confirmation Adapter (confirms either a pending GoalProposal OR an existing proposed Goal)
+ */
+export class ConfirmGoalAdapter implements IKernelActionAdapter {
+  async validatePreconditions(_proposal: ActionProposal, _userId: string): Promise<{ valid: boolean; reason?: string }> {
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    assertDatabaseConnected("confirm_goal");
+    const p = proposal.payload || {};
+    const action = p.action || "confirm";
+    const explicitId = (p.goalId || proposal.targetEntityId || p.proposalId)?.toString();
+
+    if (isDbConnected()) {
+      const { GoalProposal } = await import("../../server/db/models/GoalProposal");
+      const pendingProposal = p.proposalId
+        ? await GoalProposal.findOne({ _id: p.proposalId, userId })
+        : explicitId
+          ? await GoalProposal.findOne({ _id: explicitId, userId })
+          : await GoalProposal.findOne({ userId, status: "pending" }).sort({ createdAt: -1 });
+
+      if (pendingProposal || action === "modify" || action === "reject") {
+        const { handleConfirmGoal } = await import("./adapters/handleConfirmGoal");
+        return await handleConfirmGoal(
+          {
+            action,
+            goalId: explicitId,
+            modificationInstructions: p.modificationInstructions,
+            updates: p.updates,
+          },
+          userId
+        );
+      }
+
+      if (explicitId) {
+        const { updateGoal } = requireKernelBinding("goalEngine");
+        const clientMutationId = p.clientMutationId || `mut_goal_confirm_${explicitId}_${Date.now()}`;
+        const result = await updateGoal(
+          userId,
+          explicitId,
+          { status: "active", confirmedAt: new Date() },
+          undefined,
+          { clientMutationId, reason: "Goal confirmed via kernel adapter" }
+        );
+        if (!result.success) {
+          throw new Error(result.error || `Failed to confirm goal ${explicitId}`);
+        }
+        const updated = result.goal;
+        return {
+          success: true,
+          goalId: explicitId,
+          title: updated?.title || "Goal",
+          goal: updated,
+          targetEntity: {
+            entityId: explicitId.toString(),
+            displayName: updated?.title || "Goal",
+            entityType: "goal" as const,
+            domain: "productivity" as const,
+            status: "active",
+          },
+        };
+      }
+
+      return { success: false, error: "No pending goal proposal or goalId found to confirm." };
     }
     return {
       success: true,
-      goalId,
-      title: proposal.payload?.title || "Goal",
+      goalId: explicitId || `goal_mock_${Date.now()}`,
+      title: p.title || "Goal",
       confirmed: true,
       targetEntity: {
-        entityId: goalId.toString(),
-        displayName: proposal.payload?.title || "Goal",
+        entityId: explicitId || `goal_mock_${Date.now()}`,
+        displayName: p.title || "Goal",
         entityType: "goal" as const,
         domain: "productivity" as const,
         status: "active",
@@ -1453,9 +1726,13 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
   if (!registry.has("apply_recovery_constraint")) registry.register("apply_recovery_constraint", recoveryAdapter);
   if (!registry.has("record_mental_estimate")) registry.register("record_mental_estimate", mentalAdapter);
   if (!registry.has("create_goal")) registry.register("create_goal", goalAdapter);
-  if (!registry.has("propose_goal")) registry.register("propose_goal", goalAdapter);
+  if (!registry.has("update_goal")) registry.register("update_goal", new UpdateGoalAdapter());
+  if (!registry.has("propose_goal")) registry.register("propose_goal", new ProposeGoalAdapter());
+  if (!registry.has("revise_goal_proposal")) registry.register("revise_goal_proposal", new ReviseGoalProposalAdapter());
+  if (!registry.has("discard_goal_proposal")) registry.register("discard_goal_proposal", new DiscardGoalProposalAdapter());
   if (!registry.has("confirm_goal")) registry.register("confirm_goal", confirmGoalAdapter);
   if (!registry.has("delete_goal")) registry.register("delete_goal", deleteGoalAdapter);
+  if (!registry.has("log_signal")) registry.register("log_signal", new LogSignalAdapter());
   if (!registry.has("set_context_mode")) registry.register("set_context_mode", setContextModeAdapter);
   if (!registry.has("clear_context_mode")) registry.register("clear_context_mode", clearContextModeAdapter);
   if (!registry.has("schedule_occurrence")) registry.register("schedule_occurrence", scheduleOccAdapter);

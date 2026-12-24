@@ -39,6 +39,7 @@ import {
 import { apiClient } from '../../utils/apiClient';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
 import { ActiveExecutionNotificationManager } from '../../services/ActiveExecutionNotificationManager';
+import { invalidateGoals, invalidateTasksAndTimeline } from '../../utils/queryClient';
 
 export interface AvenWorkspaceMessage {
   id: string;
@@ -233,6 +234,9 @@ export function AvenWorkspace({
         );
         void scheduleAllTaskReminders().catch(() => {});
         void ActiveExecutionNotificationManager.getInstance().refreshState().catch(() => {});
+        // Ensure timeline, tasks, goals, and surface immediately reflect any Aven mutations
+        void invalidateTasksAndTimeline().catch(() => {});
+        void invalidateGoals().catch(() => {});
       })
       .catch((err) => {
         abortRef.current = null;

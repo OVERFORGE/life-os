@@ -53,7 +53,7 @@ export async function handleConfirmGoal(input: string | ConfirmGoalPayload, user
             JSON.stringify(structuredInput.updates || {});
         // Let LLM merge the structured changes into the existing proposal
         const mergePrompt = `
-You are updating an existing goal proposal based on structured user changes.
+You are updating an existing goal/habit proposal based on structured user changes.
 
 Existing Proposal:
 ${JSON.stringify(pending.proposal, null, 2)}
@@ -61,14 +61,20 @@ ${JSON.stringify(pending.proposal, null, 2)}
 Requested Changes: ${modificationSummary}
 
 Apply ONLY the specified changes. Keep everything else the same.
-Return the full updated proposal as strict JSON:
+Return the full updated proposal as strict JSON supporting BOTH natures:
 {
   "title": "...",
+  "description": "...",
+  "nature": "habitual_cadence" | "finite_deliverable",
   "type": "performance" | "identity" | "maintenance",
   "cadence": "daily" | "weekly" | "flexible",
-  "signals": [...],
-  "newSignals": [ { "label": "...", "inputType": "number" | "checkbox" | "time", "categoryKey": "work" | "habits" | "physical", "weight": 5 } ],
-  "description": "..."
+  "rules": { "minActiveDaysPerWeek": 4, "graceDaysPerWeek": 2 },
+  "horizon": "1 Month" | "3 Months" | "6 Months" | "1 Year" | "Custom",
+  "targetCompletionDate": "YYYY-MM-DD" | null,
+  "definitionOfDone": "..." | null,
+  "signals": [ { "key": "...", "weight": 40, "direction": "higher_better" | "lower_better" } ],
+  "newSignals": [ { "label": "...", "inputType": "number" | "boolean" | "rating" | "duration", "categoryKey": "work" | "habits" | "physical" | "mental" | "sleep", "weight": 30 } ],
+  "milestones": [ { "title": "...", "targetDate": "YYYY-MM-DD", "tasks": [ { "title": "...", "dueDate": "YYYY-MM-DD", "dueTime": "HH:MM", "estimatedMinutes": 45 } ] } ]
 }
 `;
         try {

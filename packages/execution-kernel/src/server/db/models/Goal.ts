@@ -48,9 +48,12 @@ const GoalSchema = new mongoose.Schema(
       {
         milestoneId: { type: String, required: true },
         title: { type: String, required: true },
+        description: { type: String },
+        targetDate: { type: Date },
         completed: { type: Boolean, default: false },
         completedAt: { type: Date },
         linkedTaskId: { type: String },
+        linkedTaskIds: { type: [String], default: [] },
         order: { type: Number, default: 0 },
       },
     ],

@@ -30,6 +30,7 @@ export interface GoalIntelligenceResult {
 
 export interface GoalIntelligenceInput {
   graphSnapshot?: ExecutionGraphSnapshot | null;
+  goals?: any[];
   capacity?: CapacitySnapshot | null;
   lifeState?: LifeStateResult | null;
   activeIncidents?: IncidentRecord[];
@@ -52,6 +53,7 @@ export class GoalIntelligenceEngine {
   evaluateGoals(input: GoalIntelligenceInput): GoalIntelligenceResult[] {
     const {
       graphSnapshot,
+      goals = [],
       capacity,
       lifeState,
       activeIncidents = [],
@@ -60,7 +62,15 @@ export class GoalIntelligenceEngine {
       contextMode,
     } = input;
 
-    if (!graphSnapshot) return [];
+    if (!graphSnapshot && (!goals || goals.length === 0)) return [];
+
+    const goalMetaMap = new Map<string, any>();
+    for (const g of goals) {
+      const gid = String(g?._id ?? g?.goalId ?? g?.id ?? "").trim();
+      if (gid && gid !== "undefined" && gid !== "null") {
+        goalMetaMap.set(gid, g);
+      }
+    }
 
     const goalMap = new Map<
       string,
@@ -73,8 +83,29 @@ export class GoalIntelligenceEngine {
       }
     >();
 
+    // Seed finite deliverable goals even if they have zero graph tasks yet (unscheduled guard)
+    for (const [gid, meta] of goalMetaMap.entries()) {
+      if (meta?.nature === "finite_deliverable" && meta?.status !== "archived" && meta?.status !== "completed") {
+        const milestoneDates = Array.isArray(meta.milestones)
+          ? meta.milestones
+              .filter((m: any) => !m?.completed && m?.targetDate)
+              .map((m: any) => new Date(m.targetDate).getTime())
+              .filter((t: number) => Number.isFinite(t))
+          : [];
+        const goalDue = meta.targetCompletionDate ? new Date(meta.targetCompletionDate).getTime() : NaN;
+        const allDates = [...milestoneDates, ...(Number.isFinite(goalDue) ? [goalDue] : [])];
+        goalMap.set(gid, {
+          title: meta.title || `Goal ${gid}`,
+          readyTasks: [],
+          blockedTasks: [],
+          isCritical: false,
+          earliestDueDate: allDates.length > 0 ? Math.min(...allDates) : undefined,
+        });
+      }
+    }
+
     // Group ready nodes
-    for (const ready of graphSnapshot.readyNodes) {
+    for (const ready of graphSnapshot?.readyNodes || []) {
       const gId = ready.entityType === "goal" ? ready.id : ready.metadata?.goalId;
       if (!gId) continue;
 
@@ -102,7 +133,7 @@ export class GoalIntelligenceEngine {
     }
 
     // Group blocked nodes
-    for (const b of graphSnapshot.blockedNodes) {
+    for (const b of graphSnapshot?.blockedNodes || []) {
       const gId = b.node.metadata?.goalId;
       if (!gId) continue;
 
@@ -118,7 +149,7 @@ export class GoalIntelligenceEngine {
     }
 
     // Identify critical path presence
-    for (const c of graphSnapshot.criticalPath) {
+    for (const c of graphSnapshot?.criticalPath || []) {
       const gId = c.metadata?.goalId || (c.entityType === "goal" ? c.id : undefined);
       if (gId && goalMap.has(gId)) {
         goalMap.get(gId)!.isCritical = true;
@@ -135,11 +166,15 @@ export class GoalIntelligenceEngine {
       const totalTasks = data.readyTasks.length + data.blockedTasks.length;
       const blockedRatio = totalTasks > 0 ? data.blockedTasks.length / totalTasks : 0;
 
-      // 1. Urgency Axis
+      // 1. Urgency Axis (includes Goal targetCompletionDate, Milestone deadlines, & zero-task unscheduled guard)
+      const meta = goalMetaMap.get(goalId);
       let urgency = 0.2; // Baseline
       if (data.earliestDueDate) {
         const hoursUntilDue = (data.earliestDueDate - now) / (1000 * 3600);
-        if (hoursUntilDue <= 24) {
+        if (hoursUntilDue <= 0) {
+          urgency = 1.0;
+          factors.push("Milestone or target deadline is overdue [urgency: 1.00]");
+        } else if (hoursUntilDue <= 24) {
           urgency = 0.95;
           factors.push("Imminent deadline within 24h [urgency: 0.95]");
         } else if (hoursUntilDue <= 72) {
@@ -148,6 +183,25 @@ export class GoalIntelligenceEngine {
         } else if (hoursUntilDue <= 168) {
           urgency = 0.50;
           factors.push("Deadline within 7 days [urgency: 0.50]");
+        } else if (hoursUntilDue <= 336) {
+          urgency = 0.35;
+          factors.push("Deadline within 14 days [urgency: 0.35]");
+        }
+
+        if (totalTasks === 0 && hoursUntilDue <= 336) {
+          urgency = Math.max(urgency, 0.55);
+          factors.push("Unscheduled plan: deadline within 14 days with no active tasks");
+          adaptations.push("Break the next milestone into dated tasks");
+        }
+      }
+      if (meta?.milestones?.length > 0) {
+        const incompleteMilestones = meta.milestones.filter((m: any) => !m?.completed);
+        const overdueMilestones = incompleteMilestones.filter(
+          (m: any) => m?.targetDate && new Date(m.targetDate).getTime() < now
+        );
+        if (overdueMilestones.length > 0) {
+          urgency = Math.min(1.0, urgency + 0.15);
+          factors.push(`${overdueMilestones.length} overdue milestone(s)`);
         }
       }
       if (data.isCritical) {

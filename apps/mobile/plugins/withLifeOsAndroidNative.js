@@ -21,9 +21,13 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.WAKE_LOCK',
   'android.permission.SCHEDULE_EXACT_ALARM',
+  'android.permission.USE_FULL_SCREEN_INTENT',
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.ACTIVITY_RECOGNITION',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
   'android.permission.FOREGROUND_SERVICE_LOCATION',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
   'android.permission.FOREGROUND_SERVICE_MICROPHONE',
 ];
 

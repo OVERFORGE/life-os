@@ -602,7 +602,7 @@ export default function GoalDetailPage() {
         {/* ========================================================================= */}
         {/* COGNITIVE LOAD & STRAINED DEMAND BANNER                                    */}
         {/* ========================================================================= */}
-        {pressure && pressure.status !== "aligned" && (
+        {pressure && !["aligned", "balanced"].includes(String(pressure.status || "").toLowerCase()) && (
           <div className="bg-gradient-to-r from-rose-950/20 via-[#17171A] to-[#17171A] border border-rose-500/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-rose-500 via-amber-500 to-transparent" />
 
@@ -614,10 +614,10 @@ export default function GoalDetailPage() {
                   </div>
                   <div>
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-rose-300 font-mono">
-                      Heavy Workload · {pressure.status} Demand
+                      Goal Load · {pressure.score ?? 0}% ({String(pressure.status || "").toLowerCase()})
                     </h3>
                     <span className="text-[11px] text-[#C5C2BA]/70">
-                      Your recent schedule looks heavier than usual for this habit
+                      Your recent schedule looks heavier than usual for this goal
                     </span>
                   </div>
                 </div>
@@ -642,6 +642,117 @@ export default function GoalDetailPage() {
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Finite Deliverable Milestones & Nested Tasks */}
+        {goal?.nature === "finite_deliverable" && (
+          <div className="bg-[#17171A] border border-[#23242A] rounded-2xl p-5 flex flex-col gap-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#F5E6C8]">
+                  Milestones ({(goal.milestones || []).filter((m: any) => m.completed).length}/{(goal.milestones || []).length})
+                </h3>
+                {goal.targetCompletionDate && (
+                  <p className="text-[11px] text-[#C5C2BA]/70 mt-0.5">
+                    Target completion: {new Date(goal.targetCompletionDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                  </p>
+                )}
+              </div>
+              <span className="text-xs font-mono text-[#D98B2B] bg-[#D98B2B]/10 border border-[#D98B2B]/25 rounded-full px-2.5 py-0.5">
+                {pressure?.score ?? 0}% load
+              </span>
+            </div>
+
+            {(!goal.milestones || goal.milestones.length === 0) ? (
+              <p className="text-xs text-[#C5C2BA]/60">
+                No milestones yet. Ask Aven to break this goal into dated milestones and tasks.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {goal.milestones.map((ms: any) => {
+                  const msId = String(ms.milestoneId || ms._id);
+                  const msTasks: any[] = data?.tasksByMilestone?.[msId] || [];
+                  return (
+                    <div key={msId} className="rounded-xl bg-[#111113]/70 border border-[#23242A] p-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <button
+                            onClick={async () => {
+                              const next = goal.milestones.map((m: any) =>
+                                String(m.milestoneId || m._id) === msId
+                                  ? { ...m, completed: !m.completed, completedAt: !m.completed ? new Date().toISOString() : undefined }
+                                  : m
+                              );
+                              const doneCount = next.filter((m: any) => m.completed).length;
+                              const pct = next.length > 0 ? Math.round((doneCount / next.length) * 100) : 0;
+                              await fetch(`/api/goals/${id}`, {
+                                method: "PUT",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ milestones: next, deliverableProgressPercent: pct }),
+                              });
+                              await loadAll();
+                            }}
+                            className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition ${
+                              ms.completed ? "bg-[#6B8E7B] border-[#6B8E7B] text-[#111113]" : "border-[#4A4B55] hover:border-[#D98B2B]"
+                            }`}
+                          >
+                            {ms.completed && <Check className="w-3 h-3" />}
+                          </button>
+                          <div className="min-w-0">
+                            <p className={`text-sm font-medium ${ms.completed ? "line-through text-[#C5C2BA]/50" : "text-[#F5E6C8]"}`}>
+                              {ms.title}
+                            </p>
+                            <p className="text-[11px] text-[#C5C2BA]/60 font-mono">
+                              {ms.targetDate ? `Due ${new Date(ms.targetDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : "No target date"}
+                              {msTasks.length > 0 ? ` · ${msTasks.filter((t) => t.status === "completed").length}/${msTasks.length} tasks` : ""}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {msTasks.length > 0 && (
+                        <div className="mt-3 pt-3 border-t border-[#23242A] flex flex-col gap-2 pl-8">
+                          {msTasks.map((task: any) => {
+                            const done = task.status === "completed";
+                            return (
+                              <button
+                                key={String(task._id)}
+                                onClick={async () => {
+                                  await fetch("/api/tasks/update", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ id: String(task._id), status: done ? "pending" : "completed" }),
+                                  });
+                                  await loadAll();
+                                }}
+                                className="flex items-center justify-between gap-2 text-left group"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                      done ? "bg-[#D98B2B] border-[#D98B2B] text-[#111113]" : "border-[#4A4B55] group-hover:border-[#D98B2B]"
+                                    }`}
+                                  >
+                                    {done && <Check className="w-2.5 h-2.5" />}
+                                  </span>
+                                  <span className={`text-xs truncate ${done ? "line-through text-[#C5C2BA]/50" : "text-[#F7F5F0]"}`}>
+                                    {task.title}
+                                  </span>
+                                </span>
+                                <span className="text-[11px] font-mono text-[#C5C2BA]/50 shrink-0">
+                                  {task.dueDate || ""}{task.dueTime ? ` · ${task.dueTime}` : ""}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 

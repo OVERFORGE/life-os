@@ -19,6 +19,13 @@ const PRIORITY_WEIGHTS: Record<CanonicalGoalPressure["priority"], number> = {
   critical: 1.5,
 };
 
+// Q3 Option A: Supporting habits softly inform cadence drift (0.35x) so they never
+// push overall LifeState into Burnout on their own relative to finite deliverables (1.0x).
+const NATURE_WEIGHTS: Record<CanonicalGoalPressure["nature"], number> = {
+  finite_deliverable: 1.0,
+  habitual_cadence: 0.35,
+};
+
 export class UnifiedGlobalGoalPressureEngine {
   public compute(
     perGoal: CanonicalGoalPressure[],
@@ -62,12 +69,13 @@ export class UnifiedGlobalGoalPressureEngine {
 
     for (const g of activeGoals) {
       const p = clamp01(g.normalizedPressure);
-      const w = PRIORITY_WEIGHTS[g.priority] ?? 1.0;
+      const w = (PRIORITY_WEIGHTS[g.priority] ?? 1.0) * (NATURE_WEIGHTS[g.nature] ?? 1.0);
       weightSum += w;
       weightedSum += w * p;
-      sqSum += p * p;
-      if (p > peak) peak = p;
-      if (g.pressureScore >= 65) highPressureGoalCount++;
+      sqSum += (p * (NATURE_WEIGHTS[g.nature] ?? 1.0)) ** 2;
+      const effectiveP = p * (NATURE_WEIGHTS[g.nature] ?? 1.0);
+      if (effectiveP > peak) peak = effectiveP;
+      if (g.nature === "finite_deliverable" && g.pressureScore >= 65) highPressureGoalCount++;
     }
 
     const weightedMean = weightSum > 0 ? weightedSum / weightSum : 0;

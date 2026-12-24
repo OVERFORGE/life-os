@@ -209,6 +209,7 @@ export function evaluateCanonicalPipeline(input: CanonicalEvaluatorInput): Canon
   // Wave 2: Finite Deliverable Goals + Habitual Cadence Goals -> Unified Global Goal Pressure
   const goalIntelligence = GoalIntelligenceEngine.getInstance().evaluateGoals({
     graphSnapshot,
+    goals,
     capacity,
     activeIncidents: input.activeIncidents,
     historicalMemories: input.historicalMemories,
@@ -239,6 +240,12 @@ export function evaluateCanonicalPipeline(input: CanonicalEvaluatorInput): Canon
       meta?.priority === "critical" || meta?.priority === "high" || meta?.priority === "low"
         ? meta.priority
         : "medium";
+    const remainingEffortPoints =
+      graphSnapshot
+        ? [...graphSnapshot.readyNodes, ...graphSnapshot.blockedNodes.map((b) => b.node)]
+            .filter((n) => n.metadata?.goalId === gp.goalId)
+            .reduce((acc, n) => acc + Math.max(0.5, Number(n.metadata?.estimatedDuration || 30) / 60), 0)
+        : 0;
     canonicalGoalPressures.push({
       goalId: gp.goalId,
       goalTitle: gp.goalTitle,
@@ -249,7 +256,7 @@ export function evaluateCanonicalPipeline(input: CanonicalEvaluatorInput): Canon
       normalizedPressure: Number((gp.pressureScore / 100).toFixed(4)),
       status: gp.status || "aligned",
       trend: gp.trend,
-      remainingEffortPoints: 0,
+      remainingEffortPoints: Number(remainingEffortPoints.toFixed(2)),
       progressPercent: meta?.deliverableProgressPercent ?? 0,
       confidence: 0.75,
       axes: {

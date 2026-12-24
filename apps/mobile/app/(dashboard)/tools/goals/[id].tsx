@@ -1,28 +1,50 @@
-import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, TextInput, Alert } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { ArrowLeft, Calendar, Check, ChevronDown, ChevronRight, Flame, Trash2 } from 'lucide-react-native';
 import { fetchWithAuth } from '../../../../utils/api';
-import { invalidateGoals } from '../../../../utils/queryClient';
-import { ArrowLeft, Trash2, Plus, Zap, AlertTriangle } from 'lucide-react-native';
+import { invalidateGoals, invalidateTasksAndTimeline } from '../../../../utils/queryClient';
+
+const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
+
+function formatShortDate(raw?: string | Date | null): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (!Number.isFinite(d.getTime())) return String(raw);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function normalizePct100(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  if (raw > 0 && raw <= 1) return Math.min(100, Math.max(0, Math.round(raw * 100)));
+  return Math.min(100, Math.max(0, Math.round(raw)));
+}
 
 export default function GoalDetailScreen() {
   const router = useRouter();
-  const { id } = useLocalSearchParams();
+  const { id } = useLocalSearchParams<{ id: string }>();
 
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-
-  const [isEditing, setIsEditing] = useState(false);
-  const [draftSignals, setDraftSignals] = useState<{ key: string; weight: number }[]>([]);
-  const [saving, setSaving] = useState(false);
-
+  const [expandedMs, setExpandedMs] = useState<Record<string, boolean>>({});
   const [availableSignals, setAvailableSignals] = useState<any[]>([]);
-  const [selectedSignalKey, setSelectedSignalKey] = useState('');
 
-  useEffect(() => { loadAll(); }, [id]);
-
-  async function loadAll() {
+  const loadAll = useCallback(async () => {
+    if (!id) return;
     setLoading(true);
     try {
       const [goalRes, sigRes] = await Promise.all([
@@ -33,286 +55,323 @@ export default function GoalDetailScreen() {
       if (goalRes.ok) {
         const d = await goalRes.json();
         setData(d);
-        if (d?.goal?.signals) setDraftSignals(d.goal.signals);
+        if (Array.isArray(d?.goal?.milestones)) {
+          const init: Record<string, boolean> = {};
+          for (const ms of d.goal.milestones) {
+            init[String(ms.milestoneId || ms._id)] = !ms.completed;
+          }
+          setExpandedMs((prev) => (Object.keys(prev).length > 0 ? prev : init));
+        }
       }
-
       if (sigRes.ok) {
         const sigData = await sigRes.json();
-        const sigs = sigData.signals || [];
-        setAvailableSignals(sigs);
-        if (sigs.length > 0) setSelectedSignalKey(sigs[0].key);
+        setAvailableSignals(Array.isArray(sigData?.signals) ? sigData.signals : []);
       }
-    } catch (e) { console.error(e); }
-    setLoading(false);
-  }
-
-  const addSignal = () => {
-    if (!selectedSignalKey) return;
-    if (draftSignals.find(s => s.key === selectedSignalKey)) return;
-    setDraftSignals([...draftSignals, { key: selectedSignalKey, weight: 5 }]);
-  };
-
-  const saveChanges = async () => {
-    setSaving(true);
-    try {
-      const res = await fetchWithAuth(`/goals/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ signals: draftSignals, rules: data.goal.rules })
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        Alert.alert('Update Failed', json?.error || 'Could not update goal settings.');
-        return;
-      }
-      setIsEditing(false);
-      void invalidateGoals();
-      await loadAll();
     } catch (e) {
       console.error(e);
-      Alert.alert('Network Error', 'Failed to save goal changes.');
     } finally {
-      setSaving(false);
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const toggleMilestone = async (msId: string) => {
+    const goal = data?.goal;
+    if (!goal || !Array.isArray(goal.milestones)) return;
+    const nextMilestones = goal.milestones.map((m: any) => {
+      const curId = String(m.milestoneId || m._id);
+      if (curId !== msId) return m;
+      return {
+        ...m,
+        completed: !m.completed,
+        completedAt: !m.completed ? new Date().toISOString() : undefined,
+      };
+    });
+    const completedCount = nextMilestones.filter((m: any) => m.completed).length;
+    const deliverableProgressPercent =
+      nextMilestones.length > 0 ? Math.round((completedCount / nextMilestones.length) * 100) : 0;
+
+    setData((prev: any) => ({
+      ...prev,
+      goal: { ...prev.goal, milestones: nextMilestones, deliverableProgressPercent },
+    }));
+
+    const res = await fetchWithAuth(`/goals/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ milestones: nextMilestones, deliverableProgressPercent }),
+    });
+    if (res.ok) {
+      void invalidateGoals();
+    } else {
+      void loadAll();
     }
   };
 
-  const deleteGoal = async () => {
-    Alert.alert(
-      "Delete Goal",
-      "Are you sure you want to delete this goal?",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Delete", style: "destructive", onPress: async () => {
-            try {
-              const res = await fetchWithAuth(`/goals/${id}`, { method: 'DELETE' });
-              const json = await res.json().catch(() => null);
-              if (!res.ok) {
-                Alert.alert('Delete Failed', json?.error || 'Could not delete goal.');
-                return;
-              }
-              void invalidateGoals();
-              router.back();
-            } catch (e) {
-              console.error(e);
-              Alert.alert('Network Error', 'Failed to delete goal.');
-            }
+  const toggleTask = async (task: any) => {
+    const tid = String(task._id || task.id);
+    const nextStatus = task.status === 'completed' ? 'pending' : 'completed';
+    const res = await fetchWithAuth('/tasks/update', {
+      method: 'POST',
+      body: JSON.stringify({ id: tid, status: nextStatus }),
+    });
+    if (res.ok) {
+      void invalidateTasksAndTimeline();
+      void invalidateGoals();
+      void loadAll();
+    }
+  };
+
+  const deleteGoal = () => {
+    Alert.alert('Delete goal', 'This will remove the goal from your active list.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          const res = await fetchWithAuth(`/goals/${id}`, { method: 'DELETE' });
+          if (res.ok) {
+            void invalidateGoals();
+            router.back();
           }
-        }
-      ]
+        },
+      },
+    ]);
+  };
+
+  const getSignalLabel = (key: string) => {
+    const found = availableSignals.find((s) => s.key === key);
+    if (found?.label) return found.label;
+    return key.replace(/^custom\./, '').replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  };
+
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.center} edges={['top']}>
+        <ActivityIndicator size="large" color="#D98B2B" />
+      </SafeAreaView>
     );
-  };
+  }
 
-  if (loading) return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113', justifyContent: 'center', alignItems: 'center' }} edges={['top']}>
-      <ActivityIndicator size="large" color="#D98B2B" />
-    </SafeAreaView>
-  );
+  if (!data?.goal) {
+    return (
+      <SafeAreaView style={styles.center} edges={['top']}>
+        <Text style={{ color: '#E07A5F', fontSize: 15 }}>Goal not found.</Text>
+        <TouchableOpacity onPress={() => router.back()} style={styles.backFallbackBtn}>
+          <Text style={{ color: '#F5E6C8', fontWeight: '600' }}>Go back</Text>
+        </TouchableOpacity>
+      </SafeAreaView>
+    );
+  }
 
-  if (!data || data.error) return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113', justifyContent: 'center', alignItems: 'center' }} edges={['top']}>
-      <Text style={{ color: '#E05A5A' }}>Goal not found.</Text>
-      <TouchableOpacity onPress={() => router.back()} style={{ marginTop: 16, backgroundColor: '#17171A', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: '#23242A' }}>
-        <Text style={{ color: '#F5E6C8' }}>Go Back</Text>
-      </TouchableOpacity>
-    </SafeAreaView>
-  );
-
-  const { goal, stats, explanation, pressure } = data;
-
-  const getLabel = (key: string) => {
-    const sig = availableSignals.find(s => s.key === key);
-    return sig?.label || key;
-  };
-
-  const unaddedSignals = availableSignals.filter(s => !draftSignals.find(d => d.key === s.key));
-
-  const sectionLabel = (text: string) => (
-    <Text style={{ color: '#71717A', fontWeight: '700', fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase', marginBottom: 12 }}>{text}</Text>
-  );
+  const { goal, stats, pressure, tasksByMilestone = {} } = data;
+  const isDeliverable = goal.nature === 'finite_deliverable';
+  const loadPct = normalizePct100(pressure?.score ?? stats?.pressureScore);
+  const loadColor = loadPct >= 83 ? '#E05A5A' : loadPct >= 65 ? '#D98B2B' : loadPct >= 40 ? '#E5B45B' : '#6B8E7B';
+  const loadLabel = loadPct >= 83 ? 'Overloaded' : loadPct >= 65 ? 'Strained' : loadPct >= 40 ? 'Elevated' : 'Balanced';
+  const milestones: any[] = Array.isArray(goal.milestones) ? goal.milestones : [];
+  const signals: any[] = Array.isArray(goal.signals) ? goal.signals : [];
+  const progressPct = isDeliverable
+    ? milestones.length > 0
+      ? Math.round((milestones.filter((m) => m.completed).length / milestones.length) * 100)
+      : Math.min(100, Math.max(0, Math.round(stats?.deliverableProgressPercent ?? goal.deliverableProgressPercent ?? 0)))
+    : Math.min(100, Math.max(0, Math.round(stats?.currentScore ?? 0)));
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#111113' }} edges={['top']}>
-      {/* Header */}
-      <View style={{ paddingTop: 12, paddingBottom: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: '#23242A', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <TouchableOpacity
-          onPress={() => router.back()}
-          style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', alignItems: 'center', justifyContent: 'center' }}
-        >
-          <ArrowLeft color="#A1A1AA" size={17} />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      {/* Top Bar */}
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
+          <ArrowLeft color="#F5E6C8" size={18} />
         </TouchableOpacity>
-        <Text style={{ color: '#F5E6C8', fontWeight: '800', fontSize: 16, flex: 1, marginLeft: 16 }} numberOfLines={1}>{goal.title}</Text>
-
-        {!isEditing ? (
-          <TouchableOpacity onPress={() => setIsEditing(true)} style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 }}>
-            <Text style={{ color: '#F5E6C8', fontWeight: '700', fontSize: 12 }}>Edit</Text>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity onPress={() => { setIsEditing(false); setDraftSignals(goal.signals || []); }} style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 }}>
-            <Text style={{ color: '#A1A1AA', fontWeight: '700', fontSize: 12 }}>Cancel</Text>
-          </TouchableOpacity>
-        )}
+        <Text style={styles.headerEyebrow}>
+          {isDeliverable ? 'ACTIVE GOAL' : 'SUPPORTING HABIT'}
+        </Text>
+        <TouchableOpacity onPress={deleteGoal} style={styles.iconBtn}>
+          <Trash2 color="#E07A5F" size={16} />
+        </TouchableOpacity>
       </View>
 
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 120 }}>
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        {/* Hero Card */}
+        <View style={styles.heroCard}>
+          <Text style={styles.heroTitle}>{goal.title}</Text>
+          {goal.description ? <Text style={styles.heroDesc}>{goal.description}</Text> : null}
 
-        {/* Stats */}
-        <View style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 16, padding: 20, marginBottom: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <View>
-            <Text style={{ color: '#71717A', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 }}>Current Score</Text>
-            <Text style={{ color: '#F5E6C8', fontWeight: '800', fontSize: 32 }}>{stats?.currentScore ?? 0}%</Text>
+          <View style={styles.metaStrip}>
+            <View style={styles.metaPill}>
+              <Text style={styles.metaPillLabel}>LOAD</Text>
+              <Text style={[styles.metaPillValue, { color: loadColor }]}>
+                {loadPct}% · {loadLabel}
+              </Text>
+            </View>
+
+            {isDeliverable ? (
+              <View style={styles.metaPill}>
+                <Calendar size={12} color="#8E8E98" />
+                <Text style={styles.metaPillValue}>
+                  {goal.targetCompletionDate ? formatShortDate(goal.targetCompletionDate) : goal.horizon || 'No deadline'}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.metaPill}>
+                <Flame size={12} color="#D98B2B" />
+                <Text style={styles.metaPillValue}>
+                  {stats?.currentStreak ?? 0}d streak · {goal.cadence || 'daily'}
+                </Text>
+              </View>
+            )}
           </View>
-          <StateBadge state={stats?.state || 'unknown'} />
-          {isEditing && (
-            <TouchableOpacity onPress={deleteGoal} style={{ marginLeft: 16, padding: 12, backgroundColor: 'rgba(224,90,90,0.1)', borderRadius: 10, borderWidth: 1, borderColor: 'rgba(224,90,90,0.3)' }}>
-              <Trash2 size={20} color="#E05A5A" />
-            </TouchableOpacity>
-          )}
+
+          <View style={{ marginTop: 14 }}>
+            <View style={styles.progressHeader}>
+              <Text style={styles.progressLabel}>{isDeliverable ? 'Progress' : 'Consistency'}</Text>
+              <Text style={styles.progressVal}>{progressPct}%</Text>
+            </View>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${Math.max(3, progressPct)}%`, backgroundColor: loadColor }]} />
+            </View>
+          </View>
         </View>
 
-        {/* Pressure Info */}
-        {pressure && pressure.status !== 'aligned' && (
-          <View style={{ backgroundColor: 'rgba(224,90,90,0.08)', borderWidth: 1, borderColor: 'rgba(224,90,90,0.25)', borderRadius: 16, padding: 20, marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <AlertTriangle size={16} color="#E05A5A" />
-              <Text style={{ color: '#E05A5A', fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1, fontSize: 11 }}>{pressure.status} Load</Text>
-            </View>
-            {pressure.reasons?.map((r: string, i: number) => (
-              <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: 4 }}>
-                <Text style={{ color: '#E05A5A', marginRight: 8 }}>•</Text>
-                <Text style={{ color: '#A1A1AA', fontSize: 13, lineHeight: 20, flex: 1 }}>{r}</Text>
+        {/* Finite Goal: Milestones & Nested Tasks */}
+        {isDeliverable ? (
+          <View style={{ gap: 10 }}>
+            <Text style={styles.sectionEyebrow}>MILESTONES ({milestones.filter((m) => m.completed).length}/{milestones.length})</Text>
+            {milestones.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyText}>No milestones planned yet. Ask Aven to break this goal into dated milestones and tasks.</Text>
               </View>
-            ))}
-          </View>
-        )}
-
-        {/* Explanation Summary */}
-        {!isEditing && explanation?.summary && (
-          <View style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 16, padding: 20, marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <Zap size={14} color="#D98B2B" />
-              {sectionLabel('Aven Analysis')}
-            </View>
-            <Text style={{ color: '#A1A1AA', fontSize: 14, lineHeight: 22 }}>{explanation.summary}</Text>
-          </View>
-        )}
-
-        {/* Signals Section */}
-        <View style={{ marginBottom: 16 }}>
-          <Text style={{ color: '#F5E6C8', fontWeight: '800', fontSize: 17, marginBottom: 16 }}>Tracked Signals</Text>
-
-          {draftSignals.length === 0 && (
-            <Text style={{ color: '#71717A', fontSize: 13, marginBottom: 16 }}>
-              No signals tracked yet. {isEditing ? 'Add some below.' : 'Tap Edit to add signals.'}
-            </Text>
-          )}
-
-          {draftSignals.map((s, idx) => (
-            <View key={s.key} style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 14, padding: 16, marginBottom: 12 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: !isEditing && explanation?.signals ? 12 : 0 }}>
-                <View>
-                  <Text style={{ color: '#F5E6C8', fontWeight: '700', fontSize: 14, marginBottom: 2 }}>{getLabel(s.key)}</Text>
-                  <Text style={{ color: '#71717A', fontSize: 11 }}>{s.key}</Text>
-                </View>
-                {isEditing ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <Text style={{ color: '#71717A', fontSize: 11, fontWeight: '700', textTransform: 'uppercase' }}>Wt</Text>
-                      <TextInput
-                        style={{ backgroundColor: '#1E1F24', borderWidth: 1, borderColor: '#23242A', color: '#F5E6C8', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, textAlign: 'center', minWidth: 36 }}
-                        keyboardType="numeric"
-                        value={String(s.weight)}
-                        onChangeText={(v) => {
-                          const next = [...draftSignals];
-                          next[idx].weight = Number(v) || 0;
-                          setDraftSignals(next);
-                        }}
-                      />
-                    </View>
-                    <TouchableOpacity onPress={() => setDraftSignals(draftSignals.filter((_, i) => i !== idx))}>
-                      <Text style={{ color: '#E05A5A', fontSize: 12, fontWeight: '700' }}>Remove</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : (
-                  <Text style={{ color: '#A1A1AA', fontSize: 12, fontWeight: '600' }}>Weight: {s.weight}</Text>
-                )}
-              </View>
-
-              {/* Sparkline for historical signal hits */}
-              {!isEditing && explanation?.signals && (() => {
-                const vals = explanation.signals.find((x: any) => x.key === s.key)?.values;
-                if (!vals?.length) return null;
+            ) : (
+              milestones.map((ms: any) => {
+                const msId = String(ms.milestoneId || ms._id);
+                const msTasks: any[] = tasksByMilestone[msId] || [];
+                const isOpen = Boolean(expandedMs[msId]);
                 return (
-                  <View style={{ flexDirection: 'row', gap: 4 }}>
-                    {vals.map((v: number, i: number) => (
-                      <View key={i} style={{ flex: 1, height: 6, borderRadius: 3, backgroundColor: v ? '#D98B2B' : '#1E1F24', opacity: v ? 0.9 : 0.4 }} />
-                    ))}
+                  <View key={msId} style={styles.milestoneCard}>
+                    <View style={styles.msHeader}>
+                      <TouchableOpacity
+                        onPress={() => void toggleMilestone(msId)}
+                        style={[styles.checkbox, ms.completed && styles.checkboxDone]}
+                      >
+                        {ms.completed ? <Check size={12} color="#111113" /> : null}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{ flex: 1 }}
+                        onPress={() => setExpandedMs((p) => ({ ...p, [msId]: !p[msId] }))}
+                      >
+                        <Text style={[styles.msTitle, ms.completed && styles.msTitleDone]}>{ms.title}</Text>
+                        <Text style={styles.msMeta}>
+                          {ms.targetDate ? `Target ${formatShortDate(ms.targetDate)}` : 'No target date'}
+                          {msTasks.length > 0 ? ` · ${msTasks.filter((t) => t.status === 'completed').length}/${msTasks.length} tasks` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                      {msTasks.length > 0 ? (
+                        <TouchableOpacity onPress={() => setExpandedMs((p) => ({ ...p, [msId]: !p[msId] }))}>
+                          {isOpen ? <ChevronDown size={16} color="#8E8E98" /> : <ChevronRight size={16} color="#8E8E98" />}
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+
+                    {isOpen && msTasks.length > 0 ? (
+                      <View style={styles.msTasksWrap}>
+                        {msTasks.map((t: any) => {
+                          const done = t.status === 'completed';
+                          return (
+                            <TouchableOpacity
+                              key={String(t._id)}
+                              onPress={() => void toggleTask(t)}
+                              style={styles.taskRow}
+                            >
+                              <View style={[styles.taskDot, done && styles.taskDotDone]}>
+                                {done ? <Check size={10} color="#111113" /> : null}
+                              </View>
+                              <Text style={[styles.taskTitle, done && styles.msTitleDone]} numberOfLines={1}>
+                                {t.title}
+                              </Text>
+                              <Text style={styles.taskDue}>
+                                {t.dueDate ? formatShortDate(t.dueDate) : ''}
+                                {t.dueTime ? ` · ${t.dueTime}` : ''}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    ) : null}
                   </View>
                 );
-              })()}
-            </View>
-          ))}
-
-          {/* Signal Picker (edit mode only) */}
-          {isEditing && (
-            <View style={{ backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 14, padding: 16, marginTop: 8 }}>
-              {sectionLabel('Add Signal')}
-              {unaddedSignals.length === 0 ? (
-                <Text style={{ color: '#71717A', fontSize: 12 }}>All available signals are already added.</Text>
-              ) : (
-                <>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
-                    {unaddedSignals.map(s => {
-                      const isSelected = selectedSignalKey === s.key;
-                      return (
-                        <TouchableOpacity
-                          key={s.key}
-                          onPress={() => setSelectedSignalKey(s.key)}
-                          style={{
-                            marginRight: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1,
-                            borderColor: isSelected ? 'rgba(217,139,43,0.45)' : '#23242A',
-                            backgroundColor: isSelected ? 'rgba(217,139,43,0.12)' : '#1E1F24'
-                          }}
-                        >
-                          <Text style={{ color: isSelected ? '#D98B2B' : '#A1A1AA', fontSize: 13, fontWeight: isSelected ? '700' : '500' }}>{s.label || s.key}</Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-                  <TouchableOpacity
-                    onPress={addSignal}
-                    style={{ backgroundColor: '#1E1F24', borderWidth: 1, borderColor: '#23242A', padding: 14, borderRadius: 10, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
-                  >
-                    <Plus size={16} color="#F5E6C8" />
-                    <Text style={{ color: '#F5E6C8', fontWeight: '700' }}>Add Signal</Text>
-                  </TouchableOpacity>
-                </>
-              )}
-            </View>
-          )}
-        </View>
-
-        {isEditing && (
-          <TouchableOpacity onPress={saveChanges} disabled={saving} style={{ backgroundColor: '#D98B2B', paddingVertical: 18, borderRadius: 16, alignItems: 'center', marginTop: 10, marginBottom: 20 }}>
-            <Text style={{ color: '#111113', fontWeight: '800', fontSize: 16 }}>{saving ? 'Saving...' : 'Save Changes'}</Text>
-          </TouchableOpacity>
+              })
+            )}
+          </View>
+        ) : (
+          /* Supporting Habit: Weighted Signals */
+          <View style={{ gap: 10 }}>
+            <Text style={styles.sectionEyebrow}>TRACKED SIGNALS ({signals.length})</Text>
+            {signals.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyText}>No signals linked yet. Ask Aven to attach 2–4 signals to track this habit.</Text>
+              </View>
+            ) : (
+              signals.map((sig: any) => (
+                <View key={sig.key} style={styles.signalCard}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.signalTitle}>{getSignalLabel(sig.key)}</Text>
+                    <Text style={styles.signalKey}>{sig.direction === 'lower_better' ? 'Lower is better' : 'Higher is better'}</Text>
+                  </View>
+                  <View style={styles.weightBadge}>
+                    <Text style={styles.weightText}>{sig.weight}%</Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </View>
         )}
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-function StateBadge({ state }: { state: string }) {
-  const map: any = {
-    on_track: { bg: 'rgba(107,142,123,0.12)', text: '#6B8E7B', border: 'rgba(107,142,123,0.3)' },
-    slow: { bg: 'rgba(217,139,43,0.12)', text: '#D98B2B', border: 'rgba(217,139,43,0.3)' },
-    drifting: { bg: 'rgba(224,90,90,0.12)', text: '#E05A5A', border: 'rgba(224,90,90,0.3)' },
-    stalled: { bg: 'rgba(161,161,170,0.08)', text: '#A1A1AA', border: 'rgba(161,161,170,0.2)' },
-    recovering: { bg: 'rgba(245,230,200,0.08)', text: '#F5E6C8', border: 'rgba(245,230,200,0.2)' },
-    unknown: { bg: 'rgba(161,161,170,0.06)', text: '#71717A', border: '#23242A' },
-  };
-  const style = map[state] || map.unknown;
-  return (
-    <View style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 99, borderWidth: 1, backgroundColor: style.bg, borderColor: style.border }}>
-      <Text style={{ fontSize: 10, fontWeight: '800', textTransform: 'uppercase', color: style.text }}>{state.replace('_', ' ')}</Text>
-    </View>
-  );
-}
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#111113' },
+  center: { flex: 1, backgroundColor: '#111113', justifyContent: 'center', alignItems: 'center' },
+  backFallbackBtn: { marginTop: 14, backgroundColor: '#17171A', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: '#23242A' },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12 },
+  iconBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', alignItems: 'center', justifyContent: 'center' },
+  headerEyebrow: { color: '#8E8E98', fontSize: 11, fontWeight: '700', letterSpacing: 1.4 },
+  scroll: { paddingHorizontal: 16, paddingBottom: 60, gap: 16 },
+  heroCard: { backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 18, padding: 18 },
+  heroTitle: { color: '#F5E6C8', fontSize: 22, fontWeight: '700', letterSpacing: -0.4 },
+  heroDesc: { color: '#9A9AA4', fontSize: 13.5, marginTop: 6, lineHeight: 19 },
+  metaStrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
+  metaPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#1E1E24', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
+  metaPillLabel: { color: '#71717A', fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+  metaPillValue: { color: '#F5E6C8', fontSize: 12, fontWeight: '600', fontFamily: MONO_FONT },
+  progressHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
+  progressLabel: { color: '#8E8E98', fontSize: 12, fontWeight: '500' },
+  progressVal: { color: '#F5E6C8', fontSize: 12, fontWeight: '700', fontFamily: MONO_FONT },
+  progressTrack: { height: 6, borderRadius: 99, backgroundColor: '#23242A', overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: 99 },
+  sectionEyebrow: { color: '#71717A', fontSize: 10.5, fontWeight: '700', letterSpacing: 1.3 },
+  emptyBox: { backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 16, padding: 18 },
+  emptyText: { color: '#8E8E98', fontSize: 13, lineHeight: 19 },
+  milestoneCard: { backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 16, padding: 14 },
+  msHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  checkbox: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: '#4A4B55', alignItems: 'center', justifyContent: 'center' },
+  checkboxDone: { backgroundColor: '#6B8E7B', borderColor: '#6B8E7B' },
+  msTitle: { color: '#F5E6C8', fontSize: 14.5, fontWeight: '600' },
+  msTitleDone: { color: '#6E6E76', textDecorationLine: 'line-through' },
+  msMeta: { color: '#8A8A94', fontSize: 12, marginTop: 2 },
+  msTasksWrap: { marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#26272F', gap: 10 },
+  taskRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  taskDot: { width: 17, height: 17, borderRadius: 5, borderWidth: 1.5, borderColor: '#4A4B55', alignItems: 'center', justifyContent: 'center' },
+  taskDotDone: { backgroundColor: '#D98B2B', borderColor: '#D98B2B' },
+  taskTitle: { flex: 1, color: '#E5E4DE', fontSize: 13.5 },
+  taskDue: { color: '#7F7F8A', fontSize: 11.5, fontFamily: MONO_FONT },
+  signalCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#17171A', borderWidth: 1, borderColor: '#23242A', borderRadius: 15, paddingHorizontal: 14, paddingVertical: 13 },
+  signalTitle: { color: '#F5E6C8', fontSize: 14, fontWeight: '600' },
+  signalKey: { color: '#8A8A94', fontSize: 12, marginTop: 2 },
+  weightBadge: { backgroundColor: 'rgba(217,139,43,0.16)', borderRadius: 9, paddingHorizontal: 10, paddingVertical: 5 },
+  weightText: { color: '#D98B2B', fontFamily: MONO_FONT, fontSize: 12, fontWeight: '700' },
+});

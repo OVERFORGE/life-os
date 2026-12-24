@@ -17,8 +17,11 @@ export type DomainActionType =
   | "reschedule_task"
   | "adjust_task_priority"
   | "create_goal"
+  | "update_goal"
   | "propose_goal"
+  | "revise_goal_proposal"
   | "confirm_goal"
+  | "discard_goal_proposal"
   | "delete_goal"
   // Health actions
   | "log_workout"
@@ -29,6 +32,7 @@ export type DomainActionType =
   | "confirm_diet_mode"
   // Wellness actions
   | "log_activity"
+  | "log_signal"
   | "record_mental_estimate"
   | "apply_recovery_constraint"
   | "schedule_alarm"
@@ -193,12 +197,56 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     actionType: "confirm_goal",
     domain: "productivity",
     operationKind: "CONFIRM",
-    requiresTargetEntity: true,
+    requiresTargetEntity: false,
     targetEntityType: "goal",
     supportsContinuation: true,
     duplicatePolicy: "IDEMPOTENT_IGNORE",
     idempotencyScope: "TRANSACTION_KEY",
     verbalization: { entityNoun: "goal", actionVerbPast: "confirmed" },
+  },
+  revise_goal_proposal: {
+    actionType: "revise_goal_proposal",
+    domain: "productivity",
+    operationKind: "UPDATE",
+    requiresTargetEntity: false,
+    targetEntityType: "goal",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "goal proposal", actionVerbPast: "updated" },
+  },
+  discard_goal_proposal: {
+    actionType: "discard_goal_proposal",
+    domain: "productivity",
+    operationKind: "DELETE",
+    requiresTargetEntity: false,
+    targetEntityType: "goal",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "goal proposal", actionVerbPast: "discarded" },
+  },
+  update_goal: {
+    actionType: "update_goal",
+    domain: "productivity",
+    operationKind: "UPDATE",
+    requiresTargetEntity: true,
+    targetEntityType: "goal",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "goal", actionVerbPast: "updated" },
+  },
+  log_signal: {
+    actionType: "log_signal",
+    domain: "wellness",
+    operationKind: "CREATE",
+    requiresTargetEntity: false,
+    targetEntityType: "activity",
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "signal", actionVerbPast: "logged" },
   },
   delete_goal: {
     actionType: "delete_goal",

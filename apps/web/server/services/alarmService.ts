@@ -374,13 +374,36 @@ export async function scheduleAlarmsForUser(
 
   // 4. Explicit times list (e.g. ["07:00", "10:00", "11:00"])
   if (triggerPoints.length === 0 && Array.isArray(input.times) && input.times.length > 0) {
-    const targetDate = input.date || todayLocal;
     const recDays = Array.isArray(input.recurrenceDays) ? input.recurrenceDays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
-    for (const rawTime of input.times.slice(0, 12)) {
-      const parsed = parseHourMinute(rawTime);
-      if (!parsed) continue;
+    const parsedTimes = input.times
+      .slice(0, 12)
+      .map((rawTime) => parseHourMinute(rawTime))
+      .filter((p): p is { hour: number; minute: number } => Boolean(p));
+
+    // Anchor grouped one-off alarms consistently to the earliest valid wake date so
+    // a cluster like 12:00 / 12:10 / 12:20 never splits across two different days.
+    let anchorDate = input.date || todayLocal;
+    if (!input.date && recDays.length === 0 && parsedTimes.length > 0) {
+      const sortedMinutes = parsedTimes.map((p) => p.hour * 60 + p.minute).sort((a, b) => a - b);
+      const firstHm = formatHourMinute(Math.floor(sortedMinutes[0] / 60), sortedMinutes[0] % 60);
+      const firstTs = localDateTimeToUtcMs(todayLocal, firstHm, timezone);
+      if (firstTs <= nowUtc + 30_000) {
+        // If all times are already past today, shift the entire group to tomorrow.
+        // If the group spans "now" (e.g. earliest just passed, later times still ahead), keep today only for future times.
+        const lastHm = formatHourMinute(
+          Math.floor(sortedMinutes[sortedMinutes.length - 1] / 60),
+          sortedMinutes[sortedMinutes.length - 1] % 60
+        );
+        const lastTs = localDateTimeToUtcMs(todayLocal, lastHm, timezone);
+        if (lastTs <= nowUtc + 30_000) {
+          anchorDate = addDaysToLocalDate(todayLocal, 1);
+        }
+      }
+    }
+
+    for (const parsed of parsedTimes) {
       const hm = formatHourMinute(parsed.hour, parsed.minute);
-      let ts = localDateTimeToUtcMs(targetDate, hm, timezone);
+      let ts = localDateTimeToUtcMs(anchorDate, hm, timezone);
       if (!input.date && recDays.length > 0) {
         for (let offset = 0; offset <= 7; offset++) {
           const candDate = addDaysToLocalDate(todayLocal, offset);
@@ -393,7 +416,7 @@ export async function scheduleAlarmsForUser(
           }
         }
       } else if (!input.date && ts <= nowUtc + 30_000) {
-        ts = localDateTimeToUtcMs(addDaysToLocalDate(todayLocal, 1), hm, timezone);
+        ts = localDateTimeToUtcMs(addDaysToLocalDate(anchorDate, 1), hm, timezone);
       }
       const dt = getLocalDateAndTimeInTz(ts, timezone);
       triggerPoints.push({ triggerAtUtc: ts, localDate: dt.localDate, localTime: dt.localTime });

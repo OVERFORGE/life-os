@@ -50,11 +50,16 @@ const TaskSchema = new mongoose.Schema(
     // Recurring rule — null means one-off task
     recurring: { type: RecurringSchema, default: null },
 
-    // Optional: link to a Goal for signal contribution on completion
+    // Optional: link to a Goal (and specific Milestone) for progress & signal contribution
     goalId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Goal",
       default: null,
+    },
+    milestoneId: {
+      type: String,
+      default: null,
+      index: true,
     },
 
     // Subtask support — references parent Task
@@ -115,6 +120,7 @@ const TaskSchema = new mongoose.Schema(
 // Fast date-range queries
 TaskSchema.index({ userId: 1, dueDate: 1 });
 TaskSchema.index({ userId: 1, status: 1, dueDate: 1 });
+TaskSchema.index({ userId: 1, goalId: 1, milestoneId: 1 });
 
 // Unique recurrence successor constraint (Issue B)
 // Enforces database-level uniqueness across (userId, recurringParentId, dueDate).

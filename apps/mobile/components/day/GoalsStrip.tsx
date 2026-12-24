@@ -55,13 +55,24 @@ export function GoalsStrip({
     habitMetrics?: { completedThisWeek?: number; targetPerWeek?: number; streakDays?: number };
   }> = Array.isArray(goalLoad?.perGoal) ? goalLoad.perGoal : [];
 
-  const avgPressure =
-    perGoal.length > 0
-      ? Math.round(
-          (perGoal.reduce((sum, g) => sum + (Number(g?.pressureScore) || 0), 0) / perGoal.length) *
-            100
-        )
-      : null;
+  const normalizePct100 = (raw: number | undefined | null): number => {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+    if (raw > 0 && raw <= 1) return Math.min(100, Math.max(0, Math.round(raw * 100)));
+    return Math.min(100, Math.max(0, Math.round(raw)));
+  };
+
+  const globalScore =
+    typeof goalLoad?.global?.globalPressureScore === 'number'
+      ? normalizePct100(goalLoad.global.globalPressureScore)
+      : typeof goalLoad?.global?.score === 'number'
+        ? normalizePct100(goalLoad.global.score)
+        : perGoal.length > 0
+          ? Math.round(
+              perGoal.reduce((sum, g) => sum + normalizePct100(g?.pressureScore), 0) / perGoal.length
+            )
+          : null;
+
+  const avgPressure = globalScore;
 
   const activeGoals = safeGoals.filter(
     (g) => g && g.status !== 'completed' && g.status !== 'archived'
@@ -74,6 +85,15 @@ export function GoalsStrip({
       onOpenFullGoals();
     } else {
       router.push('/(dashboard)/tools/goals' as any);
+    }
+  };
+
+  const navigateGoalDetail = (goal: GoalSummaryItem) => {
+    const targetId = goal.id || goal._id;
+    if (targetId && targetId !== 'undefined' && targetId !== 'null') {
+      router.push(`/(dashboard)/tools/goals/${targetId}` as any);
+    } else {
+      navigateGoals();
     }
   };
 
@@ -187,10 +207,12 @@ export function GoalsStrip({
     >
       <View style={styles.headerRow}>
         <View>
-          <Text style={styles.title}>Active Goals</Text>
+          <Text style={styles.title}>Goals</Text>
           <Text style={styles.subtitle}>
-            {activeGoals.length} active
-            {avgPressure !== null ? ` · ${avgPressure}% average load` : ''}
+            {deliverableGoals.length} {deliverableGoals.length === 1 ? 'goal' : 'goals'}
+            {' · '}
+            {supportingHabits.length} {supportingHabits.length === 1 ? 'habit' : 'habits'}
+            {avgPressure !== null ? ` · ${avgPressure}% load` : ''}
           </Text>
         </View>
         <TouchableOpacity
@@ -200,7 +222,7 @@ export function GoalsStrip({
           style={styles.manageBtn}
         >
           <Plus size={13} color={darkTheme.colors.brand.primary} />
-          <Text style={styles.manageBtnText}>Manage</Text>
+          <Text style={styles.manageBtnText}>New</Text>
         </TouchableOpacity>
       </View>
 
@@ -234,16 +256,16 @@ export function GoalsStrip({
                       ? Math.round(loadItem.deliverableProgressPercent)
                       : typeof goal.totalMilestones === 'number' && goal.totalMilestones > 0
                         ? Math.round(((goal.completedMilestones || 0) / goal.totalMilestones) * 100)
-                        : typeof loadItem?.pressureScore === 'number'
-                          ? Math.round(loadItem.pressureScore * 100)
-                          : 0;
+                        : normalizePct100(loadItem?.pressureScore);
                 const rawStatus = String(loadItem?.pressureStatus || loadItem?.status || '').toUpperCase();
                 const statusColor =
                   rawStatus === 'OVERLOADED' || rawStatus === 'TOXIC'
                     ? darkTheme.colors.status.error
                     : rawStatus === 'STRAINED' || rawStatus === 'CONFLICTING'
                       ? darkTheme.colors.brand.primary
-                      : darkTheme.colors.status.success;
+                      : rawStatus === 'ELEVATED'
+                        ? '#E5B45B'
+                        : darkTheme.colors.status.success;
                 const milestoneInfo =
                   typeof goal.totalMilestones === 'number' && goal.totalMilestones > 0
                     ? `${goal.completedMilestones || 0}/${goal.totalMilestones} milestones`
@@ -254,7 +276,7 @@ export function GoalsStrip({
                   <TouchableOpacity
                     key={id}
                     activeOpacity={0.8}
-                    onPress={() => router.push('/(dashboard)/tools/goals' as any)}
+                    onPress={() => navigateGoalDetail(goal)}
                     style={styles.goalCard}
                   >
                     <View style={styles.goalTop}>
@@ -285,55 +307,67 @@ export function GoalsStrip({
           ) : null}
 
           {supportingHabits.length > 0 ? (
-            <View>
+            <View style={{ gap: 10 }}>
               <Text style={styles.groupEyebrow}>SUPPORTING HABITS ({supportingHabits.length})</Text>
-              <View style={styles.habitsCard}>
-                {supportingHabits.map((habit, hIdx) => {
-                  const id = habit.id || habit._id || habit.title;
-                  const loadItem = perGoal.find((p) => p.goalId === habit.id || p.goalId === habit._id);
-                  const streak = habit.streak ?? habit.streakDays ?? loadItem?.habitMetrics?.streakDays ?? 0;
-                  const recent = Array.isArray(habit.recent5Days) ? habit.recent5Days.slice(-5) : null;
-                  const fallbackDone = Math.min(
-                    5,
-                    Math.max(0, loadItem?.habitMetrics?.completedThisWeek ?? (streak > 0 ? Math.min(5, streak) : 0))
-                  );
+              {supportingHabits.map((habit) => {
+                const id = habit.id || habit._id || habit.title;
+                const loadItem = perGoal.find((p) => p.goalId === habit.id || p.goalId === habit._id);
+                const streak = habit.streak ?? habit.streakDays ?? loadItem?.habitMetrics?.streakDays ?? 0;
+                const recent = Array.isArray(habit.recent5Days) ? habit.recent5Days.slice(-5) : null;
+                const fallbackDone = Math.min(
+                  5,
+                  Math.max(0, loadItem?.habitMetrics?.completedThisWeek ?? (streak > 0 ? Math.min(5, streak) : 0))
+                );
+                const habitPressure = normalizePct100(loadItem?.pressureScore);
+                const sigCount = Array.isArray(habit.signals) ? habit.signals.length : 0;
 
-                  return (
-                    <TouchableOpacity
-                      key={id}
-                      activeOpacity={0.8}
-                      onPress={() => router.push('/(dashboard)/tools/goals' as any)}
-                      style={[
-                        styles.habitRow,
-                        hIdx < supportingHabits.length - 1 && styles.habitRowBorder,
-                      ]}
-                    >
+                return (
+                  <TouchableOpacity
+                    key={id}
+                    activeOpacity={0.82}
+                    onPress={() => navigateGoalDetail(habit)}
+                    style={styles.goalCard}
+                  >
+                    <View style={styles.goalTop}>
                       <View style={{ flex: 1, marginRight: 10 }}>
                         <Text style={styles.habitTitle} numberOfLines={1}>
                           {habit.title}
                         </Text>
                         <Text style={styles.habitMeta}>
                           {streak > 0 ? `${streak}d streak` : 'Ongoing habit'}
+                          {sigCount > 0 ? ` · ${sigCount} ${sigCount === 1 ? 'signal' : 'signals'}` : ''}
                         </Text>
                       </View>
-                      <View style={styles.dotsRow}>
-                        {Array.from({ length: 5 }).map((_, i) => {
-                          const filled = recent ? Boolean(recent[i]?.completed) : i < fallbackDone;
-                          return (
-                            <View
-                              key={i}
-                              style={[
-                                styles.dot,
-                                filled ? styles.dotFilled : styles.dotEmpty,
-                              ]}
-                            />
-                          );
-                        })}
+                      <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                        <Text
+                          style={{
+                            color: habitPressure >= 65 ? darkTheme.colors.brand.primary : darkTheme.colors.status.success,
+                            fontFamily: MONO_FONT,
+                            fontSize: 11,
+                            fontWeight: '700',
+                          }}
+                        >
+                          {habitPressure}% load
+                        </Text>
+                        <View style={styles.dotsRow}>
+                          {Array.from({ length: 5 }).map((_, i) => {
+                            const filled = recent ? Boolean(recent[i]?.completed) : i < fallbackDone;
+                            return (
+                              <View
+                                key={i}
+                                style={[
+                                  styles.dot,
+                                  filled ? styles.dotFilled : styles.dotEmpty,
+                                ]}
+                              />
+                            );
+                          })}
+                        </View>
                       </View>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           ) : null}
         </>

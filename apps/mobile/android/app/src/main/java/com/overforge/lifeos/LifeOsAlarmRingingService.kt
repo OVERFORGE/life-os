@@ -45,11 +45,23 @@ class LifeOsAlarmRingingService : Service() {
         val notification = buildAlarmNotification(alarmId, label, purpose, localTime, linkedEvent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } catch (_: SecurityException) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification)
+                } catch (_: Exception) {
+                }
+            } catch (_: Exception) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification)
+                } catch (_: Exception) {
+                }
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

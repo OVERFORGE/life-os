@@ -29,6 +29,14 @@ const CAPABILITY_URN_ALIASES: Record<string, string> = {
   "lifeos.schedule.cancel_schedule_range": "cancel_schedule_range",
   "lifeos.schedule.cancel_range": "cancel_schedule_range",
   "lifeos.schedule.log_execution_interval": "log_execution_interval",
+  "lifeos.goals.propose": "propose_goal",
+  "lifeos.goals.revise_proposal": "revise_goal_proposal",
+  "lifeos.goals.confirm": "confirm_goal",
+  "lifeos.goals.discard_proposal": "discard_goal_proposal",
+  "lifeos.goals.create": "create_goal",
+  "lifeos.goals.update": "update_goal",
+  "lifeos.goals.delete": "delete_goal",
+  "lifeos.signals.log": "log_signal",
 };
 
 export function resolveCanonicalCapabilityURN(urn: string): string {
@@ -787,6 +795,99 @@ export class CapabilityRegistry {
         refreshedScore: { type: "number" },
       },
     }, { operationKind: "UPDATE", targetEntityType: "sleep_session", isIdempotent: true, isReversible: false });
+
+    // --- Goal & Habit Co-Design Capabilities (V3) ---
+    seed("propose_goal", "INTERNAL_ADAPTER", "productivity", "Propose Goal or Habit", "Creates a structured pending GoalProposal draft (either finite_deliverable with dated milestones/tasks or habitual_cadence with weighted signals) for user review before creation", {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        description: { type: "string" },
+        nature: { type: "string", enum: ["finite_deliverable", "habitual_cadence"] },
+        type: { type: "string" },
+        horizon: { type: "string" },
+        targetCompletionDate: { type: "string" },
+        definitionOfDone: { type: "string" },
+        cadence: { type: "string", enum: ["daily", "weekly", "flexible"] },
+        rules: { type: "object" },
+        signals: { type: "array" },
+        newSignals: { type: "array" },
+        milestones: { type: "array" },
+      },
+      required: ["title"],
+    }, { operationKind: "CREATE", targetEntityType: "goal_proposal", isIdempotent: false, isReversible: true, compensationCapabilityURN: "discard_goal_proposal" });
+
+    seed("revise_goal_proposal", "INTERNAL_ADAPTER", "productivity", "Revise Goal Proposal", "Updates the active pending GoalProposal draft with user edits (signals, weights, cadence, milestone dates, tasks)", {
+      type: "object",
+      properties: {
+        proposalId: { type: "string" },
+        modificationInstructions: { type: "string" },
+        updates: { type: "object" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "goal_proposal", isIdempotent: true, isReversible: true });
+
+    seed("confirm_goal", "INTERNAL_ADAPTER", "productivity", "Confirm Goal Proposal", "Confirms a pending GoalProposal (creating the Goal, dated milestones, linked tasks, and GoalStats) or confirms a proposed goal by ID", {
+      type: "object",
+      properties: {
+        proposalId: { type: "string" },
+        goalId: { type: "string" },
+        action: { type: "string", enum: ["confirm", "reject", "modify"] },
+        modificationInstructions: { type: "string" },
+        updates: { type: "object" },
+      },
+    }, { operationKind: "CREATE", targetEntityType: "goal", isIdempotent: false, isReversible: true, compensationCapabilityURN: "delete_goal" });
+
+    seed("discard_goal_proposal", "INTERNAL_ADAPTER", "productivity", "Discard Goal Proposal", "Cancels the active pending GoalProposal draft", {
+      type: "object",
+      properties: {
+        proposalId: { type: "string" },
+      },
+    }, { operationKind: "CANCEL", targetEntityType: "goal_proposal", isIdempotent: true, isReversible: false });
+
+    seed("create_goal", "INTERNAL_ADAPTER", "productivity", "Create Goal", "Directly creates an active Goal (finite deliverable or supporting habit)", {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        description: { type: "string" },
+        nature: { type: "string", enum: ["finite_deliverable", "habitual_cadence"] },
+        cadence: { type: "string" },
+        horizon: { type: "string" },
+        targetCompletionDate: { type: "string" },
+        signals: { type: "array" },
+        milestones: { type: "array" },
+      },
+      required: ["title"],
+    }, { operationKind: "CREATE", targetEntityType: "goal", isIdempotent: false, isReversible: true, compensationCapabilityURN: "delete_goal" });
+
+    seed("update_goal", "INTERNAL_ADAPTER", "productivity", "Update Goal", "Updates an existing Goal's metadata, milestones, cadence, or signals", {
+      type: "object",
+      properties: {
+        goalId: { type: "string" },
+        title: { type: "string" },
+        status: { type: "string" },
+        signals: { type: "array" },
+        milestones: { type: "array" },
+      },
+      required: ["goalId"],
+    }, { operationKind: "UPDATE", targetEntityType: "goal", isIdempotent: true, isReversible: true });
+
+    seed("delete_goal", "INTERNAL_ADAPTER", "productivity", "Delete Goal", "Archives or deletes a Goal by ID", {
+      type: "object",
+      properties: {
+        goalId: { type: "string" },
+      },
+      required: ["goalId"],
+    }, { operationKind: "CANCEL", targetEntityType: "goal", isIdempotent: true, isReversible: false });
+
+    seed("log_signal", "INTERNAL_ADAPTER", "wellness", "Log Habit Signal", "Logs a built-in or custom habit signal into today's DailyLog so habit scores and goal pressure update immediately", {
+      type: "object",
+      properties: {
+        signalKey: { type: "string" },
+        value: {},
+        date: { type: "string" },
+        note: { type: "string" },
+      },
+      required: ["signalKey"],
+    }, { operationKind: "CREATE", targetEntityType: "daily_log", isIdempotent: false, isReversible: false });
 
     // --- Temporal & RoutineAI Schedule Capabilities (V3) ---
     seed("schedule_occurrence", "INTERNAL_ADAPTER", "productivity", "Schedule Occurrence", "Schedules a single timeline block or routine occurrence", {

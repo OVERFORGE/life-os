@@ -556,9 +556,7 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
 
   /**
    * Phase 3 — When a daily log or signal is updated, re-evaluate habit goal pressure
-   * for all active habitual_cadence goals belonging to the user.
-   * This keeps per-goal pressure projections fresh without waiting for the next
-   * full world-model recompute.
+   * for all active habitual_cadence goals belonging to the user using HabitGoalPressureEngine.
    */
   private async refreshHabitGoalsForLogEvent(
     envelope: ICanonicalEventEnvelope
@@ -566,31 +564,78 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
     const userId = envelope.userId;
     if (!userId) return;
 
-    // Find all active habitual_cadence goals for this user
     const goals = await resolveQuery(
       this.goalModel.find({
         userId,
-        status: { $nin: ["archived", "deleted"] },
-        $or: [{ nature: "habitual_cadence" }, { type: "habitual_cadence" }],
+        status: { $nin: ["archived", "deleted", "completed"] },
+        nature: "habitual_cadence",
       })
     );
     if (!goals || goals.length === 0) return;
 
-    for (const goal of goals) {
-      const goalId = goal._id?.toString() || goal.id;
-      const existingStats = await resolveQuery(this.goalStatsModel.findOne({ goalId }));
-      if (!existingStats) continue;
+    let recentLogs: any[] = [];
+    try {
+      const { DailyLog } = await import("../../server/db/models/DailyLog");
+      const cutoff = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+      recentLogs = (await resolveQuery(
+        DailyLog.find({ userId, date: { $gte: cutoff } }).sort({ date: -1 }).limit(21)
+      )) || [];
+    } catch {
+      recentLogs = [];
+    }
 
-      // Touch the stats doc's lastEventId to record that log events were processed
+    const { habitGoalPressureEngine } = await import("../../worldv2/HabitGoalPressureEngine");
+    const { classifyPressureBand100 } = await import("../../signals/SignalCatalog");
+
+    const nowMs = Date.now();
+    for (const goal of goals) {
+      const goalId = String(goal._id ?? goal.id ?? "").trim();
+      if (!goalId || goalId === "undefined" || goalId === "null") continue;
+
+      const signalKeys = Array.isArray(goal.signals)
+        ? goal.signals.map((s: any) => s?.key).filter(Boolean)
+        : [];
+      const evalResult = habitGoalPressureEngine.evaluate(
+        {
+          goalId,
+          title: goal.title || "Habit",
+          priority: goal.priority || "medium",
+          status: goal.status || "active",
+          linkedHabitKey: goal.linkedHabitKey || signalKeys[0]?.split(".")?.pop() || undefined,
+          linkedSignalKeys: signalKeys,
+          cadence: {
+            frequency: goal.cadence === "weekly" ? "weekly" : "daily",
+            targetPerWeek: goal.rules?.minActiveDaysPerWeek ?? (goal.cadence === "weekly" ? 1 : 5),
+          },
+        },
+        recentLogs,
+        null,
+        nowMs
+      );
+
+      const pressureScore100 = Math.min(100, Math.max(0, Math.round(evalResult.pressureScore)));
+      const normalizedPressure = Number((pressureScore100 / 100).toFixed(4));
+      const pressureStatus = classifyPressureBand100(pressureScore100);
+
       await this.goalStatsModel.updateOne(
         { goalId },
         {
           $set: {
+            userId,
+            nature: "habitual_cadence",
+            currentScore: evalResult.progressPercent,
+            pressureScore: pressureScore100,
+            normalizedPressure,
+            pressureStatus,
+            "habitMetrics.consistency": evalResult.progressPercent / 100,
+            "habitMetrics.cadencePressure": evalResult.axes.urgencyOrCadence,
             lastEventId: envelope.eventId,
-            derivedFromCausalSequence: envelope.causalSequence ?? existingStats.derivedFromCausalSequence,
-            lastUpdatedAt: new Date(),
+            derivedFromCausalSequence: envelope.causalSequence ?? 0,
+            lastEvaluatedAt: new Date(nowMs),
+            lastAppliedAt: new Date(nowMs),
           },
-        }
+        },
+        { upsert: true }
       );
     }
   }

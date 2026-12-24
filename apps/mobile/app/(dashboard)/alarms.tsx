@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Modal,
+  PermissionsAndroid,
   Platform,
   RefreshControl,
   ScrollView,
@@ -19,8 +21,11 @@ import {
   ArrowLeft,
   Bell,
   Calendar,
+  Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  Moon,
   Plus,
   Sparkles,
   Tag,
@@ -108,6 +113,8 @@ export default function AlarmsScreen() {
 
   // Editor state
   const [editorVisible, setEditorVisible] = useState(false);
+  const [setupSheetVisible, setSetupSheetVisible] = useState(false);
+  const [sleepToggling, setSleepToggling] = useState(false);
   const [editingAlarmId, setEditingAlarmId] = useState<string | null>(null);
   const [showClockDial, setShowClockDial] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -154,7 +161,87 @@ export default function AlarmsScreen() {
     return () => clearTimeout(id);
   }, [load]);
 
+  const missingAlarmPermissions = useMemo(() => {
+    if (Platform.OS !== 'android') return [];
+    const items: Array<{ key: string; title: string; subtitle: string; onAllow: () => void }> = [];
+    if (!exactAllowed) {
+      items.push({
+        key: 'exact',
+        title: 'Background alarms',
+        subtitle: 'Ring on time while your phone is locked',
+        onAllow: () => void openExactAlarmSettings(),
+      });
+    }
+    if (!permStatus.fullScreenIntent) {
+      items.push({
+        key: 'fullscreen',
+        title: 'Full-screen wake screen',
+        subtitle: 'Show dismiss controls over your lock screen',
+        onAllow: () => void openFullScreenIntentSettings(),
+      });
+    }
+    if (!permStatus.batteryUnrestricted) {
+      items.push({
+        key: 'battery',
+        title: 'Keep active overnight',
+        subtitle: 'Prevent battery saver from delaying alarms',
+        onAllow: () => void openBatteryOptimizationSettings(),
+      });
+    }
+    return items;
+  }, [exactAllowed, permStatus.batteryUnrestricted, permStatus.fullScreenIntent]);
+
+  const handleToggleSleepTracking = async (nextVal: boolean) => {
+    if (Platform.OS !== 'android' || !nextVal || sleepToggling) {
+      if (!nextVal) {
+        setPermStatus((p) => ({ ...p, passiveSleepActive: false }));
+      }
+      return;
+    }
+    setSleepToggling(true);
+    try {
+      let granted = true;
+      if (Number(Platform.Version) >= 29) {
+        const already = await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION
+        );
+        if (!already) {
+          const result = await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+            {
+              title: 'Automatic sleep tracking',
+              message: 'Allow activity access so LifeOS can notice when you sleep and wake up.',
+              buttonPositive: 'Allow',
+              buttonNegative: 'Not now',
+            }
+          );
+          if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
+            await Linking.openSettings().catch(() => {});
+            granted = false;
+          } else {
+            granted = result === PermissionsAndroid.RESULTS.GRANTED;
+          }
+        }
+      }
+      if (!granted) {
+        setPermStatus((p) => ({ ...p, activityRecognition: false, passiveSleepActive: false }));
+        return;
+      }
+      const ok = await enablePassiveSleepDetection();
+      setPermStatus((p) => ({
+        ...p,
+        activityRecognition: true,
+        passiveSleepActive: ok,
+      }));
+    } finally {
+      setSleepToggling(false);
+    }
+  };
+
   const openNewEditor = () => {
+    if (Platform.OS === 'android' && alarms.length === 0 && missingAlarmPermissions.length > 0) {
+      setSetupSheetVisible(true);
+    }
     setEditingAlarmId(null);
     setTimeText('07:30');
     setScheduledDate(null);
@@ -321,88 +408,39 @@ export default function AlarmsScreen() {
           />
         }
       >
-        {Platform.OS === 'android' &&
-          (!exactAllowed || !permStatus.fullScreenIntent || !permStatus.batteryUnrestricted) && (
-            <View style={styles.permissionCard}>
-              <Text style={styles.permissionTitle}>Enable reliable alarms</Text>
-              <Text style={styles.permissionBody}>
-                Android 14+ blocks background alarms until these permissions are turned on once.
-              </Text>
-              <View style={{ marginTop: 10, gap: 8 }}>
-                {!exactAllowed && (
-                  <TouchableOpacity
-                    style={styles.permActionRow}
-                    onPress={() => void openExactAlarmSettings()}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.permActionLabel}>Alarms &amp; reminders (Exact timing)</Text>
-                    <Text style={styles.permActionCta}>Allow</Text>
-                  </TouchableOpacity>
-                )}
-                {!permStatus.fullScreenIntent && (
-                  <TouchableOpacity
-                    style={styles.permActionRow}
-                    onPress={() => void openFullScreenIntentSettings()}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.permActionLabel}>Lock-screen alarm display</Text>
-                    <Text style={styles.permActionCta}>Allow</Text>
-                  </TouchableOpacity>
-                )}
-                {!permStatus.batteryUnrestricted && (
-                  <TouchableOpacity
-                    style={styles.permActionRow}
-                    onPress={() => void openBatteryOptimizationSettings()}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.permActionLabel}>Unrestricted battery (Prevents Doze delay)</Text>
-                    <Text style={styles.permActionCta}>Allow</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
-          )}
-        {Platform.OS === 'android' && !permStatus.passiveSleepActive && (
+        {Platform.OS === 'android' && missingAlarmPermissions.length > 0 && (
           <TouchableOpacity
-            style={styles.sleepSetupCard}
-            onPress={async () => {
-              const ok = await enablePassiveSleepDetection();
-              if (ok) {
-                setPermStatus((p) => ({ ...p, passiveSleepActive: true, activityRecognition: true }));
-              }
-            }}
-            activeOpacity={0.85}
+            style={styles.setupRow}
+            onPress={() => setSetupSheetVisible(true)}
+            activeOpacity={0.8}
           >
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sleepSetupTitle}>Auto sleep &amp; wake detection</Text>
-              <Text style={styles.sleepSetupBody}>
-                Uses Android Sleep API + morning unlock so you never have to log sleep duration manually.
-              </Text>
-            </View>
-            <Text style={styles.permActionCta}>Enable</Text>
+            <View style={styles.setupDot} />
+            <Text style={styles.setupRowTitle}>Alarm setup</Text>
+            <Text style={styles.setupRowMeta}>
+              {missingAlarmPermissions.length} {missingAlarmPermissions.length === 1 ? 'item' : 'items'} left
+            </Text>
+            <ChevronRight size={15} color="#7A7A84" />
           </TouchableOpacity>
         )}
 
-        <TouchableOpacity
-          style={styles.avenBanner}
-          onPress={() =>
-            router.push({
-              pathname: '/(modals)/aven',
-              params: { autoFocus: '1' },
-            } as any)
-          }
-          activeOpacity={0.85}
-        >
-          <View style={styles.avenIconWrap}>
-            <Sparkles size={16} color={darkTheme.colors.brand.primary} />
+        {Platform.OS === 'android' && (
+          <View style={styles.sleepRowCard}>
+            <View style={styles.sleepIconWrap}>
+              <Moon size={16} color={permStatus.passiveSleepActive ? '#6B8E7B' : '#9A9AA4'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sleepRowTitle}>Automatic sleep tracking</Text>
+              <Text style={styles.sleepRowSub}>Detects when you fall asleep and wake up</Text>
+            </View>
+            <Switch
+              value={permStatus.passiveSleepActive}
+              disabled={sleepToggling}
+              onValueChange={(val) => void handleToggleSleepTracking(val)}
+              trackColor={{ false: '#27272E', true: 'rgba(217,139,43,0.45)' }}
+              thumbColor={permStatus.passiveSleepActive ? darkTheme.colors.brand.primary : '#7B7B84'}
+            />
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.avenTitle}>Ask Aven to set smart alarms</Text>
-            <Text style={styles.avenSub}>
-              Try: &ldquo;Set alarms 7:30 to 7:50 every 10 min&rdquo; or &ldquo;1.5h before uni tomorrow&rdquo;
-            </Text>
-          </View>
-        </TouchableOpacity>
+        )}
 
         {loading ? (
           <View style={styles.loadingWrap}>
@@ -465,6 +503,78 @@ export default function AlarmsScreen() {
           })
         )}
       </ScrollView>
+
+      {/* Alarm Setup Bottom Sheet */}
+      <Modal
+        visible={setupSheetVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSetupSheetVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.sheetCard}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.setupSheetTitle}>Alarm setup</Text>
+            <Text style={styles.setupSheetSubtitle}>
+              Turn these on once so your alarms ring reliably.
+            </Text>
+            <View style={{ gap: 10, marginTop: 14, marginBottom: 18 }}>
+              {[
+                {
+                  key: 'exact',
+                  title: 'Background alarms',
+                  subtitle: 'Ring on time while your phone is locked',
+                  granted: exactAllowed,
+                  onAllow: () => void openExactAlarmSettings(),
+                },
+                {
+                  key: 'fullscreen',
+                  title: 'Full-screen wake screen',
+                  subtitle: 'Show dismiss controls over your lock screen',
+                  granted: permStatus.fullScreenIntent,
+                  onAllow: () => void openFullScreenIntentSettings(),
+                },
+                {
+                  key: 'battery',
+                  title: 'Keep active overnight',
+                  subtitle: 'Prevent battery saver from delaying alarms',
+                  granted: permStatus.batteryUnrestricted,
+                  onAllow: () => void openBatteryOptimizationSettings(),
+                },
+              ].map((item) => (
+                <TouchableOpacity
+                  key={item.key}
+                  style={styles.setupSheetRow}
+                  disabled={item.granted}
+                  onPress={item.onAllow}
+                  activeOpacity={0.8}
+                >
+                  <View style={{ flex: 1, paddingRight: 12 }}>
+                    <Text style={styles.setupSheetItemTitle}>{item.title}</Text>
+                    <Text style={styles.setupSheetItemSub}>{item.subtitle}</Text>
+                  </View>
+                  {item.granted ? (
+                    <View style={styles.setupDoneBadge}>
+                      <Check size={14} color="#6B8E7B" />
+                    </View>
+                  ) : (
+                    <Text style={styles.setupAllowText}>Turn on</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                setSetupSheetVisible(false);
+                void load(true);
+              }}
+              style={[styles.saveSheetBtn, { alignSelf: 'stretch', alignItems: 'center' }]}
+            >
+              <Text style={styles.saveSheetText}>Done</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* Google Clock-Inspired Alarm Editor Sheet */}
       <Modal
@@ -803,96 +913,104 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     gap: 12,
   },
-  permissionCard: {
-    backgroundColor: 'rgba(217,139,43,0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(217,139,43,0.4)',
-    borderRadius: 16,
-    padding: 14,
-  },
-  permissionTitle: {
-    color: '#F5E6C8',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  permissionBody: {
-    color: '#C7C5BE',
-    fontSize: 12,
-    marginTop: 4,
-    lineHeight: 17,
-  },
-  permActionRow: {
+  setupRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    backgroundColor: '#1E1A14',
+    backgroundColor: '#17171A',
     borderWidth: 1,
-    borderColor: '#3A3122',
+    borderColor: '#23242A',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
   },
-  permActionLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#F5E6C8',
+  setupDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: darkTheme.colors.brand.primary,
+  },
+  setupRowTitle: {
     flex: 1,
-    paddingRight: 8,
-  },
-  permActionCta: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: darkTheme.colors.brand.primary,
-  },
-  sleepSetupCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginBottom: 14,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: '#141716',
-    borderWidth: 1,
-    borderColor: '#25312B',
-  },
-  sleepSetupTitle: {
+    color: '#F5E6C8',
     fontSize: 13,
-    fontWeight: '700',
-    color: '#E5EFE9',
+    fontWeight: '600',
   },
-  sleepSetupBody: {
-    marginTop: 3,
+  setupRowMeta: {
+    color: '#8E8E98',
     fontSize: 12,
-    lineHeight: 16,
-    color: '#9EB3A7',
   },
-  avenBanner: {
+  sleepRowCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#17171B',
+    backgroundColor: '#17171A',
     borderWidth: 1,
-    borderColor: '#25252D',
-    borderRadius: 18,
-    padding: 14,
+    borderColor: '#23242A',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
     gap: 12,
   },
-  avenIconWrap: {
+  sleepIconWrap: {
     width: 34,
     height: 34,
-    borderRadius: 12,
-    backgroundColor: 'rgba(217,139,43,0.14)',
+    borderRadius: 11,
+    backgroundColor: '#1F1F25',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avenTitle: {
+  sleepRowTitle: {
     color: '#F5E6C8',
     fontSize: 14,
     fontWeight: '600',
   },
-  avenSub: {
+  sleepRowSub: {
+    color: '#8A8A94',
+    fontSize: 12,
+    marginTop: 1,
+  },
+  setupSheetTitle: {
+    color: '#F5E6C8',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  setupSheetSubtitle: {
+    color: '#8E8E98',
+    fontSize: 13,
+    marginTop: 4,
+  },
+  setupSheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1E1E24',
+    borderWidth: 1,
+    borderColor: '#2A2B33',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  setupSheetItemTitle: {
+    color: '#F5E6C8',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  setupSheetItemSub: {
     color: '#8C8C96',
     fontSize: 12,
     marginTop: 2,
+  },
+  setupDoneBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(107,142,123,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  setupAllowText: {
+    color: darkTheme.colors.brand.primary,
+    fontSize: 13,
+    fontWeight: '700',
   },
   loadingWrap: {
     paddingVertical: 40,

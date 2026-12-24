@@ -1421,6 +1421,37 @@ export class DeleteTemporalSeriesAdapter implements IKernelActionAdapter {
       } catch {
         // Non-fatal
       }
+
+      // Emit durable invalidation event so connected web & mobile clients drop stale timeline caches immediately
+      try {
+        const crypto = await import("node:crypto");
+        const { OutboxEventModel } = await import("../../server/db/models/OutboxEventModel");
+        await OutboxEventModel.create({
+          eventId: `evt_sched_${crypto.randomUUID()}`,
+          userId: String(userId),
+          category: "DOMAIN_EVENT",
+          type: "domain.schedule.updated",
+          aggregateId: String(resolvedSeriesId || rawTargetId || "series"),
+          aggregateType: "temporal_series",
+          aggregateVersion: Date.now(),
+          eventOrdinal: 0,
+          causalSequence: Date.now(),
+          correlationId: `cor_sched_${crypto.randomUUID().slice(0, 12)}`,
+          source: "kernel.temporal.delete_series",
+          payload: {
+            seriesId: resolvedSeriesId,
+            archivedSeriesIds,
+            cancelledCount: cancelledOccurrenceIds.length,
+            invalidationTags: ["timeline", "calendar", "surface"],
+          },
+          metadata: { invalidationTags: ["timeline", "calendar", "surface"] },
+          deliveryStatus: "PENDING",
+          occurredAt: new Date(),
+          recordedAt: new Date(),
+        });
+      } catch {
+        // Non-fatal: mobile AvenWorkspace also invalidates locally on turn finish
+      }
     }
 
     return {

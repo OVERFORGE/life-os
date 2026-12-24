@@ -98,6 +98,17 @@ export { KernelMetricsRegistry } from "./diagnostics/KernelMetricsRegistry";
 export { KernelHealthEngine, type HealthEvaluationInput } from "./diagnostics/KernelHealthEngine";
 export { KernelTraceEngine } from "./diagnostics/KernelTraceEngine";
 export { KernelAuditEngine, type AuditQuestionInput, type AuditReport } from "./diagnostics/KernelAuditEngine";
+export {
+  CANONICAL_SIGNAL_CATALOG,
+  SIGNAL_CATALOG,
+  getSignalDefinition,
+  normalizeCustomSignalKey,
+  normalizeSignalWeights,
+  normalizePressureScore100,
+  classifyPressureBand100,
+  type SignalDefinition,
+  type CanonicalPressureBand,
+} from "./signals/SignalCatalog";
 export { KernelDiagnosticsEngine } from "./diagnostics/KernelDiagnosticsEngine";
 
 // Application Service Layer Exports (Phase 13)

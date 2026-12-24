@@ -432,6 +432,46 @@ STRICT GROUNDING RULES:
         return `Logged activity: ${act}.`;
       }
 
+      case "log_signal": {
+        const sigKey = String(data?.signalKey || "signal").replace(/^custom\./, "").replace(/[._]/g, " ");
+        return `Logged ${sigKey} for today — your habit consistency and load have been updated.`;
+      }
+
+      case "propose_goal": {
+        const proposal = data?.proposal || data;
+        const title = proposal?.title || "your goal";
+        if (proposal?.nature === "finite_deliverable" && Array.isArray(proposal?.milestones) && proposal.milestones.length > 0) {
+          const msSummary = proposal.milestones
+            .slice(0, 4)
+            .map((m: any) => `${m.title}${m.targetDate ? ` (${m.targetDate})` : ""}`)
+            .join(", ");
+          return `Drafted "${title}" with ${proposal.milestones.length} milestones: ${msSummary}. Tell me any edits, or say yes to create it and schedule the milestone tasks.`;
+        }
+        const sigList = [
+          ...(Array.isArray(proposal?.signals) ? proposal.signals.map((s: any) => s.key || s) : []),
+          ...(Array.isArray(proposal?.newSignals) ? proposal.newSignals.map((s: any) => s.label) : []),
+        ].filter(Boolean);
+        return `Drafted habit "${title}"${proposal?.cadence ? ` (${proposal.cadence})` : ""}${sigList.length > 0 ? ` tracking ${sigList.join(", ")}` : ""}. Tell me any changes, or say yes to activate it.`;
+      }
+
+      case "revise_goal_proposal": {
+        const proposal = data?.proposal || data;
+        return `Updated your draft for "${proposal?.title || "this goal"}". Does this look good now? Say yes to create it, or tell me what else to adjust.`;
+      }
+
+      case "confirm_goal": {
+        const title = data?.title || data?.goal?.title || "your goal";
+        const taskCount = Number(data?.createdTaskCount || 0);
+        if (taskCount > 0) {
+          return `Created "${title}" with ${taskCount} scheduled milestone ${taskCount === 1 ? "task" : "tasks"}. It's now live in your Goals.`;
+        }
+        return `"${title}" is now active in your Goals.`;
+      }
+
+      case "discard_goal_proposal": {
+        return `Discarded that draft plan.`;
+      }
+
       case "apply_recovery_constraint": {
         return `Applied recovery constraint for today.`;
       }

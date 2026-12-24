@@ -1,30 +1,11 @@
-export const SIGNAL_CATALOG = {
-  mental: [
-    "mental.mood",
-    "mental.energy",
-    "mental.stress",
-    "mental.anxiety",
-    "mental.focus",
-  ],
-  physical: [
-    "physical.gym",
-    "physical.steps",
-    "physical.calories",
-    "physical.bodyFeeling",
-  ],
-  work: [
-    "work.coded",
-    "work.executioners",
-    "work.studied",
-    "work.deepWorkHours",
-  ],
-  habits: [
-    "habits.noFap",
-    "habits.socialMediaOveruse",
-    "habits.junkFood.had",
-  ],
-  sleep: [
-    "sleep.hours",
-    "sleep.quality",
-  ],
-};
+export {
+  CANONICAL_SIGNAL_CATALOG,
+  SIGNAL_CATALOG,
+  getSignalDefinition,
+  normalizeCustomSignalKey,
+  normalizeSignalWeights,
+  normalizePressureScore100,
+  classifyPressureBand100,
+  type SignalDefinition,
+  type CanonicalPressureBand,
+} from "@life-os/execution-kernel";

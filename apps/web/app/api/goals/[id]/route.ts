@@ -1,10 +1,15 @@
 import { connectDB } from "@/server/db/connect";
 import { Goal } from "@/features/goals/models/Goal";
+import { Task } from "@/server/db/models/Task";
 import { GoalStatsModel } from "@/server/db/models/GoalStatsModel";
 import { goalEngine, type CreateGoalInput } from "@/features/goals/engine/goalEngine";
 import { getAuthSession } from "@/lib/auth";
 import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
-import { LifeOSApplication } from "@life-os/execution-kernel";
+import {
+  LifeOSApplication,
+  classifyPressureBand100,
+  normalizePressureScore100,
+} from "@life-os/execution-kernel";
 import mongoose from "mongoose";
 
 export async function GET(
@@ -28,30 +33,43 @@ export async function GET(
     return Response.json({ error: "Not found" }, { status: 404 });
   }
 
-  const [stats, world]: any = await Promise.all([
+  const [stats, world, linkedTasks]: any = await Promise.all([
     GoalStatsModel.findOne({ goalId: String(goal._id) }).lean(),
     LifeOSApplication.world.getWorld(userId),
+    Task.find({ userId, goalId: goal._id, status: { $nin: ["deleted", "archived"] } })
+      .sort({ dueDate: 1, dueTime: 1 })
+      .lean(),
   ]);
 
+  const tasksByMilestone: Record<string, any[]> = {};
+  for (const t of linkedTasks || []) {
+    const key = t.milestoneId ? String(t.milestoneId) : "_unassigned";
+    if (!tasksByMilestone[key]) tasksByMilestone[key] = [];
+    tasksByMilestone[key].push(t);
+  }
+
+  const canonicalScore = normalizePressureScore100(stats?.pressureScore, stats?.normalizedPressure);
+  const canonicalBand = classifyPressureBand100(canonicalScore);
   const currentLifeState = world?.lifeState?.current ?? world?.lifeState ?? "Stable";
 
   return Response.json({
     goal,
     stats,
+    tasks: linkedTasks || [],
+    tasksByMilestone,
     explanation: {
       summary: stats
-        ? `Goal progress ${stats.deliverableProgressPercent ?? 0}%, status ${stats.pressureStatus || "BALANCED"}`
+        ? `Progress ${stats.deliverableProgressPercent ?? stats.currentScore ?? 0}%, load ${canonicalScore}% (${canonicalBand.toLowerCase()})`
         : "No stats computed yet",
       state: stats?.state ?? "on_track",
     },
-    pressure: stats
-      ? {
-          score: stats.pressureScore ?? 0,
-          status: stats.pressureStatus ?? "BALANCED",
-          habitMetrics: stats.habitMetrics ?? null,
-          deliverableMetrics: stats.deliverableMetrics ?? null,
-        }
-      : null,
+    pressure: {
+      score: canonicalScore,
+      normalizedScore: Number((canonicalScore / 100).toFixed(4)),
+      status: canonicalBand,
+      habitMetrics: stats?.habitMetrics ?? null,
+      deliverableMetrics: stats?.deliverableMetrics ?? null,
+    },
     globalLoad: world?.goalPressure ?? null,
     lifeState: currentLifeState,
   });
@@ -115,7 +133,7 @@ async function handleGoalUpdate(
       .filter((s: any) => s && typeof s.key === "string" && s.key.trim())
       .map((s: any) => ({
         key: s.key.trim(),
-        weight: typeof s.weight === "number" ? Math.max(1, Math.min(10, s.weight)) : 5,
+        weight: typeof s.weight === "number" ? Math.max(1, Math.min(100, s.weight)) : 25,
         direction: s.direction === "lower_better" ? "lower_better" : "higher_better",
       }));
   }

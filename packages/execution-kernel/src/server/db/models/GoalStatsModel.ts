@@ -24,7 +24,8 @@ export interface IGoalStatsDoc extends Document {
   bestStreakEver: number;
   currentStreak: number;
   daysSinceProgress: number;
-  pressureScore?: number;
+  pressureScore?: number; // Canonical 0-100 scale
+  normalizedPressure?: number; // Canonical 0-1 scale
   pressureStatus?: string;
   habitMetrics?: {
     eligibleDays: number;
@@ -131,6 +132,12 @@ const GoalStatsSchema = new Schema<IGoalStatsDoc>(
       type: Number,
       default: 0,
       min: 0,
+      max: 100,
+    },
+    normalizedPressure: {
+      type: Number,
+      default: 0,
+      min: 0,
       max: 1,
     },
     pressureStatus: {
@@ -187,6 +194,13 @@ const GoalStatsSchema = new Schema<IGoalStatsDoc>(
     timestamps: true,
   }
 );
+
+GoalStatsSchema.pre("validate", function () {
+  const gid = String(this.goalId ?? "").trim();
+  if (!gid || gid === "undefined" || gid === "null") {
+    throw new Error("Invalid GoalStats goalId: must be a non-empty valid identifier");
+  }
+});
 
 GoalStatsSchema.index({ goalId: 1, projectionRevision: 1 });
 GoalStatsSchema.index({ goalId: 1, derivedFromCausalSequence: 1 });
