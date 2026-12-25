@@ -380,20 +380,27 @@ STRICT GROUNDING RULES:
         return title ? `Deleted task "${title}".` : "Deleted that task.";
       }
 
-      case "create_goal":
-      case "propose_goal": {
-        const title = result.targetEntity?.displayName || data?.title || data?.goal?.title || "goal";
-        return `I've proposed that goal: "${title}".`;
-      }
-
-      case "confirm_goal": {
-        const title = result.targetEntity?.displayName || data?.title || data?.goal?.title || "goal";
-        return `Confirmed and activated your goal: "${title}".`;
-      }
-
       case "delete_goal": {
         const title = result.targetEntity?.displayName || data?.title || data?.goal?.title;
         return title ? `Deleted the goal: "${title}".` : "Deleted that goal.";
+      }
+
+      case "update_goal": {
+        const title = result.targetEntity?.displayName || data?.title || data?.goal?.title || "goal";
+        return `Updated "${title}".`;
+      }
+
+      case "start_execution": {
+        const title = result.targetEntity?.displayName || data?.title || "session";
+        return `Started focus session for "${title}".`;
+      }
+
+      case "pause_execution": {
+        return `Paused your current session.`;
+      }
+
+      case "defer_execution": {
+        return `Deferred that block for later.`;
       }
 
       case "log_meal": {
@@ -437,35 +444,89 @@ STRICT GROUNDING RULES:
         return `Logged ${sigKey} for today — your habit consistency and load have been updated.`;
       }
 
-      case "propose_goal": {
-        const proposal = data?.proposal || data;
-        const title = proposal?.title || "your goal";
-        if (proposal?.nature === "finite_deliverable" && Array.isArray(proposal?.milestones) && proposal.milestones.length > 0) {
-          const msSummary = proposal.milestones
-            .slice(0, 4)
-            .map((m: any) => `${m.title}${m.targetDate ? ` (${m.targetDate})` : ""}`)
-            .join(", ");
-          return `Drafted "${title}" with ${proposal.milestones.length} milestones: ${msSummary}. Tell me any edits, or say yes to create it and schedule the milestone tasks.`;
-        }
-        const sigList = [
-          ...(Array.isArray(proposal?.signals) ? proposal.signals.map((s: any) => s.key || s) : []),
-          ...(Array.isArray(proposal?.newSignals) ? proposal.newSignals.map((s: any) => s.label) : []),
-        ].filter(Boolean);
-        return `Drafted habit "${title}"${proposal?.cadence ? ` (${proposal.cadence})` : ""}${sigList.length > 0 ? ` tracking ${sigList.join(", ")}` : ""}. Tell me any changes, or say yes to activate it.`;
-      }
-
+      case "propose_goal":
       case "revise_goal_proposal": {
         const proposal = data?.proposal || data;
-        return `Updated your draft for "${proposal?.title || "this goal"}". Does this look good now? Say yes to create it, or tell me what else to adjust.`;
+        const isRevision = result.actionType === "revise_goal_proposal";
+        const title = proposal?.title || result.targetEntity?.displayName || "Untitled";
+        const isHabit = proposal?.nature === "habitual_cadence" || (!Array.isArray(proposal?.milestones) || proposal.milestones.length === 0);
+
+        const formatSignalName = (key: string) => {
+          const map: Record<string, string> = {
+            "mental.energy": "Mental Energy",
+            "mental.focus": "Focus Quality",
+            "mental.mood": "Mood Rating",
+            "mental.stress": "Stress Level",
+            "mental.anxiety": "Anxiety Resilience",
+            "physical.gym": "Gym & Resistance",
+            "physical.steps": "Daily Steps",
+            "physical.calories": "Calories",
+            "physical.bodyFeeling": "Physical Readiness",
+            "work.deepWorkHours": "Deep Work Hours",
+            "work.coded": "Coding Session",
+            "work.studied": "Study Session",
+            "intellect.reading": "Pages Read",
+            "sleep.hours": "Sleep Duration",
+            "sleep.quality": "Sleep Quality",
+            "health.hydration": "Daily Hydration",
+            "health.meditation": "Mindfulness Session",
+            "habits.noFap": "Clean Streak",
+            "habits.socialMediaOveruse": "Low Social Media",
+            "habits.junkFood.had": "Avoided Junk Food",
+          };
+          return map[key] || key.replace(/^custom\./, "").replace(/[._]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        };
+
+        if (!isHabit && Array.isArray(proposal?.milestones) && proposal.milestones.length > 0) {
+          const header = isRevision ? `Updated goal draft: **${title}**` : `Drafted goal: **${title}**`;
+          const metaParts: string[] = [];
+          if (proposal?.targetCompletionDate) metaParts.push(`Target: ${proposal.targetCompletionDate}`);
+          else if (proposal?.horizon) metaParts.push(`Horizon: ${proposal.horizon}`);
+          const msLines = proposal.milestones.map((m: any, i: number) => {
+            const taskLines = Array.isArray(m.tasks) && m.tasks.length > 0
+              ? m.tasks.map((t: any) => `   - ${t.title}${t.dueDate ? ` (${t.dueDate}${t.dueTime ? ` · ${t.dueTime}` : ""})` : ""}`).join("\n")
+              : "";
+            return `${i + 1}. **${m.title}**${m.targetDate ? ` — due ${m.targetDate}` : ""}${taskLines ? `\n${taskLines}` : ""}`;
+          }).join("\n");
+          return `${header}${metaParts.length > 0 ? `\n${metaParts.join(" · ")}` : ""}${proposal?.description ? `\n${proposal.description}` : ""}\n\n**Milestones**\n${msLines}\n\nSay **yes** to create this goal and schedule its tasks, or tell me what to adjust.`;
+        }
+
+        const header = isRevision ? `Updated habit draft: **${title}**` : `Drafted habit: **${title}**`;
+        const cadenceLabel = proposal?.cadence === "weekly" ? "Weekly" : proposal?.cadence === "flexible" ? "Flexible" : "Daily";
+        const minDays = proposal?.rules?.minActiveDaysPerWeek ? ` · ${proposal.rules.minActiveDaysPerWeek} days/week` : "";
+        const signalsList: Array<{ label: string; weight: number }> = [
+          ...(Array.isArray(proposal?.signals)
+            ? proposal.signals.map((s: any) => ({
+                label: formatSignalName(typeof s === "string" ? s : s.key),
+                weight: Number(s?.weight) || 0,
+              }))
+            : []),
+          ...(Array.isArray(proposal?.newSignals)
+            ? proposal.newSignals.map((s: any) => ({
+                label: s?.label || formatSignalName(String(s?.key || "custom")),
+                weight: Number(s?.weight) || 0,
+              }))
+            : []),
+        ].filter((s) => s.label);
+        const totalW = signalsList.reduce((sum, s) => sum + (s.weight > 0 ? s.weight : 1), 0);
+        const sigLines = signalsList.length > 0
+          ? signalsList.map((s) => {
+              const pct = totalW > 0 ? Math.round(((s.weight > 0 ? s.weight : 1) / totalW) * 100) : 0;
+              return `- **${s.label}** — ${pct}%`;
+            }).join("\n")
+          : "- *(No signals selected yet)*";
+        return `${header}\nCadence: ${cadenceLabel}${minDays}${proposal?.description ? `\n${proposal.description}` : ""}\n\n**Tracked signals**\n${sigLines}\n\nSay **yes** to activate this habit, or tell me any signals or priorities you want to change.`;
       }
 
+      case "create_goal":
       case "confirm_goal": {
-        const title = data?.title || data?.goal?.title || "your goal";
+        const title = result.targetEntity?.displayName || data?.title || data?.goal?.title || "your goal";
         const taskCount = Number(data?.createdTaskCount || 0);
+        const isHabit = (data?.nature || data?.goal?.nature) === "habitual_cadence";
         if (taskCount > 0) {
-          return `Created "${title}" with ${taskCount} scheduled milestone ${taskCount === 1 ? "task" : "tasks"}. It's now live in your Goals.`;
+          return `Created goal **${title}** with ${taskCount} scheduled milestone ${taskCount === 1 ? "task" : "tasks"}. It's now live in Goals.`;
         }
-        return `"${title}" is now active in your Goals.`;
+        return `Activated ${isHabit ? "habit" : "goal"} **${title}**. It's now live in Goals.`;
       }
 
       case "discard_goal_proposal": {

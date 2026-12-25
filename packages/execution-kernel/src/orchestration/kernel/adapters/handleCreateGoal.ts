@@ -96,6 +96,7 @@ export async function handleCreateGoal(
     title: String(m.title || `Milestone ${idx + 1}`).trim(),
     description: m.description ? String(m.description).trim() : undefined,
     targetDate: m.targetDate ? new Date(m.targetDate) : undefined,
+    targetTime: typeof m.targetTime === "string" && m.targetTime.trim() ? m.targetTime.trim() : undefined,
     completed: Boolean(m.completed),
     completedAt: m.completed ? new Date() : undefined,
     linkedTaskId: m.linkedTaskId || undefined,

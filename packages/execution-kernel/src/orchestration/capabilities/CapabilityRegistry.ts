@@ -146,6 +146,31 @@ export class CapabilityRegistry {
     return this.capabilities.get(capabilityURN) || this.capabilities.get(canonical);
   }
 
+  /**
+   * Single-source list of all live INTERNAL_ADAPTER capabilities for dynamic
+   * LangGraph allowlisting and LLM prompt schema generation.
+   */
+  listInternalCapabilities(): CapabilityDescriptor[] {
+    return Array.from(this.capabilities.values()).filter(
+      (c) => c.source === "INTERNAL_ADAPTER" && c.status !== "REVOKED"
+    );
+  }
+
+  /**
+   * Compact, deterministic catalog summary injected into SemanticIntentInterpreter
+   * so the LLM always sees every live capability without manual prompt drift.
+   */
+  getInternalCapabilityPromptSummary(): string {
+    return this.listInternalCapabilities()
+      .map((c) => {
+        const props = Object.keys(c.parametersSchema?.properties || {});
+        const req = new Set(c.parametersSchema?.required || []);
+        const paramSig = props.map((p) => (req.has(p) ? p : `${p}?`)).join(", ");
+        return `- ${c.capabilityURN} { ${paramSig} }`;
+      })
+      .join("\n");
+  }
+
   hasCapability(capabilityURN: string): boolean {
     const canonical = resolveCanonicalCapabilityURN(capabilityURN);
     return this.capabilities.has(capabilityURN) || this.capabilities.has(canonical);
@@ -887,7 +912,137 @@ export class CapabilityRegistry {
         note: { type: "string" },
       },
       required: ["signalKey"],
-    }, { operationKind: "CREATE", targetEntityType: "daily_log", isIdempotent: false, isReversible: false });
+    }, { operationKind: "CREATE", targetEntityType: "activity", isIdempotent: false, isReversible: false });
+
+    // --- Task Rescheduling, Priority & Active Execution ---
+    seed("reschedule_task", "INTERNAL_ADAPTER", "productivity", "Reschedule Task", "Moves an existing task to a new due date or time", {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        title: { type: "string" },
+        dueDate: { type: "string" },
+        dueTime: { type: "string" },
+      },
+    }, { operationKind: "RESCHEDULE", targetEntityType: "task", isIdempotent: true, isReversible: true });
+
+    seed("adjust_task_priority", "INTERNAL_ADAPTER", "productivity", "Adjust Task Priority", "Changes a task's priority (low, medium, high)", {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        title: { type: "string" },
+        priority: { type: "string", enum: ["low", "medium", "high"] },
+      },
+      required: ["priority"],
+    }, { operationKind: "UPDATE", targetEntityType: "task", isIdempotent: true, isReversible: true });
+
+    seed("start_execution", "INTERNAL_ADAPTER", "productivity", "Start Execution", "Starts a live focus/execution timer for a task or block", {
+      type: "object",
+      properties: {
+        entityId: { type: "string" },
+        title: { type: "string" },
+        plannedMinutes: { type: "number" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "task", isIdempotent: true, isReversible: true });
+
+    seed("pause_execution", "INTERNAL_ADAPTER", "productivity", "Pause Execution", "Pauses the currently active focus session", {
+      type: "object",
+      properties: { entityId: { type: "string" }, reason: { type: "string" } },
+    }, { operationKind: "UPDATE", targetEntityType: "task", isIdempotent: true, isReversible: true });
+
+    seed("defer_execution", "INTERNAL_ADAPTER", "productivity", "Defer Execution", "Defers or extends the active or upcoming focus block", {
+      type: "object",
+      properties: { entityId: { type: "string" }, deferMinutes: { type: "number" }, reason: { type: "string" } },
+    }, { operationKind: "UPDATE", targetEntityType: "task", isIdempotent: true, isReversible: true });
+
+    // --- Health, Nutrition, Wellness & Context Mode ---
+    seed("log_meal", "INTERNAL_ADAPTER", "health", "Log Meal", "Logs a meal and estimates calories/macros", {
+      type: "object",
+      properties: {
+        description: { type: "string" },
+        mealType: { type: "string" },
+        calories: { type: "number" },
+        date: { type: "string" },
+      },
+      required: ["description"],
+    }, { operationKind: "CREATE", targetEntityType: "meal", isIdempotent: false, isReversible: false });
+
+    seed("log_workout", "INTERNAL_ADAPTER", "health", "Log Workout", "Logs a gym or exercise session", {
+      type: "object",
+      properties: {
+        workoutType: { type: "string" },
+        name: { type: "string" },
+        durationMinutes: { type: "number" },
+        exercises: { type: "array" },
+        date: { type: "string" },
+      },
+    }, { operationKind: "CREATE", targetEntityType: "workout", isIdempotent: false, isReversible: false });
+
+    seed("modify_workout", "INTERNAL_ADAPTER", "health", "Modify Workout", "Modifies an existing workout plan or logged session", {
+      type: "object",
+      properties: {
+        workoutId: { type: "string" },
+        name: { type: "string" },
+        exercises: { type: "array" },
+        notes: { type: "string" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "workout", isIdempotent: true, isReversible: true });
+
+    seed("update_weight", "INTERNAL_ADAPTER", "health", "Update Weight", "Records the user's body weight", {
+      type: "object",
+      properties: {
+        weight: { type: "number" },
+        unit: { type: "string", enum: ["kg", "lb"] },
+        date: { type: "string" },
+      },
+      required: ["weight"],
+    }, { operationKind: "CREATE", targetEntityType: "weight", isIdempotent: false, isReversible: false });
+
+    seed("record_mental_estimate", "INTERNAL_ADAPTER", "wellness", "Record Mental Check-in", "Logs energy, stress, mood, or focus check-in scores", {
+      type: "object",
+      properties: {
+        energy: { type: "number" },
+        stress: { type: "number" },
+        mood: { type: "number" },
+        focus: { type: "number" },
+        anxiety: { type: "number" },
+        notes: { type: "string" },
+      },
+    }, { operationKind: "CREATE", targetEntityType: "activity", isIdempotent: false, isReversible: false });
+
+    seed("apply_recovery_constraint", "INTERNAL_ADAPTER", "wellness", "Apply Recovery Constraint", "Applies a temporary recovery constraint reducing strain/demand", {
+      type: "object",
+      properties: {
+        reason: { type: "string" },
+        durationHours: { type: "number" },
+        intensityCap: { type: "string" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "context_mode", isIdempotent: true, isReversible: true });
+
+    seed("log_activity", "INTERNAL_ADAPTER", "wellness", "Log Activity", "Logs a general daily activity or habit occurrence", {
+      type: "object",
+      properties: {
+        activityType: { type: "string" },
+        durationMinutes: { type: "number" },
+        notes: { type: "string" },
+        date: { type: "string" },
+      },
+      required: ["activityType"],
+    }, { operationKind: "CREATE", targetEntityType: "activity", isIdempotent: false, isReversible: false });
+
+    seed("set_context_mode", "INTERNAL_ADAPTER", "wellness", "Set Life Season Mode", "Activates a seasonal context mode (sprint, sanctuary, sabbatical, recovery)", {
+      type: "object",
+      properties: {
+        mode: { type: "string" },
+        reason: { type: "string" },
+        endDate: { type: "string" },
+      },
+      required: ["mode"],
+    }, { operationKind: "UPDATE", targetEntityType: "context_mode", isIdempotent: true, isReversible: true });
+
+    seed("clear_context_mode", "INTERNAL_ADAPTER", "wellness", "Clear Life Season Mode", "Clears the active context mode and returns to baseline", {
+      type: "object",
+      properties: { reason: { type: "string" } },
+    }, { operationKind: "UPDATE", targetEntityType: "context_mode", isIdempotent: true, isReversible: false });
 
     // --- Temporal & RoutineAI Schedule Capabilities (V3) ---
     seed("schedule_occurrence", "INTERNAL_ADAPTER", "productivity", "Schedule Occurrence", "Schedules a single timeline block or routine occurrence", {

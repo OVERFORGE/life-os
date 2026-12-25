@@ -20,8 +20,13 @@ export interface HydratedTaskSummary {
 export interface HydratedGoalSummary {
   id: string;
   title: string;
+  nature?: string;
   cadence?: string;
   status?: string;
+  targetCompletionDate?: string | null;
+  signals?: Array<{ key: string; weight?: number; direction?: string }>;
+  milestones?: Array<{ title: string; targetDate?: string | null; completed?: boolean }>;
+  isPendingProposal?: boolean;
 }
 
 export interface HydratedTurnContext {

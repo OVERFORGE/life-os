@@ -50,6 +50,7 @@ const GoalSchema = new mongoose.Schema(
         title: { type: String, required: true },
         description: { type: String },
         targetDate: { type: Date },
+        targetTime: { type: String },
         completed: { type: Boolean, default: false },
         completedAt: { type: Date },
         linkedTaskId: { type: String },

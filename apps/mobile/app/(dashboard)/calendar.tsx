@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, Modal, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { darkTheme, palette } from '@life-os/design-system';
-import { Activity, ChevronLeft, ChevronRight, Plus } from 'lucide-react-native';
+import { Activity, ChevronLeft, ChevronRight, Flame, Plus, Target } from 'lucide-react-native';
 import { apiClient } from '../../utils/apiClient';
 import { QUERY_KEYS, STALE_TIMES } from '../../utils/queryClient';
 import { useFocusQuery } from '../../utils/useFocusQuery';
@@ -56,6 +56,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
   const [logTargetBlock, setLogTargetBlock] = useState<TimelineBlock | null>(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [createTaskOpen, setCreateTaskOpen] = useState(false);
+  const [goalPickerOpen, setGoalPickerOpen] = useState(false);
   const [logTimeModalOpen, setLogTimeModalOpen] = useState(false);
 
   const [scheduleTitle, setScheduleTitle] = useState('');
@@ -451,7 +452,7 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
       return;
     }
     if (section === 'goals') {
-      router.push('/(dashboard)/tools/goals' as any);
+      setGoalPickerOpen(true);
       return;
     }
     setScheduleTaskId(null);
@@ -628,8 +629,131 @@ export default function CalendarScreen({ embedded = false }: { embedded?: boolea
         <GoalsStrip
           goals={Array.isArray(goalsListQuery.data) ? goalsListQuery.data : []}
           goalLoad={goalLoadQuery.data}
+          onCreatePress={() => setGoalPickerOpen(true)}
         />
       )}
+
+      {/* Clean 2-Option Goal vs Habit Picker Sheet */}
+      <Modal
+        visible={goalPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setGoalPickerOpen(false)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setGoalPickerOpen(false)}
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.68)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={{
+              backgroundColor: '#17171A',
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              borderWidth: 1,
+              borderColor: '#23242A',
+              padding: 20,
+              paddingBottom: Math.max(insets.bottom, 20) + 8,
+              gap: 12,
+            }}
+          >
+            <View
+              style={{
+                width: 36,
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: '#32333D',
+                alignSelf: 'center',
+                marginBottom: 4,
+              }}
+            />
+            <Text style={{ color: '#F5E6C8', fontSize: 17, fontWeight: '700', marginBottom: 4 }}>
+              Add to Goals
+            </Text>
+
+            <TouchableOpacity
+              activeOpacity={0.82}
+              onPress={() => {
+                setGoalPickerOpen(false);
+                router.push('/(dashboard)/tools/goals/new?mode=goal' as any);
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 14,
+                backgroundColor: '#1E1F25',
+                borderWidth: 1,
+                borderColor: '#2A2B33',
+                borderRadius: 16,
+                padding: 16,
+              }}
+            >
+              <View
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 12,
+                  backgroundColor: 'rgba(217,139,43,0.14)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Target size={19} color="#D98B2B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: '#F5E6C8', fontSize: 15, fontWeight: '700' }}>New Goal</Text>
+                <Text style={{ color: '#8E8E98', fontSize: 12.5, marginTop: 2 }}>
+                  A target with a deadline and milestones
+                </Text>
+              </View>
+              <ChevronRight size={16} color="#71717A" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.82}
+              onPress={() => {
+                setGoalPickerOpen(false);
+                router.push('/(dashboard)/tools/goals/new?mode=habit' as any);
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 14,
+                backgroundColor: '#1E1F25',
+                borderWidth: 1,
+                borderColor: '#2A2B33',
+                borderRadius: 16,
+                padding: 16,
+              }}
+            >
+              <View
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 12,
+                  backgroundColor: 'rgba(107,142,123,0.16)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Flame size={19} color="#6B8E7B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: '#F5E6C8', fontSize: 15, fontWeight: '700' }}>New Habit</Text>
+                <Text style={{ color: '#8E8E98', fontSize: 12.5, marginTop: 2 }}>
+                  An ongoing routine tracked by daily signals
+                </Text>
+              </View>
+              <ChevronRight size={16} color="#71717A" />
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
 
       <CalendarModals
         scheduleModalOpen={scheduleModalOpen}

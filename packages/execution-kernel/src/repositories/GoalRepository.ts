@@ -164,18 +164,76 @@ export class GoalRepository {
       return sanitized;
     });
 
-    const returnedCount = items.length;
-    const hasMore = offset + returnedCount < totalCount;
+    // Fix split-brain write/read: also surface pending GoalProposal drafts when querying
+    // proposed/pending/all goals (or when no status filter is supplied).
+    let proposalItems: Record<string, any>[] = [];
+    const wantProposals =
+      !filter.status ||
+      filter.status === "all" ||
+      filter.status === "proposed" ||
+      (filter.status as string) === "pending";
+    if (wantProposals && offset === 0) {
+      try {
+        const { GoalProposal } = await import("../server/db/models/GoalProposal");
+        const pFilter: Record<string, any> = { userId: String(userId), status: "pending" };
+        const pendingDocs = await GoalProposal.find(pFilter)
+          .sort({ createdAt: -1 })
+          .limit(10)
+          .maxTimeMS(STAGE1_READ_QUERY_TIMEOUT_MS)
+          .lean()
+          .exec();
+
+        for (const p of pendingDocs as Record<string, any>[]) {
+          const draft = p.proposal || {};
+          if (filter.nature && draft.nature && draft.nature !== filter.nature) continue;
+          if (filter.cadence && draft.cadence && draft.cadence !== filter.cadence) continue;
+          if (filter.search && filter.search.trim().length > 0) {
+            const q = filter.search.trim().toLowerCase();
+            const hay = `${draft.title || ""} ${draft.description || ""}`.toLowerCase();
+            if (!hay.includes(q)) continue;
+          }
+          proposalItems.push({
+            _id: String(p._id),
+            id: String(p._id),
+            proposalId: String(p._id),
+            isPendingProposal: true,
+            status: "proposed",
+            title: draft.title || "Untitled Draft",
+            description: draft.description || "",
+            nature: draft.nature || "habitual_cadence",
+            type: draft.type || "performance",
+            cadence: draft.cadence || "daily",
+            rules: draft.rules || null,
+            signals: Array.isArray(draft.signals) ? draft.signals : [],
+            newSignals: Array.isArray(draft.newSignals) ? draft.newSignals : [],
+            horizon: draft.horizon || null,
+            targetCompletionDate: draft.targetCompletionDate || null,
+            definitionOfDone: draft.definitionOfDone || null,
+            milestones: Array.isArray(draft.milestones) ? draft.milestones : [],
+            createdAt: p.createdAt,
+            updatedAt: p.updatedAt,
+            stats: null,
+          });
+        }
+      } catch {
+        // Non-fatal: fallback to goals collection only
+      }
+    }
+
+    const combinedItems = [...proposalItems, ...items];
+    const combinedTotal = totalCount + proposalItems.length;
+    const returnedCount = combinedItems.length;
+    const hasMore = offset + items.length < totalCount;
     const emptyReason =
-      totalCount === 0
+      combinedTotal === 0
         ? "NO_MATCHING_GOALS"
         : returnedCount === 0
           ? "OFFSET_BEYOND_RESULTS"
           : "NONE";
 
     return {
-      items,
-      totalCount,
+      items: combinedItems,
+      totalCount: combinedTotal,
       returnedCount,
       hasMore,
       emptyReason,

@@ -30,6 +30,7 @@ interface GoalsStripProps {
   goalLoad?: any;
   compact?: boolean;
   onOpenFullGoals?: () => void;
+  onCreatePress?: () => void;
 }
 
 const MONO_FONT = Platform.select({
@@ -43,6 +44,7 @@ export function GoalsStrip({
   goalLoad,
   compact = false,
   onOpenFullGoals,
+  onCreatePress,
 }: GoalsStripProps) {
   const router = useRouter();
   const safeGoals = Array.isArray(goals) ? goals : [];
@@ -215,29 +217,23 @@ export function GoalsStrip({
             {avgPressure !== null ? ` · ${avgPressure}% load` : ''}
           </Text>
         </View>
-        <TouchableOpacity
-          onPress={() => router.push('/(dashboard)/tools/goals' as any)}
-          accessibilityRole="button"
-          accessibilityLabel="Manage all goals"
-          style={styles.manageBtn}
-        >
-          <Plus size={13} color={darkTheme.colors.brand.primary} />
-          <Text style={styles.manageBtnText}>New</Text>
-        </TouchableOpacity>
       </View>
 
       {activeGoals.length === 0 ? (
         <View style={styles.emptyCard}>
           <Target size={22} color={darkTheme.colors.text.muted} />
-          <Text style={styles.emptyTitle}>No active goals yet</Text>
+          <Text style={styles.emptyTitle}>Nothing tracked yet</Text>
           <Text style={styles.emptyDesc}>
-            Define a milestone to track goal load alongside your daily schedule.
+            Add a goal with milestones or a daily habit.
           </Text>
           <TouchableOpacity
-            onPress={() => router.push('/(dashboard)/tools/goals' as any)}
+            onPress={() => {
+              if (onCreatePress) onCreatePress();
+              else router.push('/(dashboard)/tools/goals/new?mode=goal' as any);
+            }}
             style={styles.emptyCta}
           >
-            <Text style={styles.emptyCtaText}>Create Goal</Text>
+            <Text style={styles.emptyCtaText}>Add Goal or Habit</Text>
           </TouchableOpacity>
         </View>
       ) : (
