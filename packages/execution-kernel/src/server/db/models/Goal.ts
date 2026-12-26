@@ -1,13 +1,16 @@
 import mongoose from "mongoose";
 
 const SignalSchema = new mongoose.Schema({
-  key: { type: String, required: true }, 
-  weight: { type: Number, default: 1 },
+  key: { type: String, required: true },
+  weight: { type: Number, default: 25 },
   direction: {
     type: String,
     enum: ["higher_better", "lower_better"],
     default: "higher_better",
   },
+  targetDaysPerWeek: { type: Number, min: 1, max: 7, default: 7 },
+  targetValue: { type: Number, default: null },
+  unit: { type: String, default: null },
 });
 
 const GoalSchema = new mongoose.Schema(

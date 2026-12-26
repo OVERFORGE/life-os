@@ -603,6 +603,7 @@ export class GoalIntelligenceConsumer implements ICanonicalConsumer {
           status: goal.status || "active",
           linkedHabitKey: goal.linkedHabitKey || signalKeys[0]?.split(".")?.pop() || undefined,
           linkedSignalKeys: signalKeys,
+          signals: Array.isArray(goal.signals) ? goal.signals : undefined,
           cadence: {
             frequency: goal.cadence === "weekly" ? "weekly" : "daily",
             targetPerWeek: goal.rules?.minActiveDaysPerWeek ?? (goal.cadence === "weekly" ? 1 : 5),

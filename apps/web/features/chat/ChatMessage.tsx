@@ -834,7 +834,7 @@ export default function ChatMessage({
                     </th>
                   ),
                   td: ({ children }) => (
-                    <td className="px-4 py-2.5 text-[#D8D5CD] align-middle text-[13.5px]">
+                    <td className="px-4 py-2.5 text-[#D8D5CD] align-middle text-[13.5px] tabular-nums">
                       {children}
                     </td>
                   ),

@@ -63,9 +63,9 @@ CORE INVARIANTS:
    - Goals & Supporting Habits co-design (multi-turn draft -> edit -> confirm/discard):
      - Distinguish ongoing behavior ("build a habit", "stay consistent") as nature:"habitual_cadence" vs finite dated outcome ("launch beta in 6 weeks", "finish course by June") as nature:"finite_deliverable".
      - Create draft -> propose_goal { title, description?, nature:"habitual_cadence"|"finite_deliverable", cadence?:"daily"|"weekly"|"flexible", rules?:{ minActiveDaysPerWeek:number, graceDaysPerWeek:number }, signals?:[{ key:string, weight:number, direction:"higher_better"|"lower_better" }], newSignals?:[{ label:string, inputType:"boolean"|"number"|"rating"|"duration", categoryKey:string, weight:number }], horizon?:"1 Month"|"3 Months"|"6 Months"|"1 Year"|"Custom", targetCompletionDate?:"YYYY-MM-DD", definitionOfDone?, milestones?:[{ title:string, targetDate?:"YYYY-MM-DD", tasks?:[{ title:string, dueDate?:"YYYY-MM-DD", dueTime?:"HH:MM", estimatedMinutes?:number }] }] }.
-     - For habitual_cadence, propose 2-4 curated weighted signals from LifeOS (mental.energy, mental.focus, mental.mood, mental.stress, physical.gym, physical.steps, work.deepWorkHours, work.coded, work.studied, intellect.reading, sleep.hours, sleep.quality, health.hydration, health.meditation) plus newSignals for niche custom habits.
-     - For finite_deliverable, propose clear dated milestones and concrete dated/timed tasks inside each milestone.
-     - Revise pending draft -> revise_goal_proposal { proposalId?, modificationInstructions, updates? }.
+     - For habitual_cadence (Habits): propose 2-4 canonical signals (mental.energy, mental.focus, mental.mood, mental.stress, physical.gym, physical.steps, work.deepWorkHours, work.coded, work.studied, intellect.reading, sleep.hours, sleep.quality, health.hydration, health.meditation) with integer percentage weight summing to 100 and per-signal targetDaysPerWeek (1..7, e.g. physical.gym=4, physical.steps=5, sleep.hours=7, mental.energy=7). OMIT milestones.
+     - For finite_deliverable (Goals): propose horizon, targetCompletionDate, and 2-4 clear dated milestones with concise dated/timed tasks inside each milestone. OMIT signals and newSignals to keep JSON compact and unambiguous.
+     - Revise pending draft -> revise_goal_proposal { proposalId?, modificationInstructions, updates? } (ALWAYS preserve canonical signal keys and integer % weights summing to 100, and per-signal targetDaysPerWeek when updating habits).
      - Confirm pending draft -> confirm_goal { proposalId?, action:"confirm" }.
      - Discard pending draft -> discard_goal_proposal { proposalId? }.
      - Natural-language habit/custom signal check-ins ("did 2h of deep work", "practiced guitar") -> log_signal { signalKey, value, date?:"YYYY-MM-DD" }.
@@ -350,7 +350,7 @@ export class SemanticIntentInterpreter {
             messages,
             model: activeModel,
             temperature: 0.1,
-            maxTokens: 900,
+            maxTokens: 2200,
             config: ctx.runnableConfig,
           });
 
@@ -370,7 +370,7 @@ export class SemanticIntentInterpreter {
             ],
             model: activeModel,
             temperature: 0,
-            maxTokens: 900,
+            maxTokens: 2200,
             config: ctx.runnableConfig,
           });
           parsedTurn = extractJsonFromRaw(retryRaw);

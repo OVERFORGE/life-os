@@ -7,8 +7,10 @@ import { Task } from "../../../server/db/models/Task";
 import { GoalStatsModel } from "../../../server/db/models/GoalStatsModel";
 import { requireKernelBinding } from "../../../persistence/KernelAppBindings";
 import {
+  getDefaultTargetDaysPerWeek,
   normalizeCustomSignalKey,
   normalizeSignalWeights,
+  resolveCanonicalSignalKey,
 } from "../../../signals/SignalCatalog";
 
 const evaluateGoal = (...args: any[]) => requireKernelBinding("goalEngine").evaluateGoal(...args);
@@ -27,26 +29,51 @@ export async function handleCreateGoal(
       ? "finite_deliverable"
       : "habitual_cadence";
 
-  // Build normalized weighted signals list (supports both string keys and { key, weight, direction } objects)
-  const rawSignals: Array<{ key: string; weight: number; direction: "higher_better" | "lower_better" }> = [];
+  // Build normalized weighted signals list (supports both string keys and rich signal objects)
+  const rawSignals: Array<{
+    key: string;
+    weight: number;
+    direction: "higher_better" | "lower_better";
+    targetDaysPerWeek: number;
+    targetValue: number | null;
+    unit: string | null;
+  }> = [];
   const seenKeys = new Set<string>();
 
   if (Array.isArray(payload.signals)) {
     for (const s of payload.signals) {
       if (typeof s === "string" && s.trim()) {
-        const k = s.trim();
-        if (!seenKeys.has(k)) {
-          seenKeys.add(k);
-          rawSignals.push({ key: k, weight: 25, direction: "higher_better" });
-        }
-      } else if (s && typeof s === "object" && s.key) {
-        const k = String(s.key).trim();
-        if (!seenKeys.has(k)) {
+        const k = resolveCanonicalSignalKey(s.trim());
+        if (k && !seenKeys.has(k)) {
           seenKeys.add(k);
           rawSignals.push({
             key: k,
-            weight: Number(s.weight) || 25,
+            weight: 25,
+            direction: "higher_better",
+            targetDaysPerWeek: getDefaultTargetDaysPerWeek(k),
+            targetValue: null,
+            unit: null,
+          });
+        }
+      } else if (s && typeof s === "object" && s.key) {
+        const k = resolveCanonicalSignalKey(String(s.key).trim());
+        if (k && !seenKeys.has(k)) {
+          seenKeys.add(k);
+          const rawDays = Number(s.targetDaysPerWeek);
+          const fallbackDays = getDefaultTargetDaysPerWeek(k);
+          const targetDaysPerWeek =
+            Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
+              ? Math.round(rawDays)
+              : k === "physical.gym" && Number.isFinite(Number(payload.rules?.minActiveDaysPerWeek))
+                ? Math.min(7, Math.max(1, Math.round(Number(payload.rules.minActiveDaysPerWeek))))
+                : fallbackDays;
+          rawSignals.push({
+            key: k,
+            weight: Number(s.weight) > 0 ? Number(s.weight) : 25,
             direction: s.direction === "lower_better" ? "lower_better" : "higher_better",
+            targetDaysPerWeek,
+            targetValue: Number.isFinite(Number(s.targetValue)) && s.targetValue !== null ? Number(s.targetValue) : null,
+            unit: typeof s.unit === "string" && s.unit.trim() ? s.unit.trim() : null,
           });
         }
       }
@@ -78,10 +105,14 @@ export async function handleCreateGoal(
       }).catch(() => {});
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
+        const rawDays = Number(ns.targetDaysPerWeek);
         rawSignals.push({
           key,
-          weight: Number(ns.weight) || 25,
+          weight: Number(ns.weight) > 0 ? Number(ns.weight) : 25,
           direction: ns.direction === "lower_better" ? "lower_better" : "higher_better",
+          targetDaysPerWeek: Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7 ? Math.round(rawDays) : 7,
+          targetValue: null,
+          unit: null,
         });
       }
     }

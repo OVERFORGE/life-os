@@ -990,13 +990,40 @@ export class ProposeGoalAdapter implements IKernelActionAdapter {
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
     assertDatabaseConnected("propose_goal");
     const { GoalProposal } = await import("../../server/db/models/GoalProposal");
-    const { normalizeSignalWeights } = await import("../../signals/SignalCatalog");
+    const {
+      getDefaultTargetDaysPerWeek,
+      normalizeSignalWeights,
+      resolveCanonicalSignalKey,
+    } = await import("../../signals/SignalCatalog");
 
     const p = proposal.payload || {};
     const nature =
       p.nature === "finite_deliverable" || (Array.isArray(p.milestones) && p.milestones.length > 0)
         ? "finite_deliverable"
         : "habitual_cadence";
+
+    const normalizedSignals =
+      nature === "habitual_cadence" && Array.isArray(p.signals)
+        ? normalizeSignalWeights(
+            p.signals.map((s: any) => {
+              const rawKey = typeof s === "string" ? s : s?.key;
+              const canonicalKey = resolveCanonicalSignalKey(rawKey);
+              const rawDays = typeof s === "object" ? Number(s?.targetDaysPerWeek) : NaN;
+              const targetDaysPerWeek =
+                Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
+                  ? Math.round(rawDays)
+                  : canonicalKey === "physical.gym" && Number.isFinite(Number(p.rules?.minActiveDaysPerWeek))
+                    ? Math.min(7, Math.max(1, Math.round(Number(p.rules.minActiveDaysPerWeek))))
+                    : getDefaultTargetDaysPerWeek(canonicalKey);
+              return {
+                key: canonicalKey,
+                weight: typeof s === "object" ? Number(s?.weight) || 25 : 25,
+                direction: typeof s === "object" && s?.direction === "lower_better" ? "lower_better" : "higher_better",
+                targetDaysPerWeek,
+              };
+            })
+          )
+        : [];
 
     const draft = {
       title: String(p.title || p.name).trim(),
@@ -1008,10 +1035,16 @@ export class ProposeGoalAdapter implements IKernelActionAdapter {
       definitionOfDone: p.definitionOfDone || null,
       cadence: p.cadence || "daily",
       rules: p.rules || { minActiveDaysPerWeek: p.cadence === "weekly" ? 1 : 4, graceDaysPerWeek: 2 },
-      signals: Array.isArray(p.signals) ? normalizeSignalWeights(p.signals) : [],
-      newSignals: Array.isArray(p.newSignals) ? p.newSignals : [],
-      milestones: Array.isArray(p.milestones) ? p.milestones : [],
+      signals: normalizedSignals,
+      newSignals: nature === "habitual_cadence" && Array.isArray(p.newSignals) ? p.newSignals : [],
+      milestones: nature === "finite_deliverable" && Array.isArray(p.milestones) ? p.milestones : [],
     };
+
+    // Supersede any older pending proposal with the exact same title so stale drafts don't linger
+    await GoalProposal.updateMany(
+      { userId: String(userId), status: "pending", "proposal.title": draft.title },
+      { $set: { status: "discarded" } }
+    ).catch(() => {});
 
     const doc = await GoalProposal.create({
       userId: String(userId),
@@ -1067,7 +1100,41 @@ export class ReviseGoalProposalAdapter implements IKernelActionAdapter {
       if (!pending) {
         return { success: false, error: "No pending goal proposal found to revise." };
       }
-      const merged = { ...(pending.proposal || {}), ...p.updates };
+      const {
+        getDefaultTargetDaysPerWeek,
+        normalizeSignalWeights,
+        resolveCanonicalSignalKey,
+      } = await import("../../signals/SignalCatalog");
+      const prevProposal = pending.proposal || {};
+      const prevSignals: any[] = Array.isArray(prevProposal.signals) ? prevProposal.signals : [];
+      const merged: Record<string, any> = { ...prevProposal, ...p.updates };
+
+      if (Array.isArray(p.updates.signals)) {
+        merged.signals = normalizeSignalWeights(
+          p.updates.signals.map((s: any) => {
+            const rawKey = typeof s === "string" ? s : s?.key;
+            const canonicalKey = resolveCanonicalSignalKey(rawKey, prevSignals);
+            const prevMatch = prevSignals.find((ps) => resolveCanonicalSignalKey(ps?.key) === canonicalKey);
+            const rawDays = typeof s === "object" ? Number(s?.targetDaysPerWeek) : NaN;
+            const targetDaysPerWeek =
+              Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
+                ? Math.round(rawDays)
+                : prevMatch?.targetDaysPerWeek
+                  ? prevMatch.targetDaysPerWeek
+                  : canonicalKey === "physical.gym" && Number.isFinite(Number(merged.rules?.minActiveDaysPerWeek))
+                    ? Math.min(7, Math.max(1, Math.round(Number(merged.rules.minActiveDaysPerWeek))))
+                    : getDefaultTargetDaysPerWeek(canonicalKey);
+            return {
+              key: canonicalKey,
+              weight: typeof s === "object" && Number(s?.weight) > 0 ? Number(s.weight) : prevMatch?.weight || 25,
+              direction:
+                (typeof s === "object" && s?.direction) || prevMatch?.direction || "higher_better",
+              targetDaysPerWeek,
+            };
+          })
+        );
+      }
+
       await GoalProposal.updateOne({ _id: pending._id }, { $set: { proposal: merged, status: "pending" } });
       return {
         success: true,

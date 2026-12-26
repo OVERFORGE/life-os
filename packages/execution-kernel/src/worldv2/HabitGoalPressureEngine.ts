@@ -16,6 +16,14 @@ import {
 } from "../pipeline/CanonicalPipelineContracts";
 import { DailyLogData } from "../repositories/DailyLogRepository";
 
+export interface HabitGoalSignalInput {
+  key: string;
+  weight?: number;
+  direction?: "higher_better" | "lower_better";
+  targetDaysPerWeek?: number;
+  targetValue?: number | null;
+}
+
 export interface HabitGoalInput {
   goalId: string;
   title: string;
@@ -28,9 +36,41 @@ export interface HabitGoalInput {
   } | null;
   linkedHabitKey?: string | null;
   linkedSignalKeys?: string[];
+  signals?: HabitGoalSignalInput[];
   progressPercent?: number;
   currentStreak?: number;
   pausedInSeason?: boolean;
+}
+
+function readSignalFromLog(log: any, signalKey: string): boolean {
+  if (!log || !signalKey) return false;
+  if (log.signals && log.signals[signalKey] !== undefined && log.signals[signalKey] !== null) {
+    return Boolean(log.signals[signalKey]);
+  }
+  const underKey = signalKey.replace(/\./g, "_");
+  if (log.signals && log.signals[underKey] !== undefined && log.signals[underKey] !== null) {
+    return Boolean(log.signals[underKey]);
+  }
+  const parts = signalKey.split(".");
+  let cur: any = log;
+  for (const part of parts) {
+    if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, part)) {
+      cur = cur[part];
+    } else {
+      cur = undefined;
+      break;
+    }
+  }
+  if (cur !== undefined && cur !== null) {
+    if (typeof cur === "boolean") return cur;
+    if (typeof cur === "number") return cur > 0;
+    return Boolean(cur);
+  }
+  const leaf = parts[parts.length - 1];
+  if (log.habits && Object.prototype.hasOwnProperty.call(log.habits, leaf)) {
+    return Boolean(log.habits[leaf]);
+  }
+  return false;
 }
 
 export class HabitGoalPressureEngine {
@@ -161,11 +201,36 @@ export class HabitGoalPressureEngine {
         : goal.cadence?.daysOfWeek?.length
         ? goal.cadence.daysOfWeek.length
         : 7);
-    const expectedHits = Math.max(
-      1,
-      (targetPerWeek / 7) * Math.min(HABIT_PRESSURE_WEIGHTS.MAX_WINDOW_DAYS, Math.max(1, observedDays))
-    );
-    const adherence = clamp01(hitDays / expectedHits);
+
+    // Fair per-signal rolling 14-day scoring:
+    // If a signal has targetDaysPerWeek=4, then 8 hits in 14 days = 100% adherence!
+    let adherence = 0;
+    if (Array.isArray(goal.signals) && goal.signals.length > 0 && windowLogs.length > 0) {
+      const weeksSpan = Math.max(0.5, Math.min(2, windowLogs.length / 7));
+      let wSum = 0;
+      let weightedAdh = 0;
+      for (const sig of goal.signals) {
+        const w = Number(sig.weight) > 0 ? Number(sig.weight) : 1;
+        const sigTarget =
+          Number.isFinite(Number(sig.targetDaysPerWeek)) && Number(sig.targetDaysPerWeek) >= 1
+            ? Math.min(7, Math.round(Number(sig.targetDaysPerWeek)))
+            : 7;
+        const expectedHits = Math.max(1, sigTarget * weeksSpan);
+        let hits = 0;
+        for (const log of windowLogs) {
+          if (readSignalFromLog(log, sig.key)) hits++;
+        }
+        weightedAdh += w * clamp01(hits / expectedHits);
+        wSum += w;
+      }
+      adherence = wSum > 0 ? clamp01(weightedAdh / wSum) : 0;
+    } else {
+      const expectedHits = Math.max(
+        1,
+        (targetPerWeek / 7) * Math.min(HABIT_PRESSURE_WEIGHTS.MAX_WINDOW_DAYS, Math.max(1, observedDays))
+      );
+      adherence = clamp01(hitDays / expectedHits);
+    }
     const cadenceUrgency = clamp01(1 - adherence);
     const capacityVal = capacity?.rawCapacity ?? 0.55;
     const capacityMismatch = clamp01(Math.max(0, 0.7 - capacityVal) * (0.5 + 0.5 * cadenceUrgency));
@@ -206,7 +271,7 @@ export class HabitGoalPressureEngine {
       normalizedPressure,
       status,
       trend,
-      remainingEffortPoints: Number((Math.max(0, expectedHits - hitDays) * 0.75).toFixed(2)),
+      remainingEffortPoints: Number((Math.max(0, 1 - adherence) * 2).toFixed(2)),
       progressPercent: Math.round(adherence * 100),
       confidence: Number(clamp01(0.4 + 0.55 * Math.min(1, observedDays / 10)).toFixed(4)),
       axes: {

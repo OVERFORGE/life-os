@@ -478,44 +478,54 @@ STRICT GROUNDING RULES:
         };
 
         if (!isHabit && Array.isArray(proposal?.milestones) && proposal.milestones.length > 0) {
-          const header = isRevision ? `Updated goal draft: **${title}**` : `Drafted goal: **${title}**`;
+          const header = isRevision ? `### Updated Goal Draft — ${title}` : `### Goal Draft — ${title}`;
           const metaParts: string[] = [];
-          if (proposal?.targetCompletionDate) metaParts.push(`Target: ${proposal.targetCompletionDate}`);
-          else if (proposal?.horizon) metaParts.push(`Horizon: ${proposal.horizon}`);
-          const msLines = proposal.milestones.map((m: any, i: number) => {
-            const taskLines = Array.isArray(m.tasks) && m.tasks.length > 0
-              ? m.tasks.map((t: any) => `   - ${t.title}${t.dueDate ? ` (${t.dueDate}${t.dueTime ? ` · ${t.dueTime}` : ""})` : ""}`).join("\n")
-              : "";
-            return `${i + 1}. **${m.title}**${m.targetDate ? ` — due ${m.targetDate}` : ""}${taskLines ? `\n${taskLines}` : ""}`;
+          if (proposal?.targetCompletionDate) metaParts.push(`**Target:** ${proposal.targetCompletionDate}`);
+          else if (proposal?.horizon) metaParts.push(`**Horizon:** ${proposal.horizon}`);
+          const tableRows = proposal.milestones.map((m: any, i: number) => {
+            const tCount = Array.isArray(m.tasks) ? m.tasks.length : 0;
+            return `| ${i + 1} | **${m.title}** | ${m.targetDate || "—"} | ${tCount > 0 ? `${tCount} ${tCount === 1 ? "task" : "tasks"}` : "—"} |`;
           }).join("\n");
-          return `${header}${metaParts.length > 0 ? `\n${metaParts.join(" · ")}` : ""}${proposal?.description ? `\n${proposal.description}` : ""}\n\n**Milestones**\n${msLines}\n\nSay **yes** to create this goal and schedule its tasks, or tell me what to adjust.`;
+          const taskDetails = proposal.milestones
+            .filter((m: any) => Array.isArray(m.tasks) && m.tasks.length > 0)
+            .map((m: any) =>
+              `**${m.title}**\n` +
+              m.tasks.map((t: any) => `- ${t.title}${t.dueDate ? ` — ${t.dueDate}${t.dueTime ? ` · ${t.dueTime}` : ""}` : ""}`).join("\n")
+            )
+            .join("\n\n");
+          return `${header}${metaParts.length > 0 ? `\n${metaParts.join(" · ")}` : ""}${proposal?.description ? `\n${proposal.description}` : ""}\n\n| # | Milestone | Target Date | Tasks |\n| :---: | :--- | :---: | :---: |\n${tableRows}${taskDetails ? `\n\n${taskDetails}` : ""}\n\nSay **yes** to create this goal and schedule its tasks, or tell me what to adjust.`;
         }
 
-        const header = isRevision ? `Updated habit draft: **${title}**` : `Drafted habit: **${title}**`;
-        const cadenceLabel = proposal?.cadence === "weekly" ? "Weekly" : proposal?.cadence === "flexible" ? "Flexible" : "Daily";
-        const minDays = proposal?.rules?.minActiveDaysPerWeek ? ` · ${proposal.rules.minActiveDaysPerWeek} days/week` : "";
-        const signalsList: Array<{ label: string; weight: number }> = [
+        const header = isRevision ? `### Updated Habit Draft — ${title}` : `### Habit Draft — ${title}`;
+        const signalsList: Array<{ label: string; weight: number; days: number }> = [
           ...(Array.isArray(proposal?.signals)
-            ? proposal.signals.map((s: any) => ({
-                label: formatSignalName(typeof s === "string" ? s : s.key),
-                weight: Number(s?.weight) || 0,
-              }))
+            ? proposal.signals.map((s: any) => {
+                const key = typeof s === "string" ? s : s.key;
+                const d = Number(typeof s === "object" ? s?.targetDaysPerWeek : NaN);
+                const fallbackDays = key === "physical.gym" ? 4 : key === "physical.steps" ? 5 : 7;
+                return {
+                  label: formatSignalName(key),
+                  weight: Number(s?.weight) || 0,
+                  days: Number.isFinite(d) && d >= 1 && d <= 7 ? Math.round(d) : fallbackDays,
+                };
+              })
             : []),
           ...(Array.isArray(proposal?.newSignals)
             ? proposal.newSignals.map((s: any) => ({
                 label: s?.label || formatSignalName(String(s?.key || "custom")),
                 weight: Number(s?.weight) || 0,
+                days: Number.isFinite(Number(s?.targetDaysPerWeek)) ? Math.round(Number(s.targetDaysPerWeek)) : 7,
               }))
             : []),
         ].filter((s) => s.label);
         const totalW = signalsList.reduce((sum, s) => sum + (s.weight > 0 ? s.weight : 1), 0);
-        const sigLines = signalsList.length > 0
+        const sigTableRows = signalsList.length > 0
           ? signalsList.map((s) => {
               const pct = totalW > 0 ? Math.round(((s.weight > 0 ? s.weight : 1) / totalW) * 100) : 0;
-              return `- **${s.label}** — ${pct}%`;
+              return `| **${s.label}** | ${s.days} days/wk | ${pct}% |`;
             }).join("\n")
-          : "- *(No signals selected yet)*";
-        return `${header}\nCadence: ${cadenceLabel}${minDays}${proposal?.description ? `\n${proposal.description}` : ""}\n\n**Tracked signals**\n${sigLines}\n\nSay **yes** to activate this habit, or tell me any signals or priorities you want to change.`;
+          : `| *(None selected yet)* | — | — |`;
+        return `${header}${proposal?.description ? `\n${proposal.description}` : ""}\n\n| Signal | Target | Priority |\n| :--- | :---: | :---: |\n${sigTableRows}\n\nSay **yes** to activate this habit, or tell me any targets or weights you want to change.`;
       }
 
       case "create_goal":

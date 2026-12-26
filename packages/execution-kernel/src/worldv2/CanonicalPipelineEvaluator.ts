@@ -287,6 +287,7 @@ export function evaluateCanonicalPipeline(input: CanonicalEvaluatorInput): Canon
           linkedSignalKeys: Array.isArray(g.signals)
             ? g.signals.map((s: any) => s?.key).filter(Boolean)
             : undefined,
+          signals: Array.isArray(g.signals) ? g.signals : undefined,
           cadence: g.cadence,
         },
         dailyLogs,

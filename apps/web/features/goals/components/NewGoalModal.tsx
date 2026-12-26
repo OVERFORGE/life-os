@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { Calendar, Clock, Plus, Target, Trash2, X } from "lucide-react";
+import { CustomDatePicker, CustomTimePicker } from "@/components/ui/CustomDateTimePicker";
 
 interface DraftTask {
   id: string;
@@ -227,14 +228,14 @@ export function NewGoalModal({ onClose, onCreated }: NewGoalModalProps) {
                 </button>
               );
             })}
-            <input
-              type="date"
+            <CustomDatePicker
+              size="sm"
               value={targetDate}
-              onChange={(e) => {
-                setTargetDate(e.target.value);
+              placeholder="Pick date"
+              onChange={(val) => {
+                setTargetDate(val);
                 setHorizon("Custom");
               }}
-              className="bg-[#111113] border border-[#23242A] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#F5E6C8] outline-none"
             />
           </div>
         </div>
@@ -283,24 +284,18 @@ export function NewGoalModal({ onClose, onCreated }: NewGoalModalProps) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pl-7">
-                    <label className="inline-flex items-center gap-1.5 bg-[#17171A] border border-[#23242A] rounded-lg px-2 py-1 text-[11px] font-mono text-[#9A9AA4]">
-                      <Calendar className="w-3 h-3" />
-                      <input
-                        type="date"
-                        value={ms.targetDate}
-                        onChange={(e) => updateMilestone(ms.id, { targetDate: e.target.value })}
-                        className="bg-transparent outline-none text-[#F5E6C8]"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 bg-[#17171A] border border-[#23242A] rounded-lg px-2 py-1 text-[11px] font-mono text-[#9A9AA4]">
-                      <Clock className="w-3 h-3" />
-                      <input
-                        type="time"
-                        value={ms.targetTime}
-                        onChange={(e) => updateMilestone(ms.id, { targetTime: e.target.value })}
-                        className="bg-transparent outline-none text-[#F5E6C8]"
-                      />
-                    </label>
+                    <CustomDatePicker
+                      size="sm"
+                      value={ms.targetDate}
+                      placeholder="Target date"
+                      onChange={(val) => updateMilestone(ms.id, { targetDate: val })}
+                    />
+                    <CustomTimePicker
+                      size="sm"
+                      value={ms.targetTime}
+                      placeholder="Time"
+                      onChange={(val) => updateMilestone(ms.id, { targetTime: val })}
+                    />
                   </div>
 
                   {/* Nested Tasks */}
@@ -312,19 +307,19 @@ export function NewGoalModal({ onClose, onCreated }: NewGoalModalProps) {
                           value={tk.title}
                           onChange={(e) => updateTask(ms.id, tk.id, { title: e.target.value })}
                           placeholder="Task title"
-                          className="flex-1 min-w-[140px] bg-[#17171A] border border-[#23242A] rounded-lg px-2.5 py-1.5 text-xs text-[#E5E4DE] placeholder:text-[#5C5C66] outline-none"
+                          className="flex-1 min-w-[140px] bg-[#17171A] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs text-[#E5E4DE] placeholder:text-[#5C5C66] outline-none"
                         />
-                        <input
-                          type="date"
+                        <CustomDatePicker
+                          size="sm"
                           value={tk.dueDate}
-                          onChange={(e) => updateTask(ms.id, tk.id, { dueDate: e.target.value })}
-                          className="bg-[#17171A] border border-[#23242A] rounded-lg px-2 py-1 text-[11px] font-mono text-[#C5C2BA] outline-none"
+                          placeholder="Date"
+                          onChange={(val) => updateTask(ms.id, tk.id, { dueDate: val })}
                         />
-                        <input
-                          type="time"
+                        <CustomTimePicker
+                          size="sm"
                           value={tk.dueTime}
-                          onChange={(e) => updateTask(ms.id, tk.id, { dueTime: e.target.value })}
-                          className="bg-[#17171A] border border-[#23242A] rounded-lg px-2 py-1 text-[11px] font-mono text-[#C5C2BA] outline-none"
+                          placeholder="Time"
+                          onChange={(val) => updateTask(ms.id, tk.id, { dueTime: val })}
                         />
                         <button
                           type="button"

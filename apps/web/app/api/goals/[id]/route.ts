@@ -1,6 +1,7 @@
 import { connectDB } from "@/server/db/connect";
 import { Goal } from "@/features/goals/models/Goal";
 import { Task } from "@/server/db/models/Task";
+import { DailyLog } from "@/server/db/models/DailyLog";
 import { GoalStatsModel } from "@/server/db/models/GoalStatsModel";
 import { goalEngine, type CreateGoalInput } from "@/features/goals/engine/goalEngine";
 import { getAuthSession } from "@/lib/auth";
@@ -8,9 +9,55 @@ import { executeRouteMutation } from "@/server/kernel/routeMutationHelper";
 import {
   LifeOSApplication,
   classifyPressureBand100,
+  getDefaultTargetDaysPerWeek,
+  getSignalDefinition,
   normalizePressureScore100,
+  normalizeSignalWeights,
+  resolveCanonicalSignalKey,
 } from "@life-os/execution-kernel";
 import mongoose from "mongoose";
+
+function readSignalHit(log: any, signalKey: string): boolean {
+  if (!log || !signalKey) return false;
+  if (log.signals?.[signalKey] !== undefined && log.signals?.[signalKey] !== null) {
+    return Boolean(log.signals[signalKey]);
+  }
+  const underKey = signalKey.replace(/\./g, "_");
+  if (log.signals?.[underKey] !== undefined && log.signals?.[underKey] !== null) {
+    return Boolean(log.signals[underKey]);
+  }
+  const parts = signalKey.split(".");
+  let cur: any = log;
+  for (const part of parts) {
+    if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, part)) {
+      cur = cur[part];
+    } else {
+      cur = undefined;
+      break;
+    }
+  }
+  if (cur !== undefined && cur !== null) {
+    if (typeof cur === "boolean") return cur;
+    if (typeof cur === "number") return cur > 0;
+    return Boolean(cur);
+  }
+  const leaf = parts[parts.length - 1];
+  if (log.habits && Object.prototype.hasOwnProperty.call(log.habits, leaf)) {
+    return Boolean(log.habits[leaf]);
+  }
+  return false;
+}
+
+function getTrailing14Dates(): string[] {
+  const out: string[] = [];
+  const today = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    out.push(d.toISOString().slice(0, 10));
+  }
+  return out;
+}
 
 export async function GET(
   _req: Request,
@@ -33,12 +80,16 @@ export async function GET(
     return Response.json({ error: "Not found" }, { status: 404 });
   }
 
-  const [stats, world, linkedTasks]: any = await Promise.all([
+  const trailingDates = getTrailing14Dates();
+  const [stats, world, linkedTasks, recentLogs]: any = await Promise.all([
     GoalStatsModel.findOne({ goalId: String(goal._id) }).lean(),
     LifeOSApplication.world.getWorld(userId),
     Task.find({ userId, goalId: goal._id, status: { $nin: ["deleted", "archived"] } })
       .sort({ dueDate: 1, dueTime: 1 })
       .lean(),
+    goal.nature === "habitual_cadence"
+      ? DailyLog.find({ userId, date: { $in: trailingDates } }).lean()
+      : Promise.resolve([]),
   ]);
 
   const tasksByMilestone: Record<string, any[]> = {};
@@ -48,20 +99,84 @@ export async function GET(
     tasksByMilestone[key].push(t);
   }
 
+  // Fair per-signal 14-day breakdown for Supporting Habits
+  const rawSignals: any[] = Array.isArray(goal.signals) ? goal.signals : [];
+  const normalizedSignals = normalizeSignalWeights(
+    rawSignals.map((s) => {
+      const canonical = resolveCanonicalSignalKey(s?.key);
+      return {
+        ...s,
+        key: canonical,
+        weight: Number(s?.weight) > 0 ? Number(s.weight) : 25,
+        targetDaysPerWeek:
+          Number.isFinite(Number(s?.targetDaysPerWeek)) && Number(s.targetDaysPerWeek) >= 1
+            ? Math.min(7, Math.round(Number(s.targetDaysPerWeek)))
+            : getDefaultTargetDaysPerWeek(canonical),
+      };
+    })
+  );
+
+  const logByDate = new Map<string, any>((recentLogs || []).map((l: any) => [String(l.date), l]));
+  const signalBreakdown = normalizedSignals.map((sig) => {
+    const def = getSignalDefinition(sig.key);
+    let hitDays14d = 0;
+    for (const dt of trailingDates) {
+      if (readSignalHit(logByDate.get(dt), sig.key)) hitDays14d++;
+    }
+    const expectedDays14d = Math.max(1, 2 * sig.targetDaysPerWeek);
+    const adherencePercent = Math.min(100, Math.round((hitDays14d / expectedDays14d) * 100));
+    return {
+      key: sig.key,
+      label:
+        def?.label ||
+        sig.key.replace(/^custom\./, "").replace(/[._]/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase()),
+      weight: sig.weight,
+      direction: sig.direction || "higher_better",
+      targetDaysPerWeek: sig.targetDaysPerWeek,
+      hitDays14d,
+      expectedDays14d,
+      adherencePercent,
+    };
+  });
+
+  const weightedConsistency =
+    signalBreakdown.length > 0
+      ? Math.round(
+          signalBreakdown.reduce((acc, s) => acc + (s.weight / 100) * s.adherencePercent, 0)
+        )
+      : Math.min(100, Math.max(0, Math.round(stats?.currentScore ?? 0)));
+
+  const rhythm14Days = trailingDates.map((date) => {
+    const log = logByDate.get(date);
+    const hitSignals = normalizedSignals
+      .filter((s) => readSignalHit(log, s.key))
+      .map((s) => getSignalDefinition(s.key)?.label || s.key);
+    const completionRatio =
+      normalizedSignals.length > 0 ? hitSignals.length / normalizedSignals.length : 0;
+    return { date, completionRatio: Number(completionRatio.toFixed(2)), hitSignals };
+  });
+
   const canonicalScore = normalizePressureScore100(stats?.pressureScore, stats?.normalizedPressure);
   const canonicalBand = classifyPressureBand100(canonicalScore);
   const currentLifeState = world?.lifeState?.current ?? world?.lifeState ?? "Stable";
 
   return Response.json({
-    goal,
+    goal: { ...goal, signals: goal.nature === "habitual_cadence" ? normalizedSignals : goal.signals },
     stats,
+    consistencyPercent: goal.nature === "habitual_cadence" ? weightedConsistency : stats?.deliverableProgressPercent ?? 0,
+    signalBreakdown,
+    rhythm14Days,
     tasks: linkedTasks || [],
     tasksByMilestone,
     explanation: {
-      summary: stats
-        ? `Progress ${stats.deliverableProgressPercent ?? stats.currentScore ?? 0}%, load ${canonicalScore}% (${canonicalBand.toLowerCase()})`
-        : "No stats computed yet",
+      summary:
+        goal.nature === "habitual_cadence"
+          ? `${weightedConsistency}% consistency across ${signalBreakdown.length} signals over the last 14 days.`
+          : stats
+            ? `Progress ${stats.deliverableProgressPercent ?? 0}%, load ${canonicalScore}% (${canonicalBand.toLowerCase()}).`
+            : "No stats computed yet.",
       state: stats?.state ?? "on_track",
+      last14Days: trailingDates,
     },
     pressure: {
       score: canonicalScore,
@@ -129,13 +244,22 @@ async function handleGoalUpdate(
     );
   }
   if (Array.isArray(body.signals)) {
-    allowedUpdates.signals = body.signals
+    const cleaned = body.signals
       .filter((s: any) => s && typeof s.key === "string" && s.key.trim())
-      .map((s: any) => ({
-        key: s.key.trim(),
-        weight: typeof s.weight === "number" ? Math.max(1, Math.min(100, s.weight)) : 25,
-        direction: s.direction === "lower_better" ? "lower_better" : "higher_better",
-      }));
+      .map((s: any) => {
+        const canonical = resolveCanonicalSignalKey(s.key.trim());
+        const rawDays = Number(s.targetDaysPerWeek);
+        return {
+          key: canonical,
+          weight: typeof s.weight === "number" && s.weight > 0 ? s.weight : 25,
+          direction: (s.direction === "lower_better" ? "lower_better" : "higher_better") as "higher_better" | "lower_better",
+          targetDaysPerWeek:
+            Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
+              ? Math.round(rawDays)
+              : getDefaultTargetDaysPerWeek(canonical),
+        };
+      });
+    allowedUpdates.signals = normalizeSignalWeights(cleaned);
   }
   if (body.rules && typeof body.rules === "object" && !Array.isArray(body.rules)) {
     allowedUpdates.rules = body.rules;
@@ -217,22 +341,22 @@ export async function DELETE(
     domain: "productivity",
     actionType: "delete_goal",
     targetEntityId: id,
-    payload: { goalId: id, expectedVersion, clientMutationId, reason },
-    rationale: "User goal archival via DELETE /api/goals/[id]",
+    payload: {
+      goalId: id,
+      expectedVersion,
+      clientMutationId,
+      reason,
+    },
+    rationale: reason || "User deleted goal via /api/goals/[id]",
     req,
   });
 
-  const result = execRes.data || { success: execRes.success, error: execRes.error };
-  if (!execRes.success || !result.success) {
+  if (!execRes.success) {
     return Response.json(
-      { error: result.error || execRes.error, code: (result as any).code },
-      { status: result.statusCode || (execRes.success ? 404 : 400) }
+      { error: execRes.error || "Failed to delete goal" },
+      { status: 400 }
     );
   }
 
-  return Response.json({
-    success: true,
-    goal: result.goal,
-    version: result.newVersion,
-  });
+  return Response.json({ success: true, data: execRes.data });
 }

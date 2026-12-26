@@ -78,8 +78,12 @@ interface DraftSignal {
   key: string;
   label: string;
   priority: "low" | "medium" | "high";
+  targetDaysPerWeek: number;
   isCustom?: boolean;
 }
+
+const defaultDaysForKey = (key: string) =>
+  key === "physical.gym" ? 4 : key === "physical.steps" || key.startsWith("work.") || key.startsWith("intellect.") ? 5 : 7;
 
 export function NewHabitModal({ activeGoals, onClose, onCreated }: NewHabitModalProps) {
   const [title, setTitle] = useState("");
@@ -112,7 +116,7 @@ export function NewHabitModal({ activeGoals, onClose, onCreated }: NewHabitModal
     setSelected((prev) =>
       prev.some((s) => s.key === item.key)
         ? prev.filter((s) => s.key !== item.key)
-        : [...prev, { key: item.key, label: item.label, priority: "medium" }]
+        : [...prev, { key: item.key, label: item.label, priority: "medium", targetDaysPerWeek: defaultDaysForKey(item.key) }]
     );
   };
 
@@ -122,9 +126,9 @@ export function NewHabitModal({ activeGoals, onClose, onCreated }: NewHabitModal
     const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
     const key = `custom.${slug || "signal"}`;
     if (!selected.some((s) => s.key === key)) {
-      setSelected((prev) => [...prev, { key, label: clean, priority: "medium", isCustom: true }]);
+      setSelected((prev) => [...prev, { key, label: clean, priority: "medium", targetDaysPerWeek: 7, isCustom: true }]);
     }
-    setCustomName("");
+    setCustomName('');
   };
 
   const handleSave = async () => {
@@ -145,6 +149,7 @@ export function NewHabitModal({ activeGoals, onClose, onCreated }: NewHabitModal
             key: s.key,
             weight: shares[s.key] || 25,
             direction: "higher_better",
+            targetDaysPerWeek: s.targetDaysPerWeek,
           })),
           newSignals: selected
             .filter((s) => s.isCustom)
@@ -338,8 +343,24 @@ export function NewHabitModal({ activeGoals, onClose, onCreated }: NewHabitModal
               >
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-medium text-[#F5E6C8] truncate">{sig.label}</p>
-                  <p className="text-[11px] font-mono text-[#8A8A94]">{shares[sig.key] || 0}%</p>
+                  <p className="text-[11px] font-mono text-[#8A8A94] tabular-nums">{shares[sig.key] || 0}%</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelected((prev) =>
+                      prev.map((x) =>
+                        x.key === sig.key
+                          ? { ...x, targetDaysPerWeek: x.targetDaysPerWeek >= 7 ? 1 : x.targetDaysPerWeek + 1 }
+                          : x
+                      )
+                    )
+                  }
+                  className="px-2 py-1 rounded-md bg-[#1C1D24] border border-white/[0.06] text-[11px] font-mono text-[#F5E6C8] tabular-nums cursor-pointer"
+                  title="Tap to change days per week"
+                >
+                  {sig.targetDaysPerWeek}d/wk
+                </button>
                 <div className="flex items-center gap-1">
                   {PRIORITIES.map((p) => (
                     <button

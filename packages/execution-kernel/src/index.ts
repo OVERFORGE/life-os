@@ -102,6 +102,8 @@ export {
   CANONICAL_SIGNAL_CATALOG,
   SIGNAL_CATALOG,
   getSignalDefinition,
+  getDefaultTargetDaysPerWeek,
+  resolveCanonicalSignalKey,
   normalizeCustomSignalKey,
   normalizeSignalWeights,
   normalizePressureScore100,

@@ -72,10 +72,11 @@ Return the full updated proposal as strict JSON supporting BOTH natures:
   "horizon": "1 Month" | "3 Months" | "6 Months" | "1 Year" | "Custom",
   "targetCompletionDate": "YYYY-MM-DD" | null,
   "definitionOfDone": "..." | null,
-  "signals": [ { "key": "...", "weight": 40, "direction": "higher_better" | "lower_better" } ],
-  "newSignals": [ { "label": "...", "inputType": "number" | "boolean" | "rating" | "duration", "categoryKey": "work" | "habits" | "physical" | "mental" | "sleep", "weight": 30 } ],
+  "signals": [ { "key": "physical.gym", "weight": 40, "direction": "higher_better", "targetDaysPerWeek": 4 } ],
+  "newSignals": [],
   "milestones": [ { "title": "...", "targetDate": "YYYY-MM-DD", "tasks": [ { "title": "...", "dueDate": "YYYY-MM-DD", "dueTime": "HH:MM", "estimatedMinutes": 45 } ] } ]
 }
+Preserve canonical signal keys (physical.gym, physical.steps, sleep.hours, mental.energy, etc.), use integer percentage weights summing to 100, and include targetDaysPerWeek (1-7) per signal.
 `;
         try {
             const res = await invokeLifeOSChat({ messages: [{ role: "user", content: mergePrompt }], temperature: 0, model });

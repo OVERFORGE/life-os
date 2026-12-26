@@ -1,20 +1,47 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import { Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, ChevronDown, X, Check } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, X } from "lucide-react";
 
 interface CustomDatePickerProps {
   value: string; // YYYY-MM-DD
   onChange: (val: string) => void;
   label?: string;
+  placeholder?: string;
+  size?: "sm" | "md";
   className?: string;
 }
 
-export function CustomDatePicker({ value, onChange, label, className = "" }: CustomDatePickerProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+interface PopoverCoords {
+  top: number;
+  left: number;
+  openUp: boolean;
+}
 
-  // Parse current value or fallback to today
+function computePopoverCoords(triggerEl: HTMLElement | null, popWidth: number, popHeight: number): PopoverCoords {
+  if (!triggerEl || typeof window === "undefined") return { top: 0, left: 0, openUp: false };
+  const rect = triggerEl.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - rect.bottom;
+  const openUp = spaceBelow < popHeight + 16 && rect.top > popHeight + 16;
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - popWidth - 12));
+  const top = openUp ? rect.top - 8 : rect.bottom + 6;
+  return { top, left, openUp };
+}
+
+export function CustomDatePicker({
+  value,
+  onChange,
+  label,
+  placeholder = "Select date",
+  size = "md",
+  className = "",
+}: CustomDatePickerProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [coords, setCoords] = useState<PopoverCoords>({ top: 0, left: 0, openUp: false });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
   const parseDate = (str: string) => {
     if (!str) return new Date();
     const [y, m, d] = str.split("-").map(Number);
@@ -22,381 +49,472 @@ export function CustomDatePicker({ value, onChange, label, className = "" }: Cus
     return new Date(y, m - 1, d);
   };
 
-  const selectedDate = value ? parseDate(value) : null;
-  const [viewDate, setViewDate] = useState<Date>(selectedDate || new Date());
+  const [viewDate, setViewDate] = useState<Date>(() => (value ? parseDate(value) : new Date()));
 
-  // Close on click outside
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    }
+  const reposition = useCallback(() => {
+    setCoords(computePopoverCoords(triggerRef.current, 280, 320));
+  }, []);
+
+  useLayoutEffect(() => {
     if (isOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
+      reposition();
+      if (value) setViewDate(parseDate(value));
     }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [isOpen]);
+  }, [isOpen, value, reposition]);
 
-  // Keep viewDate in sync when opened
   useEffect(() => {
-    if (isOpen && value) {
-      setViewDate(parseDate(value));
-    }
-  }, [isOpen, value]);
+    if (!isOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setIsOpen(false);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onEsc);
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onEsc);
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
+    };
+  }, [isOpen, reposition]);
 
   const viewYear = viewDate.getFullYear();
   const viewMonth = viewDate.getMonth();
-
-  const prevMonth = () => {
-    setViewDate(new Date(viewYear, viewMonth - 1, 1));
-  };
-
-  const nextMonth = () => {
-    setViewDate(new Date(viewYear, viewMonth + 1, 1));
-  };
-
   const monthNames = [
     "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December"
+    "July", "August", "September", "October", "November", "December",
   ];
-  const shortMonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const daysOfWeek = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-
-  // Days in month calculation
   const firstDayOfWeek = new Date(viewYear, viewMonth, 1).getDay();
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
 
-  const toIsoString = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  };
+  const toIso = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-  const handleSelectDay = (day: number) => {
-    const newDate = new Date(viewYear, viewMonth, day);
-    onChange(toIsoString(newDate));
-    setIsOpen(false);
-  };
+  const todayIso = toIso(new Date());
 
-  const setPreset = (preset: "today" | "tomorrow" | "weekend" | "next_week") => {
-    const d = new Date();
-    if (preset === "tomorrow") {
-      d.setDate(d.getDate() + 1);
-    } else if (preset === "weekend") {
-      const day = d.getDay();
-      const diff = day === 6 ? 7 : (6 - day);
-      d.setDate(d.getDate() + diff);
-    } else if (preset === "next_week") {
-      const day = d.getDay();
-      const diff = day === 0 ? 1 : (8 - day);
-      d.setDate(d.getDate() + diff);
-    }
-    onChange(toIsoString(d));
-    setIsOpen(false);
-  };
-
-  // Format label
   const getDisplayLabel = () => {
-    if (!value) return "Select date";
+    if (!value) return placeholder;
     const [y, m, d] = value.split("-").map(Number);
-    const today = new Date();
-    const isToday = today.getFullYear() === y && today.getMonth() === m - 1 && today.getDate() === d;
-    const tomorrow = new Date();
-    tomorrow.setDate(today.getDate() + 1);
-    const isTomorrow = tomorrow.getFullYear() === y && tomorrow.getMonth() === m - 1 && tomorrow.getDate() === d;
-
-    const shortFormatted = `${shortMonthNames[m - 1]} ${d}, ${y}`;
-    if (isToday) return `Today (${shortFormatted})`;
-    if (isTomorrow) return `Tomorrow (${shortFormatted})`;
-    return shortFormatted;
+    if (!y || !m || !d) return value;
+    const tmrw = new Date();
+    tmrw.setDate(tmrw.getDate() + 1);
+    const short = `${shortMonths[m - 1]} ${d}${y !== new Date().getFullYear() ? `, ${y}` : ""}`;
+    if (value === todayIso) return `Today · ${shortMonths[m - 1]} ${d}`;
+    if (value === toIso(tmrw)) return `Tomorrow · ${shortMonths[m - 1]} ${d}`;
+    return short;
   };
 
-  const todayIso = toIsoString(new Date());
+  const applyPreset = (offsetDays: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    onChange(toIso(d));
+    setIsOpen(false);
+  };
+
+  const isSm = size === "sm";
 
   return (
-    <div ref={containerRef} className={`relative flex flex-col gap-1.5 ${className}`}>
+    <div className={`relative flex flex-col gap-1 ${className}`}>
       {label && (
-        <span className="text-[10px] font-mono uppercase tracking-wider text-[#C5C2BA]/70">
+        <span className="text-[10px] font-mono uppercase tracking-wider text-[#8E8E98]">
           {label}
         </span>
       )}
 
-      {/* Trigger Button */}
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#17171A] border transition-all text-xs font-medium cursor-pointer ${
+        onClick={() => setIsOpen((v) => !v)}
+        className={`inline-flex items-center justify-between gap-2 bg-[#17171A] border transition-colors cursor-pointer tabular-nums ${
+          isSm ? "px-2.5 py-1.5 rounded-lg text-[11.5px]" : "px-3.5 py-2.5 rounded-xl text-xs"
+        } ${
           isOpen
-            ? "border-[#ffb86c] ring-1 ring-[#ffb86c]/30 text-[#F7F5F0]"
-            : "border-[#23242A] hover:border-[#ffb86c]/50 text-[#F7F5F0]"
+            ? "border-[#D98B2B]/60 text-[#F5E6C8]"
+            : "border-white/[0.08] hover:border-white/[0.16] text-[#F5E6C8]"
         }`}
       >
-        <div className="flex items-center gap-2.5 truncate">
-          <CalendarIcon className="w-4 h-4 text-[#ffb86c] shrink-0" />
-          <span className="truncate">{getDisplayLabel()}</span>
-        </div>
-        <ChevronDown className={`w-3.5 h-3.5 text-[#85827A] transition-transform ${isOpen ? "rotate-180" : ""}`} />
+        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+          <CalendarIcon className={`${isSm ? "w-3 h-3" : "w-3.5 h-3.5"} text-[#D98B2B] shrink-0`} />
+          <span className={`truncate ${value ? "text-[#F5E6C8]" : "text-[#7A7A84]"}`}>
+            {getDisplayLabel()}
+          </span>
+        </span>
+        <ChevronDown className={`${isSm ? "w-3 h-3" : "w-3.5 h-3.5"} text-[#7A7A84] shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`} />
       </button>
 
-      {/* Popover Dropdown */}
-      {isOpen && (
-        <div className="absolute top-[calc(100%+6px)] left-0 z-50 w-72 rounded-2xl bg-[#17171A] border border-[#23242A] p-3 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-          {/* Quick Presets */}
-          <div className="grid grid-cols-4 gap-1 pb-3 mb-3 border-b border-[#23242A]">
-            <button
-              type="button"
-              onClick={() => setPreset("today")}
-              className="px-2 py-1.5 rounded-lg text-[10px] font-mono bg-[#111113] hover:bg-[#ffb86c]/15 hover:text-[#ffb86c] text-[#C5C2BA] border border-[#23242A] transition cursor-pointer"
-            >
-              Today
-            </button>
-            <button
-              type="button"
-              onClick={() => setPreset("tomorrow")}
-              className="px-2 py-1.5 rounded-lg text-[10px] font-mono bg-[#111113] hover:bg-[#ffb86c]/15 hover:text-[#ffb86c] text-[#C5C2BA] border border-[#23242A] transition cursor-pointer"
-            >
-              Tmrw
-            </button>
-            <button
-              type="button"
-              onClick={() => setPreset("weekend")}
-              className="px-2 py-1.5 rounded-lg text-[10px] font-mono bg-[#111113] hover:bg-[#ffb86c]/15 hover:text-[#ffb86c] text-[#C5C2BA] border border-[#23242A] transition cursor-pointer"
-            >
-              Weekend
-            </button>
-            <button
-              type="button"
-              onClick={() => setPreset("next_week")}
-              className="px-2 py-1.5 rounded-lg text-[10px] font-mono bg-[#111113] hover:bg-[#ffb86c]/15 hover:text-[#ffb86c] text-[#C5C2BA] border border-[#23242A] transition cursor-pointer"
-            >
-              Next Wk
-            </button>
-          </div>
-
-          {/* Month Header */}
-          <div className="flex items-center justify-between mb-2 px-1">
-            <span className="text-xs font-bold font-mono text-[#F7F5F0]">
-              {monthNames[viewMonth]} {viewYear}
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={prevMonth}
-                className="w-6 h-6 rounded-lg bg-[#111113] hover:bg-[#23242A] text-[#85827A] hover:text-[#F7F5F0] flex items-center justify-center border border-[#23242A] transition cursor-pointer"
-              >
-                <ChevronLeft size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={nextMonth}
-                className="w-6 h-6 rounded-lg bg-[#111113] hover:bg-[#23242A] text-[#85827A] hover:text-[#F7F5F0] flex items-center justify-center border border-[#23242A] transition cursor-pointer"
-              >
-                <ChevronRight size={14} />
-              </button>
-            </div>
-          </div>
-
-          {/* Days of Week */}
-          <div className="grid grid-cols-7 gap-1 text-center mb-1">
-            {daysOfWeek.map((d) => (
-              <span key={d} className="text-[10px] font-mono text-[#85827A] py-1">
-                {d}
-              </span>
-            ))}
-          </div>
-
-          {/* Calendar Grid */}
-          <div className="grid grid-cols-7 gap-1">
-            {/* Blank leading days */}
-            {Array.from({ length: firstDayOfWeek }).map((_, i) => (
-              <div key={`blank-${i}`} className="w-8 h-8" />
-            ))}
-
-            {/* Days in Month */}
-            {Array.from({ length: daysInMonth }).map((_, i) => {
-              const day = i + 1;
-              const dateStr = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-              const isSelected = value === dateStr;
-              const isToday = todayIso === dateStr;
-
-              return (
+      {isOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{
+              position: "fixed",
+              top: coords.top,
+              left: coords.left,
+              transform: coords.openUp ? "translateY(-100%)" : undefined,
+              width: 280,
+              zIndex: 9999,
+            }}
+            className="rounded-2xl bg-[#17171A] border border-white/[0.09] p-3 shadow-2xl"
+          >
+            {/* Quick Presets */}
+            <div className="grid grid-cols-4 gap-1 pb-2.5 mb-2.5 border-b border-white/[0.06]">
+              {[
+                { label: "Today", days: 0 },
+                { label: "Tmrw", days: 1 },
+                { label: "+1 wk", days: 7 },
+                { label: "+1 mo", days: 30 },
+              ].map((p) => (
                 <button
-                  key={day}
+                  key={p.label}
                   type="button"
-                  onClick={() => handleSelectDay(day)}
-                  className={`w-8 h-8 rounded-lg text-xs font-mono transition-all flex items-center justify-center cursor-pointer ${
-                    isSelected
-                      ? "bg-[#ffb86c] text-[#492900] font-bold shadow-md"
-                      : isToday
-                      ? "bg-[#ffb86c]/15 text-[#ffb86c] border border-[#ffb86c]/40 font-semibold"
-                      : "text-[#C5C2BA] hover:bg-[#23242A] hover:text-[#F7F5F0]"
-                  }`}
+                  onClick={() => applyPreset(p.days)}
+                  className="py-1.5 rounded-lg text-[10.5px] font-medium bg-[#111113] hover:bg-[#D98B2B]/15 hover:text-[#D98B2B] text-[#B5B4AE] transition cursor-pointer"
                 >
-                  {day}
+                  {p.label}
                 </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+              ))}
+            </div>
+
+            {/* Month Navigation */}
+            <div className="flex items-center justify-between mb-2 px-1">
+              <span className="text-xs font-semibold text-[#F5E6C8]">
+                {monthNames[viewMonth]} {viewYear}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setViewDate(new Date(viewYear, viewMonth - 1, 1))}
+                  className="w-6 h-6 rounded-lg bg-[#111113] hover:bg-[#23242A] text-[#9A9AA4] hover:text-[#F5E6C8] flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewDate(new Date(viewYear, viewMonth + 1, 1))}
+                  className="w-6 h-6 rounded-lg bg-[#111113] hover:bg-[#23242A] text-[#9A9AA4] hover:text-[#F5E6C8] flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Weekday Header */}
+            <div className="grid grid-cols-7 gap-1 text-center mb-1">
+              {daysOfWeek.map((d) => (
+                <span key={d} className="text-[10px] font-medium text-[#71717A] py-0.5">
+                  {d}
+                </span>
+              ))}
+            </div>
+
+            {/* Days Grid */}
+            <div className="grid grid-cols-7 gap-1">
+              {Array.from({ length: firstDayOfWeek }).map((_, i) => (
+                <div key={`b-${i}`} className="h-8" />
+              ))}
+              {Array.from({ length: daysInMonth }).map((_, i) => {
+                const day = i + 1;
+                const ds = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+                const selected = value === ds;
+                const isToday = ds === todayIso;
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => {
+                      onChange(ds);
+                      setIsOpen(false);
+                    }}
+                    className={`h-8 rounded-lg text-xs tabular-nums transition flex items-center justify-center cursor-pointer ${
+                      selected
+                        ? "bg-[#D98B2B] text-[#111113] font-bold"
+                        : isToday
+                          ? "bg-[#D98B2B]/14 text-[#D98B2B] font-semibold"
+                          : "text-[#C5C2BA] hover:bg-[#23242A] hover:text-[#F5E6C8]"
+                    }`}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+
+            {value && (
+              <div className="mt-2.5 pt-2 border-t border-white/[0.06] flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange("");
+                    setIsOpen(false);
+                  }}
+                  className="text-[11px] text-[#8A8A94] hover:text-[#F5E6C8] cursor-pointer"
+                >
+                  Clear date
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
 
 interface CustomTimePickerProps {
-  value: string; // HH:mm or empty
+  value: string; // HH:mm 24h or empty
   onChange: (val: string) => void;
   label?: string;
+  placeholder?: string;
+  size?: "sm" | "md";
   className?: string;
 }
 
-export function CustomTimePicker({ value, onChange, label, className = "" }: CustomTimePickerProps) {
+const HOURS_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const MINUTES_STEP = ["00", "15", "30", "45"];
+
+export function CustomTimePicker({
+  value,
+  onChange,
+  label,
+  placeholder = "Time",
+  size = "md",
+  className = "",
+}: CustomTimePickerProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<PopoverCoords>({ top: 0, left: 0, openUp: false });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
-  // Close on click outside
+  const parsed = (() => {
+    if (!value || !value.includes(":")) return { hour12: 9, minute: "00", period: "AM" as "AM" | "PM" };
+    const [hStr, mStr] = value.split(":");
+    const h24 = Math.min(23, Math.max(0, parseInt(hStr, 10) || 0));
+    const period: "AM" | "PM" = h24 >= 12 ? "PM" : "AM";
+    const hour12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const min = String(Math.min(59, Math.max(0, parseInt(mStr, 10) || 0))).padStart(2, "0");
+    return { hour12, minute: min, period };
+  })();
+
+  const emit = (hour12: number, minute: string, period: "AM" | "PM") => {
+    let h24 = hour12 % 12;
+    if (period === "PM") h24 += 12;
+    onChange(`${String(h24).padStart(2, "0")}:${minute}`);
+  };
+
+  const reposition = useCallback(() => {
+    setCoords(computePopoverCoords(triggerRef.current, 260, 290));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (isOpen) reposition();
+  }, [isOpen, reposition]);
+
   useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-    if (isOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [isOpen]);
+    if (!isOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setIsOpen(false);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onEsc);
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onEsc);
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
+    };
+  }, [isOpen, reposition]);
 
-  const QUICK_TIMES = [
-    { label: "09:00 AM", val: "09:00" },
-    { label: "12:00 PM", val: "12:00" },
-    { label: "02:00 PM", val: "14:00" },
-    { label: "04:30 PM", val: "16:30" },
-    { label: "06:00 PM", val: "18:00" },
-    { label: "09:00 PM", val: "21:00" },
-  ];
-
-  const formatDisplayTime = (t: string) => {
-    if (!t) return "No time set";
-    const [hStr, mStr] = t.split(":");
-    const h = parseInt(hStr, 10);
-    const m = mStr || "00";
-    if (isNaN(h)) return t;
-    const period = h >= 12 ? "PM" : "AM";
-    const displayH = h % 12 === 0 ? 12 : h % 12;
-    return `${displayH}:${m} ${period}`;
+  const formatDisplay = (t: string) => {
+    if (!t || !t.includes(":")) return placeholder;
+    return `${parsed.hour12}:${parsed.minute} ${parsed.period}`;
   };
 
-  const handleSelectTime = (t: string) => {
-    onChange(t);
-    setIsOpen(false);
-  };
+  const isSm = size === "sm";
 
   return (
-    <div ref={containerRef} className={`relative flex flex-col gap-1.5 ${className}`}>
+    <div className={`relative flex flex-col gap-1 ${className}`}>
       {label && (
-        <span className="text-[10px] font-mono uppercase tracking-wider text-[#C5C2BA]/70">
+        <span className="text-[10px] font-mono uppercase tracking-wider text-[#8E8E98]">
           {label}
         </span>
       )}
 
-      {/* Trigger Button */}
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#17171A] border transition-all text-xs font-medium cursor-pointer ${
+        onClick={() => setIsOpen((v) => !v)}
+        className={`inline-flex items-center justify-between gap-2 bg-[#17171A] border transition-colors cursor-pointer tabular-nums ${
+          isSm ? "px-2.5 py-1.5 rounded-lg text-[11.5px]" : "px-3.5 py-2.5 rounded-xl text-xs"
+        } ${
           isOpen
-            ? "border-[#ffb86c] ring-1 ring-[#ffb86c]/30 text-[#F7F5F0]"
-            : "border-[#23242A] hover:border-[#ffb86c]/50 text-[#F7F5F0]"
+            ? "border-[#D98B2B]/60 text-[#F5E6C8]"
+            : "border-white/[0.08] hover:border-white/[0.16] text-[#F5E6C8]"
         }`}
       >
-        <div className="flex items-center gap-2.5 truncate">
-          <Clock className={`w-4 h-4 shrink-0 ${value ? "text-[#ffb86c]" : "text-[#85827A]"}`} />
-          <span className={value ? "text-[#F7F5F0]" : "text-[#85827A]"}>
-            {formatDisplayTime(value)}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {value && (
-            <button
-              type="button"
-              onClick={(e) => {
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <Clock className={`${isSm ? "w-3 h-3" : "w-3.5 h-3.5"} ${value ? "text-[#D98B2B]" : "text-[#7A7A84]"} shrink-0`} />
+          <span className={value ? "text-[#F5E6C8]" : "text-[#7A7A84]"}>{formatDisplay(value)}</span>
+        </span>
+        {value ? (
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange("");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
                 e.stopPropagation();
                 onChange("");
-              }}
-              className="text-[#85827A] hover:text-rose-400 p-0.5 transition cursor-pointer"
-            >
-              <X size={13} />
-            </button>
-          )}
-          <ChevronDown className={`w-3.5 h-3.5 text-[#85827A] transition-transform ${isOpen ? "rotate-180" : ""}`} />
-        </div>
+              }
+            }}
+            className="text-[#7A7A84] hover:text-rose-400 cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </span>
+        ) : (
+          <ChevronDown className={`${isSm ? "w-3 h-3" : "w-3.5 h-3.5"} text-[#7A7A84] shrink-0`} />
+        )}
       </button>
 
-      {/* Popover Dropdown */}
-      {isOpen && (
-        <div className="absolute top-[calc(100%+6px)] left-0 z-50 w-64 rounded-2xl bg-[#17171A] border border-[#23242A] p-3 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-          <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#23242A]">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-[#85827A]">
-              Quick Time Slots
-            </span>
-            {value && (
+      {isOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{
+              position: "fixed",
+              top: coords.top,
+              left: coords.left,
+              transform: coords.openUp ? "translateY(-100%)" : undefined,
+              width: 260,
+              zIndex: 9999,
+            }}
+            className="rounded-2xl bg-[#17171A] border border-white/[0.09] p-3 shadow-2xl flex flex-col gap-3"
+          >
+            {/* Header + AM/PM Toggle */}
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-[#F5E6C8] tabular-nums">
+                {value ? `${parsed.hour12}:${parsed.minute} ${parsed.period}` : "Pick time"}
+              </span>
+              <div className="flex items-center gap-0.5 bg-[#111113] rounded-lg p-0.5 border border-white/[0.06]">
+                {(["AM", "PM"] as const).map((per) => (
+                  <button
+                    key={per}
+                    type="button"
+                    onClick={() => emit(parsed.hour12, parsed.minute, per)}
+                    className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                      parsed.period === per ? "bg-[#D98B2B] text-[#111113]" : "text-[#8A8A94] hover:text-[#F5E6C8]"
+                    }`}
+                  >
+                    {per}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Hours 1-12 Grid */}
+            <div>
+              <span className="text-[10px] font-medium text-[#71717A] block mb-1.5">Hour</span>
+              <div className="grid grid-cols-6 gap-1">
+                {HOURS_12.map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => emit(h, parsed.minute, parsed.period)}
+                    className={`h-8 rounded-lg text-xs tabular-nums transition cursor-pointer ${
+                      parsed.hour12 === h && value
+                        ? "bg-[#D98B2B] text-[#111113] font-bold"
+                        : "bg-[#111113] text-[#C5C2BA] hover:bg-[#23242A] hover:text-[#F5E6C8]"
+                    }`}
+                  >
+                    {h}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Minute Step Grid */}
+            <div>
+              <span className="text-[10px] font-medium text-[#71717A] block mb-1.5">Minute</span>
+              <div className="grid grid-cols-4 gap-1">
+                {MINUTES_STEP.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => emit(parsed.hour12, m, parsed.period)}
+                    className={`h-8 rounded-lg text-xs tabular-nums transition cursor-pointer ${
+                      parsed.minute === m && value
+                        ? "bg-[#D98B2B]/20 text-[#D98B2B] font-semibold border border-[#D98B2B]/40"
+                        : "bg-[#111113] text-[#C5C2BA] hover:bg-[#23242A] hover:text-[#F5E6C8]"
+                    }`}
+                  >
+                    :{m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick Presets */}
+            <div className="grid grid-cols-3 gap-1 pt-2 border-t border-white/[0.06]">
+              {[
+                { label: "9:00 AM", v: "09:00" },
+                { label: "2:00 PM", v: "14:00" },
+                { label: "7:00 PM", v: "19:00" },
+              ].map((p) => (
+                <button
+                  key={p.v}
+                  type="button"
+                  onClick={() => {
+                    onChange(p.v);
+                    setIsOpen(false);
+                  }}
+                  className="py-1.5 rounded-lg text-[10.5px] tabular-nums bg-[#111113] text-[#9A9AA4] hover:text-[#D98B2B] hover:bg-[#D98B2B]/12 transition cursor-pointer"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
               <button
                 type="button"
-                onClick={() => handleSelectTime("")}
-                className="text-[10px] font-mono text-rose-400 hover:text-rose-300 transition cursor-pointer"
+                onClick={() => {
+                  onChange("");
+                  setIsOpen(false);
+                }}
+                className="text-[11px] text-[#8A8A94] hover:text-[#F5E6C8] cursor-pointer"
               >
-                Clear Time
+                Clear
               </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5">
-            {QUICK_TIMES.map((qt) => {
-              const isSelected = value === qt.val;
-              return (
-                <button
-                  key={qt.val}
-                  type="button"
-                  onClick={() => handleSelectTime(qt.val)}
-                  className={`py-2 px-3 rounded-xl text-xs font-mono transition-all text-center border cursor-pointer ${
-                    isSelected
-                      ? "bg-[#ffb86c] border-[#ffb86c] text-[#492900] font-bold shadow-md"
-                      : "bg-[#111113] border-[#23242A] text-[#C5C2BA] hover:bg-[#23242A] hover:text-[#F7F5F0]"
-                  }`}
-                >
-                  {qt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Custom Time Manual Input */}
-          <div className="mt-3 pt-2.5 border-t border-[#23242A]">
-            <label className="text-[10px] font-mono uppercase tracking-wider text-[#85827A] block mb-1.5">
-              Custom Time (24h)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                placeholder="e.g. 15:30"
-                value={value}
-                onChange={(e) => onChange(e.target.value)}
-                className="flex-1 bg-[#111113] border border-[#23242A] rounded-xl px-3 py-1.5 text-xs font-mono text-[#F7F5F0] outline-none focus:border-[#ffb86c]"
-              />
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                className="px-3 py-1.5 rounded-xl bg-[#ffb86c]/15 border border-[#ffb86c]/30 text-[#ffb86c] text-xs font-mono hover:bg-[#ffb86c]/25 transition cursor-pointer"
+                className="px-3 py-1 rounded-lg bg-[#D98B2B] text-[#111113] text-xs font-semibold cursor-pointer"
               >
                 Done
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -180,7 +180,7 @@ export default function GoalDetailScreen() {
     ? milestones.length > 0
       ? Math.round((milestones.filter((m) => m.completed).length / milestones.length) * 100)
       : Math.min(100, Math.max(0, Math.round(stats?.deliverableProgressPercent ?? goal.deliverableProgressPercent ?? 0)))
-    : Math.min(100, Math.max(0, Math.round(stats?.currentScore ?? 0)));
+    : Math.min(100, Math.max(0, Math.round(data.consistencyPercent ?? stats?.currentScore ?? 0)));
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
@@ -309,19 +309,26 @@ export default function GoalDetailScreen() {
             )}
           </View>
         ) : (
-          /* Supporting Habit: Weighted Signals */
+          /* Supporting Habit: Weighted Signals with Fair 14-Day Progress */
           <View style={{ gap: 10 }}>
-            <Text style={styles.sectionEyebrow}>TRACKED SIGNALS ({signals.length})</Text>
-            {signals.length === 0 ? (
+            <Text style={styles.sectionEyebrow}>
+              TRACKED SIGNALS ({Array.isArray(data.signalBreakdown) ? data.signalBreakdown.length : signals.length})
+            </Text>
+            {(Array.isArray(data.signalBreakdown) && data.signalBreakdown.length > 0 ? data.signalBreakdown : signals).length === 0 ? (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyText}>No signals linked yet. Ask Aven to attach 2–4 signals to track this habit.</Text>
               </View>
             ) : (
-              signals.map((sig: any) => (
+              (Array.isArray(data.signalBreakdown) && data.signalBreakdown.length > 0 ? data.signalBreakdown : signals).map((sig: any) => (
                 <View key={sig.key} style={styles.signalCard}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.signalTitle}>{getSignalLabel(sig.key)}</Text>
-                    <Text style={styles.signalKey}>{sig.direction === 'lower_better' ? 'Lower is better' : 'Higher is better'}</Text>
+                    <Text style={styles.signalTitle}>{sig.label || getSignalLabel(sig.key)}</Text>
+                    <Text style={styles.signalKey}>
+                      {sig.targetDaysPerWeek ? `${sig.targetDaysPerWeek}d/wk` : '7d/wk'}
+                      {typeof sig.hitDays14d === 'number' && typeof sig.expectedDays14d === 'number'
+                        ? ` · ${sig.hitDays14d}/${sig.expectedDays14d} (${sig.adherencePercent ?? 0}%)`
+                        : ''}
+                    </Text>
                   </View>
                   <View style={styles.weightBadge}>
                     <Text style={styles.weightText}>{sig.weight}%</Text>

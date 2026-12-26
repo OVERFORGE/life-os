@@ -102,8 +102,12 @@ interface DraftSignal {
   key: string;
   label: string;
   priority: 'low' | 'medium' | 'high';
+  targetDaysPerWeek: number;
   isCustom?: boolean;
 }
+
+const defaultDaysForKey = (key: string) =>
+  key === 'physical.gym' ? 4 : key === 'physical.steps' || key.startsWith('work.') || key.startsWith('intellect.') ? 5 : 7;
 
 type PickerTarget =
   | { kind: 'goal_date' }
@@ -245,7 +249,7 @@ export default function NewGoalOrHabitScreen() {
       if (prev.some((s) => s.key === item.key)) {
         return prev.filter((s) => s.key !== item.key);
       }
-      return [...prev, { key: item.key, label: item.label, priority: 'medium' }];
+      return [...prev, { key: item.key, label: item.label, priority: 'medium', targetDaysPerWeek: defaultDaysForKey(item.key) }];
     });
   };
 
@@ -255,7 +259,7 @@ export default function NewGoalOrHabitScreen() {
     const slug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     const key = `custom.${slug || 'signal'}`;
     if (!selectedSignals.some((s) => s.key === key)) {
-      setSelectedSignals((prev) => [...prev, { key, label: cleanLabel, priority: 'medium', isCustom: true }]);
+      setSelectedSignals((prev) => [...prev, { key, label: cleanLabel, priority: 'medium', targetDaysPerWeek: 7, isCustom: true }]);
     }
     setCustomSignalName('');
   };
@@ -304,6 +308,7 @@ export default function NewGoalOrHabitScreen() {
                 key: s.key,
                 weight: weightShares[s.key] || 25,
                 direction: 'higher_better',
+                targetDaysPerWeek: s.targetDaysPerWeek,
               })),
               newSignals: selectedSignals
                 .filter((s) => s.isCustom)
@@ -603,6 +608,20 @@ export default function NewGoalOrHabitScreen() {
                         <Text style={styles.sigLabel}>{sig.label}</Text>
                         <Text style={styles.sigPct}>{weightShares[sig.key] || 0}% weight</Text>
                       </View>
+                      <TouchableOpacity
+                        onPress={() =>
+                          setSelectedSignals((prev) =>
+                            prev.map((x) =>
+                              x.key === sig.key
+                                ? { ...x, targetDaysPerWeek: x.targetDaysPerWeek >= 7 ? 1 : x.targetDaysPerWeek + 1 }
+                                : x
+                            )
+                          )
+                        }
+                        style={styles.prioBtn}
+                      >
+                        <Text style={[styles.prioText, { color: '#F5E6C8' }]}>{sig.targetDaysPerWeek}d/wk</Text>
+                      </TouchableOpacity>
                       <View style={styles.prioRow}>
                         {PRIORITY_LEVELS.map((p) => {
                           const active = sig.priority === p.id;
