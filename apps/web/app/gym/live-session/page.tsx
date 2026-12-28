@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm, appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, useLayoutEffect, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -103,16 +105,18 @@ function LiveSessionInner() {
     }
   };
 
-  const checkPersistedSession = (routinesData: any[]) => {
+  const checkPersistedSession = async (routinesData: any[]) => {
     try {
       const draftStr = localStorage.getItem(PERSIST_KEY);
       if (draftStr) {
         const draft = JSON.parse(draftStr);
-        if (
-          confirm(
-            `Resume your active session for ${draft.selectedDay?.dayName || "Workout"}?`
-          )
-        ) {
+        const ok = await appConfirm({
+          title: "Resume workout?",
+          description: `Continue your session for ${draft.selectedDay?.dayName || "Workout"}?`,
+          confirmLabel: "Resume",
+          tone: "amber",
+        });
+        if (ok) {
           setSelectedRoutine(draft.selectedRoutine);
           setSelectedDay(draft.selectedDay);
           setLogs(draft.logs || {});
@@ -306,10 +310,10 @@ function LiveSessionInner() {
           const data = await res.json();
           handleSaveExNote(activeUploadExIdx, "imageUrl", data.url);
         } else {
-          alert("Could not upload image.");
+          appNotify({ title: "Upload failed", message: "Could not upload image.", tone: "error" });
         }
       } catch {
-        alert("Image upload requires an internet connection.");
+        appNotify({ title: "Offline", message: "Image upload requires an internet connection.", tone: "error" });
       } finally {
         setLoading(false);
         if (fileInputRef.current) fileInputRef.current.value = "";
@@ -372,7 +376,7 @@ function LiveSessionInner() {
         localStorage.removeItem(PERSIST_KEY);
         router.push("/vitals?view=gym");
       } else {
-        alert(res.error || "Failed to save workout session.");
+        appNotify({ title: "Couldn't save workout", message: res.error || "Please try again.", tone: "error" });
         setActive(true);
       }
     } finally {
@@ -401,9 +405,15 @@ function LiveSessionInner() {
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               if (active) {
-                if (confirm("Pause workout? Your progress is saved locally.")) {
+                const ok = await appConfirm({
+                  title: "Pause workout?",
+                  description: "Your progress is saved locally.",
+                  confirmLabel: "Pause",
+                  tone: "amber",
+                });
+                if (ok) {
                   router.push("/vitals?view=gym");
                 }
               } else {

@@ -23,6 +23,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react-native';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import {
@@ -87,6 +88,7 @@ function isCurrentWeek(monday: Date) {
 }
 
 export default function GymHub({ embedded = false }: { embedded?: boolean } = {}) {
+  const { confirm } = useConfirm();
   const router = useRouter();
   const [gyms, setGyms] = useState<any[]>([]);
   const [routines, setRoutines] = useState<any[]>([]);
@@ -142,61 +144,55 @@ export default function GymHub({ embedded = false }: { embedded?: boolean } = {}
     }
   }, [routines, selectedRoutineId]);
 
-  const deleteRoutine = (id: string) => {
-    Alert.alert('Delete Routine', 'Remove this routine?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            const res = await fetchWithAuth(`/gym/routines/${id}`, { method: 'DELETE' });
-            if (res.ok) void loadGymData();
-            else Alert.alert('Error', 'Failed to delete routine.');
-          } catch {
-            Alert.alert('Error', 'Network failed.');
-          }
-        },
-      },
-    ]);
+  const deleteRoutine = async (id: string) => {
+    const ok = await confirm({
+      title: 'Delete routine?',
+      description: 'Remove this routine from your list?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await fetchWithAuth(`/gym/routines/${id}`, { method: 'DELETE' });
+      if (res.ok) void loadGymData();
+      else Alert.alert('Error', 'Failed to delete routine.');
+    } catch {
+      Alert.alert('Error', 'Network failed.');
+    }
   };
 
-  const deleteGym = (id: string) => {
-    Alert.alert('Delete Gym', 'Remove this gym environment?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            const res = await fetchWithAuth(`/gym/inventory/${id}`, { method: 'DELETE' });
-            if (res.ok) void loadGymData();
-            else Alert.alert('Error', 'Failed to delete gym.');
-          } catch {
-            Alert.alert('Error', 'Network failed.');
-          }
-        },
-      },
-    ]);
+  const deleteGym = async (id: string) => {
+    const ok = await confirm({
+      title: 'Delete gym?',
+      description: 'Remove this gym environment?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await fetchWithAuth(`/gym/inventory/${id}`, { method: 'DELETE' });
+      if (res.ok) void loadGymData();
+      else Alert.alert('Error', 'Failed to delete gym.');
+    } catch {
+      Alert.alert('Error', 'Network failed.');
+    }
   };
 
-  const deleteSession = (id: string) => {
-    Alert.alert('Delete Session', 'Remove this logged workout?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            const res = await fetchWithAuth(`/gym/session/${id}`, { method: 'DELETE' });
-            if (res.ok) void loadGymData();
-            else Alert.alert('Error', 'Failed to delete session.');
-          } catch {
-            Alert.alert('Error', 'Network failed.');
-          }
-        },
-      },
-    ]);
+  const deleteSession = async (id: string) => {
+    const ok = await confirm({
+      title: 'Delete workout?',
+      description: 'Remove this logged workout?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await fetchWithAuth(`/gym/session/${id}`, { method: 'DELETE' });
+      if (res.ok) void loadGymData();
+      else Alert.alert('Error', 'Failed to delete session.');
+    } catch {
+      Alert.alert('Error', 'Network failed.');
+    }
   };
 
   const weeklyGroups = groupSessionsByWeek(sessions);

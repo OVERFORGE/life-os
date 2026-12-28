@@ -2399,8 +2399,13 @@ ${bodyText.slice(0, 4000)}`;
         }
       }
 
-      case "context.system.search_web":
-        throw new Error("Web search is not yet connected. Please configure a search provider in Settings > Connections.");
+      case "context.system.search_web": {
+        const { WebResearchService } = await import("../../research/WebResearchService");
+        const query = String(parameters?.query || "").trim();
+        return await WebResearchService.getInstance().search(userId || "anon", query, {
+          maxResults: typeof parameters?.maxResults === "number" ? parameters.maxResults : 5,
+        });
+      }
 
       case "productivity.storage.list_files": {
         const fs = require("fs");

@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -98,7 +100,13 @@ export default function DevicesPage() {
   };
 
   const revokeAllOthers = async () => {
-    if (!confirm("Sign out all other devices? You'll stay signed in on this device.")) return;
+    const ok = await appConfirm({
+      title: "Sign out other devices?",
+      description: "You'll stay signed in on this device.",
+      confirmLabel: "Sign out all",
+      tone: "danger",
+    });
+    if (!ok) return;
     setRevokingAll(true);
     try {
       await fetch("/api/sessions/all", {

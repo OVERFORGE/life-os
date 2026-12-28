@@ -1,5 +1,7 @@
 "use client";
 
+import { appNotify } from "@/components/ui/ConfirmDialog";
+
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -103,10 +105,10 @@ export default function NewTaskPage() {
       if (res.ok) {
         router.push("/tasks");
       } else {
-        alert("Failed to create task.");
+        appNotify({ title: "Couldn't create task", tone: "error" });
       }
     } catch (e) {
-      alert("Network error creating task.");
+      appNotify({ title: "Network error", message: "Could not create task.", tone: "error" });
     } finally {
       setLoading(false);
     }

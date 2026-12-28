@@ -1310,6 +1310,41 @@ export class LifeOSOrchestrationGraph {
 
         let plan: any = null;
         req.onEvent?.({ type: "status", status: "planning", message: "Planning next steps..." });
+        const recentHistory = (state.loadedState?.recentMessages || [])
+          .slice(-8)
+          .map((m: any) => ({ role: m.role, content: String(m.content || "").slice(0, 400) }));
+        let pendingProposals: any[] = [];
+        try {
+          if (mongoose.connection?.readyState === 1) {
+            const [{ GoalProposal }, { TaskBatchProposal }] = await Promise.all([
+              import("../../server/db/models/GoalProposal"),
+              import("../../server/db/models/TaskBatchProposal"),
+            ]);
+            const [gp, tbp]: any = await Promise.all([
+              GoalProposal.findOne({ userId: req.userId, status: "pending" }).sort({ createdAt: -1 }).lean().catch(() => null),
+              TaskBatchProposal.findOne({ userId: req.userId, status: "pending" }).sort({ createdAt: -1 }).lean().catch(() => null),
+            ]);
+            if (gp) {
+              pendingProposals.push({
+                kind: "goal_proposal",
+                proposalId: String(gp._id),
+                title: gp.proposal?.title,
+                nature: gp.proposal?.nature,
+              });
+            }
+            if (tbp) {
+              pendingProposals.push({
+                kind: "task_batch_proposal",
+                batchId: String(tbp._id),
+                title: tbp.title,
+                taskCount: Array.isArray(tbp.tasks) ? tbp.tasks.length : 0,
+              });
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+
         try {
           const planner = new DynamicWorkflowPlanner({
             llmClient: {
@@ -1335,6 +1370,8 @@ export class LifeOSOrchestrationGraph {
               referenceTimeMs: req.referenceTimeMs,
               lifeContext: state.lifeContext,
               tailoredContext: state.tailoredContext?.serializedContext,
+              recentHistory,
+              pendingProposals,
             },
           });
         } catch (planErr: any) {

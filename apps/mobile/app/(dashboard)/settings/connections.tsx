@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { darkTheme } from '@life-os/design-system';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 
 const MONO_FONT = Platform.select({
@@ -151,32 +152,31 @@ export default function ConnectionsSettingsScreen() {
     }
   };
 
-  const handleDisconnect = (providerId: string, displayName: string) => {
-    Alert.alert(`Disconnect ${displayName}?`, 'Aven will stop syncing data from this service.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Disconnect',
-        style: 'destructive',
-        onPress: async () => {
-          setActionLoading(providerId);
-          try {
-            const res = await fetchWithAuth(`/connections/${encodeURIComponent(providerId)}`, {
-              method: 'DELETE',
-            });
-            if (res.ok) {
-              setSelectedItem(null);
-              await loadConnections();
-            } else {
-              Alert.alert('Error', 'Failed to disconnect');
-            }
-          } catch {
-            Alert.alert('Error', 'Network request failed');
-          } finally {
-            setActionLoading(null);
-          }
-        },
-      },
-    ]);
+  const { confirm } = useConfirm();
+  const handleDisconnect = async (providerId: string, displayName: string) => {
+    const ok = await confirm({
+      title: `Disconnect ${displayName}?`,
+      description: 'Aven will stop syncing data from this service.',
+      confirmLabel: 'Disconnect',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setActionLoading(providerId);
+    try {
+      const res = await fetchWithAuth(`/connections/${encodeURIComponent(providerId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setSelectedItem(null);
+        await loadConnections();
+      } else {
+        Alert.alert('Error', 'Failed to disconnect');
+      }
+    } catch {
+      Alert.alert('Error', 'Network request failed');
+    } finally {
+      setActionLoading(null);
+    }
   };
 
   const renderIcon = (iconName: string, color: string) => {

@@ -44,7 +44,7 @@ export class DynamicWorkflowPlanner {
       throw createAbortError();
     }
 
-    // 1. If LLM client is available, attempt dynamic LLM planning
+    // 1. If LLM client is available, attempt dynamic LLM planning (with 1 schema-repair retry)
     if (this.llmClient) {
       try {
         const plan = await this.planWithLLM(userRequest, goal, context, signal);
@@ -52,10 +52,30 @@ export class DynamicWorkflowPlanner {
         if (validation.valid && validation.normalizedPlan) {
           return validation.normalizedPlan;
         }
+        console.warn("[DynamicWorkflowPlanner] Plan attempt #1 invalid, repairing:", validation.reason);
+        const repairPrompt = `Your previous WorkflowExecutionPlan JSON failed validation: "${validation.reason}".
+Original Objective: "${goal}"
+User Request: "${userRequest}"
+Previous Plan: ${JSON.stringify(plan)}
+
+Return ONLY the corrected, strictly valid JSON WorkflowExecutionPlan object with no markdown fences.`;
+        const repairedRaw = await this.llmClient.complete(repairPrompt, signal);
+        const cleanedRepair = cleanLLMResponse(repairedRaw);
+        const rStart = cleanedRepair.indexOf("{");
+        const rEnd = cleanedRepair.lastIndexOf("}");
+        if (rStart !== -1 && rEnd > rStart) {
+          const repairedPlan = JSON.parse(cleanedRepair.slice(rStart, rEnd + 1)) as WorkflowExecutionPlan;
+          const repairValidation = PlanValidator.validate(repairedPlan, this.registry);
+          if (repairValidation.valid && repairValidation.normalizedPlan) {
+            return repairValidation.normalizedPlan;
+          }
+          console.warn("[DynamicWorkflowPlanner] Plan repair failed:", repairValidation.reason);
+        }
       } catch (err) {
         if (isAbortError(err) || signal?.aborted) {
           throw createAbortError();
         }
+        console.warn("[DynamicWorkflowPlanner] LLM planning error:", (err as any)?.message || err);
         // Fall through to fallback or fail-closed
       }
     }
@@ -251,6 +271,10 @@ Produce a strictly valid JSON WorkflowExecutionPlan for the REMAINING steps only
   ): string {
     const catalogSummary = capabilities.map((c) => {
       const isRead = c.operationKind === "READ";
+      const includeFullSchema =
+        isRead ||
+        c.capabilityURN === "propose_goal" ||
+        c.capabilityURN === "revise_goal_proposal";
       const req = Array.isArray(c.parametersSchema?.required) ? c.parametersSchema.required : undefined;
       const keys = c.parametersSchema?.properties ? Object.keys(c.parametersSchema.properties) : undefined;
       return {
@@ -259,7 +283,7 @@ Produce a strictly valid JSON WorkflowExecutionPlan for the REMAINING steps only
         domain: c.contextDomain,
         op: c.operationKind || "ACTION",
         desc: c.description,
-        params: isRead
+        params: includeFullSchema
           ? c.parametersSchema
           : {
             required: c.parametersSchema?.required,
@@ -277,6 +301,15 @@ Produce a strictly valid JSON WorkflowExecutionPlan for the REMAINING steps only
       typeof context?.tailoredContext === "string" && context.tailoredContext.trim().length > 0
         ? context.tailoredContext.trim()
         : undefined;
+    const recentHistoryText = Array.isArray(context?.recentHistory) && context.recentHistory.length > 0
+      ? context.recentHistory
+          .slice(-8)
+          .map((m: any) => `${m.role === "assistant" ? "Aven" : "User"}: ${String(m.content || "").split("\n").join(" ").trim().slice(0, 320)}`)
+          .join("\n")
+      : undefined;
+    const pendingDraftsText = Array.isArray(context?.pendingProposals) && context.pendingProposals.length > 0
+      ? JSON.stringify(context.pendingProposals)
+      : undefined;
 
     return `You are Aven's Sovereign Workflow Planner.
 Generate a strictly validated JSON WorkflowExecutionPlan for the user's objective.
@@ -284,6 +317,8 @@ Generate a strictly validated JSON WorkflowExecutionPlan for the user's objectiv
 Goal: "${goal}"
 User Request: "${userRequest}"
 User Temporal Context: ${JSON.stringify(temporalContext)}
+${recentHistoryText ? `\nRecent Conversation Turns (resolve anaphora like "them", "add them", "the rest", "skip tonight"):\n${recentHistoryText}\n` : ""}
+${pendingDraftsText ? `\nActive Pending Drafts in MongoDB:\n${pendingDraftsText}\n` : ""}
 ${tailoredContext ? `\nTailored LifeOS World Context:\n${tailoredContext}\n` : ""}
 Available Capabilities:
 ${JSON.stringify(catalogSummary)}
@@ -308,6 +343,7 @@ Strict Requirements:
 3. For READ queries across independent LifeOS or external sources (including "lifeos.memory.search" alongside "lifeos.tasks.query", "lifeos.goals.query", "lifeos.schedule.query_occurrences", or "lifeos.daily_logs.query_range"), run independent read steps in parallel (empty dependsOn: []) and add a final "synthesis" step (capabilityURN: "synthesis", actionType: "synthesis") whose dependsOn lists those read stepIds.
 4. For internal LifeOS READ capabilities (source INTERNAL_ADAPTER), resolve relative dates ("today", "last 7 days") into exact YYYY-MM-DD strings using User Temporal Context.
 5. Use "$ref:stepId.property" for parameters derived from upstream step outputs.
+6. When the user wants to research a topic AND create/propose a goal or habit plan, run "lifeos.research.web_search", "lifeos.goals.query", and "lifeos.planning.find_capacity_slots" in parallel first, then run "propose_goal" with dependsOn listing those read steps. Do NOT place a separate "synthesis" step before or after "propose_goal" — "propose_goal" builds the single authoritative draft with dated milestones and scheduled tasks.
 `;
   }
 

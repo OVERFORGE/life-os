@@ -12,6 +12,7 @@ import {
   normalizeSignalWeights,
   resolveCanonicalSignalKey,
 } from "../../../signals/SignalCatalog";
+import { normalizeGoalMilestones } from "../utils/goalMilestoneNormalizer";
 
 const evaluateGoal = (...args: any[]) => requireKernelBinding("goalEngine").evaluateGoal(...args);
 const upsertCatalogDocWithOutbox = (...args: any[]) => requireKernelBinding("catalogMutationEngine").upsertCatalogDocWithOutbox(...args);
@@ -120,20 +121,20 @@ export async function handleCreateGoal(
 
   const formattedSignals = normalizeSignalWeights(rawSignals);
 
-  // Build dated milestones (for finite deliverables)
-  const rawMilestones: any[] = Array.isArray(payload.milestones) ? payload.milestones : [];
-  const preparedMilestones = rawMilestones.map((m, idx) => ({
-    milestoneId: m.milestoneId || `ms_${crypto.randomUUID().slice(0, 8)}`,
-    title: String(m.title || `Milestone ${idx + 1}`).trim(),
-    description: m.description ? String(m.description).trim() : undefined,
+  // Build dated milestones (for finite deliverables) via shared normalizer
+  const normalizedMilestones = normalizeGoalMilestones(payload.milestones);
+  const preparedMilestones = normalizedMilestones.map((m, idx) => ({
+    milestoneId: m.milestoneId,
+    title: m.title,
+    description: m.description,
     targetDate: m.targetDate ? new Date(m.targetDate) : undefined,
-    targetTime: typeof m.targetTime === "string" && m.targetTime.trim() ? m.targetTime.trim() : undefined,
-    completed: Boolean(m.completed),
+    targetTime: m.targetTime,
+    completed: m.completed,
     completedAt: m.completed ? new Date() : undefined,
-    linkedTaskId: m.linkedTaskId || undefined,
-    linkedTaskIds: Array.isArray(m.linkedTaskIds) ? m.linkedTaskIds : [],
+    linkedTaskId: m.linkedTaskId,
+    linkedTaskIds: m.linkedTaskIds,
     order: typeof m.order === "number" ? m.order : idx,
-    _tasksToCreate: Array.isArray(m.tasks) ? m.tasks : [],
+    _tasksToCreate: m.tasks,
   }));
 
   const persistedMilestones = preparedMilestones.map(({ _tasksToCreate, ...rest }) => rest);
@@ -231,12 +232,14 @@ export async function handleCreateGoal(
           description: t.description ? String(t.description).trim() : "",
           dueDate: typeof t.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.dueDate) ? t.dueDate : msDueStr,
           dueTime: typeof t.dueTime === "string" && t.dueTime.trim() ? t.dueTime.trim() : null,
-          priority: ["low", "medium", "high"].includes(t.priority) ? t.priority : "medium",
+          priority: t.priority && ["low", "medium", "high"].includes(t.priority) ? t.priority : "medium",
           status: "pending",
           goalId,
           milestoneId: src.milestoneId,
           metadata: {
-            estimatedDuration: Number(t.estimatedMinutes || t.estimatedDuration) || null,
+            estimatedDuration: Number(t.estimatedMinutes) || 60,
+            goalTitle: domainUpdates.title,
+            milestoneTitle: src.title,
           },
         });
         const tid = String(taskDoc._id);

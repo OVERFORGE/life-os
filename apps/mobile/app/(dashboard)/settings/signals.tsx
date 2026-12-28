@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Plus, Sliders, Trash2, X } from 'lucide-react-native';
 import { darkTheme, palette } from '@life-os/design-system';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 
 const MONO_FONT = Platform.select({
@@ -128,18 +129,17 @@ export default function SignalsScreen() {
     }
   };
 
-  const removeSignal = (key: string) => {
-    Alert.alert('Remove Signal', `Delete "${key}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          await fetchWithAuth(`/signals?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
-          await loadAll();
-        },
-      },
-    ]);
+  const { confirm } = useConfirm();
+  const removeSignal = async (key: string) => {
+    const ok = await confirm({
+      title: 'Remove signal?',
+      description: `Delete "${key}"?`,
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    await fetchWithAuth(`/signals?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+    await loadAll();
   };
 
   return (

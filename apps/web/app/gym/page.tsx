@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -91,8 +93,14 @@ export default function GymHub() {
     loadGymData();
   }, []);
 
-  const deleteRoutine = (id: string) => {
-    if (confirm("Delete Routine? Are you sure?")) {
+  const deleteRoutine = async (id: string) => {
+    const ok = await appConfirm({
+      title: "Delete routine?",
+      description: "Remove this routine from your list?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (ok) {
       fetch(`/api/gym/routines/${id}`, { method: "DELETE" })
         .then((res) => {
           if (res.ok) loadGymData();
@@ -101,8 +109,14 @@ export default function GymHub() {
     }
   };
 
-  const deleteGym = (id: string) => {
-    if (confirm("Delete Gym? Are you sure?")) {
+  const deleteGym = async (id: string) => {
+    const ok = await appConfirm({
+      title: "Delete gym?",
+      description: "Remove this gym from your list?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (ok) {
       fetch(`/api/gym/inventory/${id}`, { method: "DELETE" })
         .then((res) => {
           if (res.ok) loadGymData();
@@ -111,8 +125,14 @@ export default function GymHub() {
     }
   };
 
-  const deleteSession = (id: string) => {
-    if (confirm("Delete logged session? Are you sure?")) {
+  const deleteSession = async (id: string) => {
+    const ok = await appConfirm({
+      title: "Delete workout?",
+      description: "Remove this logged session?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (ok) {
       fetch(`/api/gym/session/${id}`, { method: "DELETE" })
         .then((res) => {
           if (res.ok) loadGymData();

@@ -16,6 +16,7 @@ import { useRouter } from 'expo-router';
 import { AlertCircle, ArrowLeft, Globe, MapPin, Mic, Plus, Trash2 } from 'lucide-react-native';
 import * as Location from 'expo-location';
 import { darkTheme, palette } from '@life-os/design-system';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 import { getDeviceTimezone } from '../../../utils/timezone';
 
@@ -197,15 +198,16 @@ export default function LocationsSettingsScreen() {
     ]);
   };
 
-  const handleDelete = (index: number) => {
-    Alert.alert('Remove Zone', `Delete "${locations[index].name}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => void persistLocations(locations.filter((_, i) => i !== index)),
-      },
-    ]);
+  const { confirm } = useConfirm();
+  const handleDelete = async (index: number) => {
+    const ok = await confirm({
+      title: 'Remove zone?',
+      description: `Delete "${locations[index].name}"?`,
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    void persistLocations(locations.filter((_, i) => i !== index));
   };
 
   const toggleVoice = (index: number) => {

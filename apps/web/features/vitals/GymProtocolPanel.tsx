@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm } from "@/components/ui/ConfirmDialog";
+
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -97,7 +99,13 @@ export function GymProtocolPanel({
   };
 
   const handleDeleteRoutine = async (routineId: string, routineName: string) => {
-    if (!confirm(`Delete routine "${routineName}"?`)) return;
+    const ok = await appConfirm({
+      title: "Delete routine?",
+      description: `Remove "${routineName}" from your routines?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
     const next = routines.filter((r) => r._id !== routineId);
     onRoutinesChange(next);
     setCacheEntry("gym:routines", next, {
@@ -120,7 +128,13 @@ export function GymProtocolPanel({
   };
 
   const handleDeleteGym = async (gymId: string, gymName: string) => {
-    if (!confirm(`Delete gym "${gymName}"?`)) return;
+    const ok = await appConfirm({
+      title: "Delete gym?",
+      description: `Remove "${gymName}" from your gyms?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
     const next = gyms.filter((g) => g._id !== gymId);
     onGymsChange(next);
     const cachedInv = { userGyms: next };
@@ -144,7 +158,13 @@ export function GymProtocolPanel({
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    if (!confirm("Delete this workout session?")) return;
+    const ok = await appConfirm({
+      title: "Delete workout?",
+      description: "Remove this logged session?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
     const next = sessions.filter((s) => s._id !== sessionId);
     onSessionsChange(next);
     setCacheEntry("gym:sessions", next, {

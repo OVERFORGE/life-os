@@ -3,9 +3,10 @@ import { requireKernelBinding } from "../../../persistence/KernelAppBindings";
 const findTaskByTitle = (...args: any[]) => requireKernelBinding("taskEngine").findTaskByTitle(...args);
 const deleteTask = (...args: any[]) => requireKernelBinding("taskEngine").deleteTask(...args);
 import { Task } from "../../../server/db/models/Task";
+import { isValidObjectId } from "../utils/entityIdGuard";
 
 export async function handleDeleteTask(payload: any, userId: string) {
-  let taskId = payload.taskId;
+  let taskId = isValidObjectId(payload.taskId) ? payload.taskId.trim() : undefined;
 
   if (!taskId && payload.title) {
     const found = await findTaskByTitle(userId, payload.title);

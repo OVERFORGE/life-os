@@ -36,7 +36,7 @@ export class ContextProjectionSerializer {
    * Baseline serialization (~150 tokens) for initial intent interpretation.
    */
   public static serializeBaselineSummary(
-    projection: ILifeContextProjection,
+    projection: ILifeContextProjection | null | undefined,
     options?: SerializationOptions
   ): SerializationResult {
     const budget = options?.maxCharacterBudget ?? this.BASELINE_CHAR_BUDGET;
@@ -49,7 +49,7 @@ export class ContextProjectionSerializer {
    * legacy string-matching only when an untyped freeform string is passed.
    */
   public static selectContext(
-    projection: ILifeContextProjection,
+    projection: ILifeContextProjection | null | undefined,
     domainOrIntent?: string | IntentRelevanceDomain | IntentRelevanceDomain[],
     budget: number = this.TAILORED_CHAR_BUDGET
   ): SerializationResult {
@@ -115,7 +115,7 @@ export class ContextProjectionSerializer {
    * Legacy / default serialization adhering to standard budget.
    */
   public static serialize(
-    projection: ILifeContextProjection,
+    projection: ILifeContextProjection | null | undefined,
     options?: SerializationOptions
   ): SerializationResult {
     const budget = options?.maxCharacterBudget ?? this.DEFAULT_CHAR_BUDGET;
@@ -123,17 +123,26 @@ export class ContextProjectionSerializer {
   }
 
   private static serializeInternal(
-    projection: ILifeContextProjection,
+    projection: ILifeContextProjection | null | undefined,
     budget: number,
     targetDomain: IntentRelevanceDomain
   ): SerializationResult {
+    if (!projection || !projection.degradation) {
+      const degradedText = "[DEGRADED_CONTEXT: World projection timed out or unavailable]";
+      return {
+        serializedContext: degradedText,
+        estimatedTokens: Math.ceil(degradedText.length / 4),
+        prunedSections: [],
+      };
+    }
+
     const prunedSections: string[] = [];
 
     // MANDATORY SECTION: Degradation & System Status (NEVER PRUNED UNDER ANY CIRCUMSTANCES)
     const mandatoryLines: string[] = [];
     if (projection.degradation.isDegraded) {
       const reason = projection.degradation.degradationReason || "Hydration incomplete";
-      const missing = projection.degradation.missingFields.length > 0
+      const missing = Array.isArray(projection.degradation.missingFields) && projection.degradation.missingFields.length > 0
         ? ` (Missing: ${projection.degradation.missingFields.join(", ")})`
         : "";
       mandatoryLines.push(`[DEGRADED_CONTEXT: ${reason}${missing}]`);
@@ -146,7 +155,12 @@ export class ContextProjectionSerializer {
     }
 
     // SECTION 1: Cognitive State
-    const cog = projection.cognitiveState;
+    const cog = projection.cognitiveState || {
+      state: "UNKNOWN",
+      estimatedFatigue: null,
+      estimatedReadiness: null,
+      primaryDrivers: [],
+    };
     let cogStr = `Cognitive: ${cog.state}`;
     if (cog.state === "UNKNOWN" || cog.estimatedFatigue === null || cog.estimatedReadiness === null) {
       cogStr += " [UNOBSERVED]";
@@ -158,7 +172,11 @@ export class ContextProjectionSerializer {
     }
 
     // SECTION 2: Physical State
-    const phys = projection.physicalReadiness;
+    const phys = projection.physicalReadiness || {
+      recoveryStatus: "UNKNOWN",
+      sleepDurationMinutes: null,
+      readinessScore: null,
+    };
     let physStr = `Physical: ${phys.recoveryStatus}`;
     if (phys.sleepDurationMinutes === null && phys.readinessScore === null) {
       physStr += " [UNOBSERVED]";
@@ -176,7 +194,17 @@ export class ContextProjectionSerializer {
     }
 
     // SECTION 3: Operational Schedule
-    const sched = projection.operationalSchedule;
+    const sched = projection.operationalSchedule || {
+      calendarState: "FREE",
+      hardCommitmentCount: 0,
+      freeFocusBlocksRemaining: 0,
+      todayMeetingCount: 0,
+      todayMeetingDurationMinutes: 0,
+      isScheduleTight: false,
+      inProgressCommitmentTitle: null,
+      nextCommitmentTime: null,
+      nextCommitmentTitle: null,
+    };
     let schedStr = "";
     if (sched.calendarState === "FREE" && sched.hardCommitmentCount === 0) {
       schedStr = `Schedule: FREE (0 commitments, ${sched.freeFocusBlocksRemaining} focus blocks left)`;

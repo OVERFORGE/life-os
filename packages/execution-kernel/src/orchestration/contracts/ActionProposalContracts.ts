@@ -23,6 +23,10 @@ export type DomainActionType =
   | "confirm_goal"
   | "discard_goal_proposal"
   | "delete_goal"
+  | "propose_task_batch"
+  | "revise_task_batch"
+  | "confirm_task_batch"
+  | "discard_task_batch"
   // Health actions
   | "log_workout"
   | "modify_workout"
@@ -70,6 +74,9 @@ export type DomainActionType =
   | "lifeos.memory.search"
   | "lifeos.memory.save_explicit"
   | "lifeos.memory.correct"
+  // Built-in Web Research & Demand-vs-Capacity Planning
+  | "lifeos.research.web_search"
+  | "lifeos.planning.find_capacity_slots"
   // Sovereign External Capability Action
   | "external_capability_action";
 
@@ -225,6 +232,50 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     duplicatePolicy: "IDEMPOTENT_IGNORE",
     idempotencyScope: "TRANSACTION_KEY",
     verbalization: { entityNoun: "goal proposal", actionVerbPast: "discarded" },
+  },
+  propose_task_batch: {
+    actionType: "propose_task_batch",
+    domain: "productivity",
+    operationKind: "CREATE",
+    requiresTargetEntity: false,
+    targetEntityType: "task",
+    supportsContinuation: true,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "action plan", actionVerbPast: "drafted" },
+  },
+  revise_task_batch: {
+    actionType: "revise_task_batch",
+    domain: "productivity",
+    operationKind: "UPDATE",
+    requiresTargetEntity: false,
+    targetEntityType: "task",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "action plan", actionVerbPast: "updated" },
+  },
+  confirm_task_batch: {
+    actionType: "confirm_task_batch",
+    domain: "productivity",
+    operationKind: "CREATE",
+    requiresTargetEntity: false,
+    targetEntityType: "task",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "action plan", actionVerbPast: "scheduled" },
+  },
+  discard_task_batch: {
+    actionType: "discard_task_batch",
+    domain: "productivity",
+    operationKind: "DELETE",
+    requiresTargetEntity: false,
+    targetEntityType: "task",
+    supportsContinuation: true,
+    duplicatePolicy: "IDEMPOTENT_IGNORE",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "action plan", actionVerbPast: "discarded" },
   },
   update_goal: {
     actionType: "update_goal",
@@ -676,6 +727,26 @@ export const DOMAIN_CAPABILITIES: Record<DomainActionType, DomainActionCapabilit
     duplicatePolicy: "ALLOW_ALWAYS",
     idempotencyScope: "TRANSACTION_KEY",
     verbalization: { entityNoun: "personal memory", actionVerbPast: "corrected" },
+  },
+  "lifeos.research.web_search": {
+    actionType: "lifeos.research.web_search",
+    domain: "context",
+    operationKind: "READ",
+    requiresTargetEntity: false,
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "web research", actionVerbPast: "researched" },
+  },
+  "lifeos.planning.find_capacity_slots": {
+    actionType: "lifeos.planning.find_capacity_slots",
+    domain: "productivity",
+    operationKind: "READ",
+    requiresTargetEntity: false,
+    supportsContinuation: false,
+    duplicatePolicy: "ALLOW_ALWAYS",
+    idempotencyScope: "TRANSACTION_KEY",
+    verbalization: { entityNoun: "capacity slots", actionVerbPast: "analyzed" },
   },
 };
 

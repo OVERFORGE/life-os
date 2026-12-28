@@ -179,11 +179,7 @@ export default function TrajectoryPage() {
   }, [allGoals]);
 
   const habits = useMemo(() => {
-    const list = allGoals.filter((g) => g.nature === "habitual_cadence");
-    if (list.length > 0) return list;
-    const withSignals = allGoals.filter((g) => (g.signals || []).length > 0);
-    if (withSignals.length > 0) return withSignals;
-    return [] as TrajectoryGoal[];
+    return allGoals.filter((g) => g.nature === "habitual_cadence");
   }, [allGoals]);
 
   // Hotkey listener for ⌘F / Ctrl+F
@@ -306,33 +302,85 @@ export default function TrajectoryPage() {
     },
   });
 
-  // Toggle Goal Milestone Mutation
+  // Toggle Goal Milestone Mutation (Optimistic UI with background DB sync)
   const toggleMilestoneMutation = useMutation({
-    mutationFn: async ({ goalId, milestoneId }: { goalId: string; milestoneId: string }) => {
-      if (!selectedGoalDetail) return;
-      const updatedMilestones = selectedGoalDetail.milestones.map((m) => {
-        if (m.milestoneId === milestoneId) {
-          return { ...m, completed: !m.completed, completedAt: !m.completed ? new Date().toISOString() : undefined };
-        }
-        return m;
-      });
-
+    mutationFn: async ({
+      goalId,
+      milestoneId,
+      updatedMilestones,
+    }: {
+      goalId: string;
+      milestoneId: string;
+      updatedMilestones: Milestone[];
+    }) => {
+      const doneCount = updatedMilestones.filter((m) => m.completed).length;
+      const pct = updatedMilestones.length > 0 ? Math.round((doneCount / updatedMilestones.length) * 100) : 0;
       const res = await fetch(`/api/goals/${goalId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           milestones: updatedMilestones,
+          deliverableProgressPercent: pct,
         }),
+        keepalive: true,
       });
       if (!res.ok) throw new Error("Failed to update milestone");
       return res.json();
     },
-    onSuccess: (data) => {
-      invalidateCacheByTags(["goals", "dashboard", "world"]);
-      queryClient.invalidateQueries({ queryKey: queryKeys.goals() });
-      if (data?.goal) {
-        setSelectedGoalDetail((prev) => (prev ? { ...prev, milestones: data.goal.milestones } : null));
+    onMutate: async ({ goalId, milestoneId }) => {
+      const prevSelected = selectedGoalDetail;
+      const prevList =
+        queryClient.getQueryData<TrajectoryGoal[]>(queryKeys.goals()) ??
+        getCacheEntry<TrajectoryGoal[]>("goals:list")?.data ??
+        [];
+      const target = prevList.find((g) => g.id === goalId) ?? prevSelected;
+      const updatedMilestones = (target?.milestones || []).map((m) =>
+        m.milestoneId === milestoneId
+          ? {
+              ...m,
+              completed: !m.completed,
+              completedAt: !m.completed ? new Date().toISOString() : undefined,
+            }
+          : m
+      );
+      const doneCount = updatedMilestones.filter((m) => m.completed).length;
+      const nextList = prevList.map((g) =>
+        g.id === goalId
+          ? {
+              ...g,
+              milestones: updatedMilestones,
+              completedMilestones: doneCount,
+              totalMilestones: updatedMilestones.length,
+            }
+          : g
+      );
+      queryClient.setQueryData(queryKeys.goals(), nextList);
+      setCacheEntry("goals:list", nextList, {
+        ...CACHE_TTLS.goals,
+        tags: ["goals", "dashboard", "world"],
+      });
+      if (prevSelected && prevSelected.id === goalId) {
+        setSelectedGoalDetail({
+          ...prevSelected,
+          milestones: updatedMilestones,
+          completedMilestones: doneCount,
+        });
       }
+      return { prevSelected, prevList };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prevSelected) setSelectedGoalDetail(ctx.prevSelected);
+      if (ctx?.prevList) {
+        queryClient.setQueryData(queryKeys.goals(), ctx.prevList);
+        setCacheEntry("goals:list", ctx.prevList, {
+          ...CACHE_TTLS.goals,
+          tags: ["goals", "dashboard", "world"],
+        });
+      }
+    },
+    onSuccess: () => {
+      invalidateCacheByTags(["dashboard", "world"]);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.goals() });
     },
   });
 
@@ -454,7 +502,7 @@ export default function TrajectoryPage() {
                 return (
                   <div
                     key={goal.id}
-                    onClick={() => setSelectedGoalDetail(goal)}
+                    onClick={() => router.push(`/goals/${goal.id}`)}
                     className="p-4 rounded-2xl bg-[#17171A] hover:bg-[#1E1F24]/80 border border-[#23242A] hover:border-[#D98B2B]/40 transition-all cursor-pointer shadow-md flex flex-col gap-3 group"
                   >
                     {/* Top Row: Title, Horizon Badge, Milestone Stats, View Goal Button */}
@@ -480,7 +528,7 @@ export default function TrajectoryPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedGoalDetail(goal);
+                          router.push(`/goals/${goal.id}`);
                         }}
                         className="px-3 py-1.5 rounded-lg bg-[#111113] hover:bg-[#1E1F24] border border-[#23242A] text-xs text-[#C5C2BA] hover:text-[#F7F5F0] transition-colors flex items-center gap-1.5 font-medium flex-shrink-0"
                       >
@@ -626,101 +674,6 @@ export default function TrajectoryPage() {
             void refetchGoals();
           }}
         />
-      )}
-
-      {/* ========================================================================= */}
-      {/* MODAL: GOAL DETAIL & MILESTONE MANAGER                                    */}
-      {/* ========================================================================= */}
-      {selectedGoalDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full max-w-lg bg-[#17171A] border border-[#23242A] rounded-2xl p-6 shadow-2xl flex flex-col gap-4">
-            <div className="flex items-start justify-between pb-2 border-b border-[#23242A]">
-              <div className="flex flex-col gap-1 pr-4">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`font-mono text-[10px] px-2 py-0.5 rounded bg-[#282930] text-[#ffb86c] border border-[#23242A]`}
-                  >
-                    {selectedGoalDetail.horizon || "3 Months"}
-                  </span>
-                  <span className="font-mono text-[10px] text-[#C5C2BA]/60">
-                    {selectedGoalDetail.targetDateStr}
-                  </span>
-                </div>
-                <h3 className="text-lg font-semibold text-[#F7F5F0] leading-snug">
-                  {selectedGoalDetail.title}
-                </h3>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSelectedGoalDetail(null)}
-                className="w-7 h-7 rounded-lg hover:bg-[#1E1F24] flex items-center justify-center text-[#C5C2BA]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between text-xs text-[#C5C2BA]/80 font-mono px-1">
-                <span>Milestones Roadmap</span>
-                <span>
-                  {selectedGoalDetail.milestones.filter((m) => m.completed).length} /{" "}
-                  {selectedGoalDetail.milestones.length} Done
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-2 max-h-72 overflow-y-auto pr-1">
-                {selectedGoalDetail.milestones.map((m) => (
-                  <div
-                    key={m.milestoneId}
-                    onClick={() =>
-                      toggleMilestoneMutation.mutate({
-                        goalId: selectedGoalDetail.id,
-                        milestoneId: m.milestoneId,
-                      })
-                    }
-                    className="flex items-center gap-3 p-3 rounded-xl bg-[#111113] hover:bg-[#1E1F24] border border-[#23242A] cursor-pointer transition-colors group"
-                  >
-                    <div
-                      className={`w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
-                        m.completed
-                          ? "bg-[#ffb86c] border-[#ffb86c] text-[#1A0F00]"
-                          : "border-[#45434A] group-hover:border-[#ffb86c]"
-                      }`}
-                    >
-                      {m.completed && <Check className="w-3.5 h-3.5 stroke-[3]" />}
-                    </div>
-
-                    <div className="flex-1 text-xs">
-                      <span
-                        className={`${
-                          m.completed
-                            ? "text-[#C5C2BA]/60 line-through"
-                            : "text-[#F7F5F0] font-medium"
-                        }`}
-                      >
-                        {m.title}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-[#23242A]">
-              <span className="text-[11px] text-[#C5C2BA]/50 font-mono">
-                Click any milestone to toggle completion status.
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedGoalDetail(null)}
-                className="px-4 py-1.5 rounded-xl bg-[#1E1F24] hover:bg-[#282930] text-xs font-semibold text-[#F7F5F0]"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

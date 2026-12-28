@@ -405,6 +405,10 @@ export default function ChatContainer({
                 onConnect={(providerId) => {
                   window.location.href = "/settings/connections";
                 }}
+                onRetry={(() => {
+                  const prevUser = [...messages.slice(0, i)].reverse().find((x) => x.role === "user");
+                  return prevUser?.content ? () => sendMessage(prevUser.content) : undefined;
+                })()}
                 onTaskDraftAction={submitTaskDraft}
               />
             ))

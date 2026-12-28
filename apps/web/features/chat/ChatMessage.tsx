@@ -40,7 +40,7 @@ import {
   Brain,
 } from "lucide-react";
 import { ToolActivityItem, ConfirmationItem, MissingConnectionItem, TurnStatus } from "./useChat";
-import { formatStatusPhaseLabel, type TaskDraftCardItem } from "./sseStreamParser";
+import { formatStatusPhaseLabel, sanitizeClientErrorMessage, type TaskDraftCardItem } from "./sseStreamParser";
 import CarouselView from "./CarouselView";
 import TaskDraftCard from "./TaskDraftCard";
 
@@ -56,6 +56,7 @@ type Props = {
   taskCard?: TaskDraftCardItem;
   onConfirm?: (actionId: string, confirmed: boolean) => void;
   onConnect?: (providerId: string) => void;
+  onRetry?: () => void;
   onTaskDraftAction?: (
     actionId: string,
     decision: "confirm" | "cancel",
@@ -142,6 +143,7 @@ export default function ChatMessage({
   taskCard,
   onConfirm,
   onConnect,
+  onRetry,
   onTaskDraftAction,
 }: Props) {
   const isUser = role === "user";
@@ -284,35 +286,66 @@ export default function ChatMessage({
     }
   };
 
-  // Thinking State Pill (Calm glowing Torus / Amber pulse)
+  const renderCellContent = (node: React.ReactNode): React.ReactNode => {
+    if (typeof node === "string") {
+      if (!/<br\s*\/?>/i.test(node)) return node;
+      const parts = node.split(/<br\s*\/?>/gi);
+      return parts.map((part, idx) => (
+        <React.Fragment key={idx}>
+          {idx > 0 ? <br /> : null}
+          {part}
+        </React.Fragment>
+      ));
+    }
+    if (Array.isArray(node)) {
+      return node.map((child, idx) => (
+        <React.Fragment key={idx}>{renderCellContent(child)}</React.Fragment>
+      ));
+    }
+    return node;
+  };
+
+  // Ambient Inline Reasoning Indicator (borderless, calm Warm Intelligence)
   if (!isUser && !displayContent && (!toolActivities || toolActivities.length === 0)) {
     if (turnStatus === "cancelled") {
       return (
-        <div className="flex w-full justify-start py-2">
-          <span className="text-[11px] font-mono text-[#85827A] px-3 py-1 rounded-xl bg-[#1b1b1d] border border-[#26262a]">
-            Response stopped
-          </span>
+        <div className="flex w-full justify-start py-1.5">
+          <span className="text-[12px] text-[#85827A]">Response stopped</span>
         </div>
       );
     }
     if (turnStatus === "failed") {
       return (
         <div className="flex w-full justify-start py-2">
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#17171A] border border-[#E85656]/30 text-[#E85656] text-xs">
-            <AlertCircle size={14} />
-            <span>{errorMessage || "Failed to generate response."}</span>
+          <div className="w-full max-w-md flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#17171A] border border-white/[0.08] text-xs text-[#C5C2BA]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertCircle size={14} className="text-[#D98B2B] shrink-0" />
+              <span className="leading-relaxed">
+                {sanitizeClientErrorMessage(errorMessage)}
+              </span>
+            </div>
+            {onRetry ? (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#24252D] hover:bg-[#2E303B] text-[11px] font-medium text-[#F5E6C8] transition cursor-pointer"
+              >
+                <RotateCcw size={11} />
+                <span>Try again</span>
+              </button>
+            ) : null}
           </div>
         </div>
       );
     }
     return (
       <div className="flex w-full justify-start py-2 animate-in fade-in duration-200">
-        <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#17171A] border border-[#23242A] text-[#C5C2BA] text-xs">
-          <div className="relative w-3 h-3 flex items-center justify-center">
-            <span className="absolute inset-0 rounded-full bg-[#ffb86c]/30 animate-ping" />
-            <span className="relative w-1.5 h-1.5 rounded-full bg-[#ffb86c]" />
-          </div>
-          <span className="text-[12px] text-[#D8D5CD]">
+        <div className="inline-flex items-center gap-2.5 text-[13px] text-[#B8B4AA]">
+          <span className="relative flex w-3.5 h-3.5 items-center justify-center shrink-0">
+            <span className="absolute inset-0 rounded-full border border-[#D98B2B]/40 animate-ping" />
+            <span className="relative w-2 h-2 rounded-full bg-[#D98B2B]/85" />
+          </span>
+          <span className="tracking-[-0.005em] animate-pulse">
             {formatStatusPhaseLabel(statusPhase)}
           </span>
         </div>
@@ -830,12 +863,12 @@ export default function ChatMessage({
                   ),
                   th: ({ children }) => (
                     <th className="px-4 py-2.5 font-semibold text-[#F5E6C8]">
-                      {children}
+                      {renderCellContent(children)}
                     </th>
                   ),
                   td: ({ children }) => (
                     <td className="px-4 py-2.5 text-[#D8D5CD] align-middle text-[13.5px] tabular-nums">
-                      {children}
+                      {renderCellContent(children)}
                     </td>
                   ),
                   blockquote: ({ children }) => (
@@ -941,9 +974,21 @@ export default function ChatMessage({
         )}
 
         {!isUser && turnStatus === "failed" && (
-          <div className="mt-2 flex items-center gap-1.5 text-xs text-[#E85656] bg-[#E85656]/10 border border-[#E85656]/25 rounded-lg px-2.5 py-1.5">
-            <AlertCircle size={13} />
-            <span>{errorMessage || "Stream interrupted before completion."}</span>
+          <div className="mt-2.5 w-full max-w-md flex items-center justify-between gap-3 text-xs text-[#C5C2BA] bg-[#17171A] border border-white/[0.08] rounded-xl px-4 py-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertCircle size={13} className="text-[#D98B2B] shrink-0" />
+              <span>{sanitizeClientErrorMessage(errorMessage)}</span>
+            </div>
+            {onRetry ? (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#24252D] hover:bg-[#2E303B] text-[11px] font-medium text-[#F5E6C8] transition cursor-pointer"
+              >
+                <RotateCcw size={11} />
+                <span>Try again</span>
+              </button>
+            ) : null}
           </div>
         )}
 

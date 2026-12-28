@@ -1,5 +1,7 @@
 "use client";
 
+import { appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Calendar, Dumbbell, Flame } from "lucide-react";
@@ -63,7 +65,7 @@ export default function LogPastWorkoutPage() {
   const handleSave = async () => {
     const durationNum = parseInt(durationMinutes, 10);
     if (!durationNum || durationNum <= 0) {
-      alert("Please enter a valid workout duration in minutes.");
+      appNotify({ title: "Invalid duration", message: "Enter a valid workout duration in minutes.", tone: "error" });
       return;
     }
 
@@ -91,10 +93,10 @@ export default function LogPastWorkoutPage() {
         router.push("/gym");
       } else {
         const d = await res.json();
-        alert(d.error || "Failed to log past session.");
+        appNotify({ title: "Couldn't save session", message: d.error || "Please try again.", tone: "error" });
       }
     } catch (e) {
-      alert("Network error while saving past session.");
+      appNotify({ title: "Network error", message: "Could not save past session.", tone: "error" });
     } finally {
       setLoading(false);
     }

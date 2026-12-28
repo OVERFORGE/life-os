@@ -57,10 +57,14 @@ export const SIGNAL_CATALOG: Record<string, string[]> = {
 
 const SIGNAL_KEY_ALIASES: Record<string, string> = {
   gym: "physical.gym",
+  fitness: "physical.gym",
   workout: "physical.gym",
   exercise: "physical.gym",
   "physical.workout": "physical.gym",
   steps: "physical.steps",
+  step: "physical.steps",
+  daily_step: "physical.steps",
+  "daily.step": "physical.steps",
   daily_steps: "physical.steps",
   "daily.steps": "physical.steps",
   calories: "physical.calories",
@@ -71,6 +75,8 @@ const SIGNAL_KEY_ALIASES: Record<string, string> = {
   sleep_duration: "sleep.hours",
   sleep_quality: "sleep.quality",
   energy: "mental.energy",
+  mental: "mental.energy",
+  "mental.energy": "mental.energy",
   mental_energy: "mental.energy",
   mood: "mental.mood",
   stress: "mental.stress",

@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm, appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Calendar, Trash2, Clock, PenLine } from "lucide-react";
@@ -69,14 +71,20 @@ export default function HistoryPage() {
     loadSessions();
   }, [loadSessions]);
 
-  const deleteSession = (id: string) => {
-    if (confirm("Are you sure you want to delete this logged session?")) {
+  const deleteSession = async (id: string) => {
+    const ok = await appConfirm({
+      title: "Delete workout?",
+      description: "Remove this logged session?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (ok) {
       fetch(`/api/gym/session/${id}`, { method: "DELETE" })
-        .then(res => {
+        .then((res) => {
           if (res.ok) loadSessions();
-          else alert("Failed to delete session");
+          else appNotify({ title: "Couldn't delete session", tone: "error" });
         })
-        .catch(() => alert("Network failed"));
+        .catch(() => appNotify({ title: "Network error", message: "Could not delete session.", tone: "error" }));
     }
   };
 

@@ -264,6 +264,14 @@ export function buildExecutionEvidencePackage(input: {
       }
     }
 
+    if (urn === "lifeos.tasks.query" && isSuccess && sanitized && typeof sanitized === "object") {
+      sanitized = {
+        ...sanitized,
+        showingFirst: derived.returnedCount,
+        alreadyInTaskListTotal: derived.totalCount,
+      };
+    }
+
     items.push({
       stepId: step.stepId,
       capabilityURN: urn,

@@ -398,10 +398,10 @@ export class LifeStateEngine {
         LIFE_STATE_WEIGHTS.CANDIDATE_SCORING.HIGH_MOMENTUM.STRESS_CONTROL_WEIGHT * (1.0 - sVal)
       ).toFixed(4)),
 
-      // D-6: Gated by physiological health — suppressed when physiology is degraded
+      // D-6 + V2.2: Unblocked DAG ratio multiplies actual execution velocity (no free +0.40 inflation!)
       FocusedExecution: Number((
-        (
-          LIFE_STATE_WEIGHTS.CANDIDATE_SCORING.FOCUSED_EXECUTION.VELOCITY_WEIGHT * vVal +
+        vVal * (
+          LIFE_STATE_WEIGHTS.CANDIDATE_SCORING.FOCUSED_EXECUTION.VELOCITY_WEIGHT +
           LIFE_STATE_WEIGHTS.CANDIDATE_SCORING.FOCUSED_EXECUTION.LOW_BLOCKAGE_WEIGHT * (1.0 - blockedRatio)
         ) * physiologicalGate
       ).toFixed(4)),

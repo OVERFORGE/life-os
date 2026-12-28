@@ -133,13 +133,16 @@ export class ObjectiveVerificationEngine {
     // Check 1: Did any step fail in an interdependent sequence?
     const failedStep = completedSteps.find((s) => s.status === "FAILED" || s.status === "TIMED_OUT");
     if (failedStep) {
+      const { translateErrorForUser } = await import("../grounding/UserSafeErrorTranslator");
       return {
         verified: false,
         outcomeStatus: "NOT_VERIFIED",
         primaryLayer: "REQUIREMENT_VERIFICATION",
         testedRequirements: ["All required workflow steps must succeed"],
         authoritativeEvidence: [],
-        truthfulDisclosure: `Workflow incomplete: step "${failedStep.stepId}" failed (${failedStep.error || "Execution error"}).`,
+        truthfulDisclosure: translateErrorForUser(failedStep.error, {
+          actionType: failedStep.actionType,
+        }),
       };
     }
 
@@ -152,13 +155,16 @@ export class ObjectiveVerificationEngine {
       allEvidence.push(...stepResult.evidence);
 
       if (stepResult.status === "NOT_VERIFIED") {
+        const { translateErrorForUser } = await import("../grounding/UserSafeErrorTranslator");
         return {
           verified: false,
           outcomeStatus: "NOT_VERIFIED",
           primaryLayer: stepResult.layer,
           testedRequirements: [stepResult.reason || `Step ${step.stepId} verification passed`],
           authoritativeEvidence: allEvidence,
-          truthfulDisclosure: `Workflow objective not verified: step "${step.stepId}" failed requirement check (${stepResult.reason || "Verification unmet"}).`,
+          truthfulDisclosure: translateErrorForUser(stepResult.reason, {
+            actionType: step.actionType,
+          }),
         };
       }
 

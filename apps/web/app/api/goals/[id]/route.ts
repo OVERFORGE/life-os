@@ -17,6 +17,14 @@ import {
 } from "@life-os/execution-kernel";
 import mongoose from "mongoose";
 
+function getUserIdMatcher(userId: string) {
+  const matchers: any[] = [userId, String(userId)];
+  if (mongoose.Types.ObjectId.isValid(userId)) {
+    matchers.push(new mongoose.Types.ObjectId(userId));
+  }
+  return { $in: matchers };
+}
+
 function readSignalHit(log: any, signalKey: string): boolean {
   if (!log || !signalKey) return false;
   if (log.signals?.[signalKey] !== undefined && log.signals?.[signalKey] !== null) {
@@ -75,7 +83,12 @@ export async function GET(
   }
   await connectDB();
 
-  const goal: any = await Goal.findOne({ _id: id, userId }).lean();
+  const userIdMatcher = getUserIdMatcher(userId);
+  const goal: any = await Goal.findOne({
+    _id: id,
+    userId: userIdMatcher,
+    status: { $ne: "archived" },
+  }).lean();
   if (!goal) {
     return Response.json({ error: "Not found" }, { status: 404 });
   }
@@ -84,11 +97,11 @@ export async function GET(
   const [stats, world, linkedTasks, recentLogs]: any = await Promise.all([
     GoalStatsModel.findOne({ goalId: String(goal._id) }).lean(),
     LifeOSApplication.world.getWorld(userId),
-    Task.find({ userId, goalId: goal._id, status: { $nin: ["deleted", "archived"] } })
+    Task.find({ userId: userIdMatcher, goalId: goal._id, status: { $nin: ["deleted", "archived"] } })
       .sort({ dueDate: 1, dueTime: 1 })
       .lean(),
     goal.nature === "habitual_cadence"
-      ? DailyLog.find({ userId, date: { $in: trailingDates } }).lean()
+      ? DailyLog.find({ userId: userIdMatcher, date: { $in: trailingDates } }).lean()
       : Promise.resolve([]),
   ]);
 

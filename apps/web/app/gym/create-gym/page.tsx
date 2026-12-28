@@ -1,5 +1,7 @@
 "use client";
 
+import { appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, useLayoutEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, ChevronDown, ChevronUp, Plus, X } from "lucide-react";
@@ -94,7 +96,7 @@ function CreateGymInner() {
   };
 
   const handleCreate = async () => {
-    if (!name.trim()) return alert("Gym name is required");
+    if (!name.trim()) return appNotify({ title: "Gym name required", tone: "error" });
     setSaving(true);
     try {
       const url = id ? `/api/gym/inventory/${id}` : "/api/gym/inventory";
@@ -129,7 +131,7 @@ function CreateGymInner() {
         );
         router.push("/vitals?view=gym");
       } else {
-        alert(res.error || "Failed to save gym");
+        appNotify({ title: "Couldn't save gym", message: res.error || "Please try again.", tone: "error" });
       }
     } finally {
       setSaving(false);

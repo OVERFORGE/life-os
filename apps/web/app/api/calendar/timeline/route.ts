@@ -258,6 +258,10 @@ export async function GET(req: NextRequest) {
                 metadata: {
                   priority: t.priority || "medium",
                   isRecurring,
+                  goalId: t.goalId ? String(t.goalId) : undefined,
+                  milestoneId: t.milestoneId || undefined,
+                  goalTitle: t.metadata?.goalTitle || undefined,
+                  milestoneTitle: t.metadata?.milestoneTitle || undefined,
                 },
                 version: 1,
                 overrideType: "NONE",
@@ -487,6 +491,10 @@ export async function GET(req: NextRequest) {
             metadata: {
               priority: t.priority || "medium",
               isRecurring,
+              goalId: t.goalId ? String(t.goalId) : undefined,
+              milestoneId: t.milestoneId || undefined,
+              goalTitle: t.metadata?.goalTitle || undefined,
+              milestoneTitle: t.metadata?.milestoneTitle || undefined,
             },
             version: 1,
             overrideType: "NONE",

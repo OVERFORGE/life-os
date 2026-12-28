@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm, appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Trash2, Activity } from "lucide-react";
@@ -59,7 +61,7 @@ export default function SignalsPage() {
 
   const addSignal = async () => {
     if (!form.key || !form.label || !form.categoryKey) {
-      alert("Key, Label, and Category are required");
+      appNotify({ title: "Missing fields", message: "Key, label, and category are required.", tone: "error" });
       return;
     }
 
@@ -88,7 +90,7 @@ export default function SignalsPage() {
         loadAll();
       } else {
         const d = await res.json();
-        alert(JSON.stringify(d.error));
+        appNotify({ title: "Couldn't save signal", message: typeof d.error === "string" ? d.error : JSON.stringify(d.error), tone: "error" });
       }
     } catch (e) {
       console.error(e);
@@ -96,8 +98,14 @@ export default function SignalsPage() {
     setSubmitting(false);
   };
 
-  const removeSignal = (key: string) => {
-    if (confirm(`Remove ${key}?`)) {
+  const removeSignal = async (key: string) => {
+    const ok = await appConfirm({
+      title: "Remove signal?",
+      description: `Delete "${key}"?`,
+      confirmLabel: "Remove",
+      tone: "danger",
+    });
+    if (ok) {
       fetch(`/api/signals?key=${key}`, { method: "DELETE" }).then(loadAll);
     }
   };

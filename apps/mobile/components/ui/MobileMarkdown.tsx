@@ -344,9 +344,16 @@ export function MobileMarkdown({ content }: MobileMarkdownProps) {
                           cIdx === r.length - 1 && { borderRightWidth: 0 },
                         ]}
                       >
-                        <Text style={styles.tableCellText}>
-                          {renderInlineFormatted(cell, styles.tableCellText)}
-                        </Text>
+                        <View style={{ gap: 3 }}>
+                          {cell
+                            .replace(/<br\s*\/?>/gi, '\n')
+                            .split('\n')
+                            .map((lineText, lIdx) => (
+                              <Text key={lIdx} style={styles.tableCellText}>
+                                {renderInlineFormatted(lineText.trim(), styles.tableCellText)}
+                              </Text>
+                            ))}
+                        </View>
                       </View>
                     ))}
                   </View>

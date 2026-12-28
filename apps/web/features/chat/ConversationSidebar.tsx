@@ -1,5 +1,6 @@
 "use client";
 
+import { appConfirm } from "@/components/ui/ConfirmDialog";
 import { useState } from "react";
 import { Plus, MessageSquare, Trash2, Edit2, Search, Check, X } from "lucide-react";
 import { ConversationItem } from "./useConversations";
@@ -152,9 +153,15 @@ export default function ConversationSidebar({
                         <Edit2 size={12} />
                       </button>
                       <button
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation();
-                          if (confirm(`Delete "${c.title}"?`)) {
+                          const ok = await appConfirm({
+                            title: "Delete conversation?",
+                            description: `Remove "${c.title}" from history?`,
+                            confirmLabel: "Delete",
+                            tone: "danger",
+                          });
+                          if (ok) {
                             onDelete(c.conversationId);
                           }
                         }}

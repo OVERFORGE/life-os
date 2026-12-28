@@ -10,6 +10,7 @@ import {
 import { invokeLifeOSChat, streamLifeOSChat } from "../../shared/langchain/LifeOSChatModel";
 import { resolveGroqModel } from "../../shared/modelRegistry";
 import { ExecutionEvidencePackage, buildExecutionEvidencePackage } from "./EvidencePackageBuilder";
+import { isInternalTechnicalError, sanitizeAssistantOutputText, translateErrorForUser } from "./UserSafeErrorTranslator";
 
 export { buildExecutionEvidencePackage };
 export type { ExecutionEvidencePackage };
@@ -95,26 +96,61 @@ export class GroundedResponseGenerator {
       throw createAbortError();
     }
 
+    const humanCoverageMap: Record<string, string> = {
+      READ_EMPTY: "No matching records found",
+      PARTIAL_RESULT: "Partial results available",
+      CAPABILITY_EXECUTION_FAILED: "Temporarily unavailable",
+      AUTHORIZATION_OR_VALIDATION_FAILED: "Could not access right now",
+      FULL_RESULT: "Records retrieved",
+      COMPLETE: "Records retrieved",
+    };
+    const sourceLabelMap: Record<string, string> = {
+      "lifeos.research.web_search": "Web Research",
+      "lifeos.research.fetch_url": "Webpage & Repository Analysis",
+      "lifeos.planning.find_capacity_slots": "Available Time Slots",
+      "lifeos.goals.query": "Active Goals",
+      "lifeos.tasks.query": "Existing Tasks",
+      "lifeos.schedule.query_occurrences": "Schedule",
+      "lifeos.daily_logs.query_range": "Daily Logs",
+      "lifeos.telemetry.query_state_history": "Energy & Mental State History",
+      "lifeos.memory.search": "Remembered Context",
+    };
+    const promptItems = evidencePackage.items.map((item) => {
+      const {
+        coverageStatus,
+        stepId: _stepId,
+        provenance: _provenance,
+        capabilityURN,
+        operationKind: _operationKind,
+        ...rest
+      } = item as any;
+      return {
+        ...rest,
+        source: sourceLabelMap[String(capabilityURN)] || String(capabilityURN || "LifeOS").replace(/^lifeos\./, "").replace(/[._]/g, " "),
+        statusSummary: humanCoverageMap[String(coverageStatus)] || "Retrieved",
+      };
+    });
+
     const prompt = `You are Aven, the user's grounded personal execution assistant.
-Answer the user's objective strictly using the sanitized Execution Evidence Package below.
+Answer the user's objective strictly using the sanitized information below.
 
 User Objective: "${evidencePackage.objective}"
-Temporal Context: ${JSON.stringify(evidencePackage.temporalContext || {})}
+Current Local Clock (authoritative NOW): ${JSON.stringify(evidencePackage.temporalContext || {})}
 ${evidencePackage.tailoredContextSummary ? `World Context:\n${evidencePackage.tailoredContextSummary}\n` : ""}
-Sanitized Execution Evidence Package:
-${JSON.stringify(evidencePackage.items, null, 2)}
-${evidencePackage.limitations.length > 0 ? `\nLimitations / Coverage Notes:\n- ${evidencePackage.limitations.join("\n- ")}\n` : ""}
+Retrieved Information (note: "Available Time Slots" are SUGGESTED FUTURE windows — NEVER confuse them with the current local clock time; "Existing Tasks" are tasks ALREADY in the user's list):
+${JSON.stringify(promptItems, null, 2)}
+${evidencePackage.limitations.length > 0 ? `\nNotes:\n- ${evidencePackage.limitations.join("\n- ")}\n` : ""}
 
 STRICT GROUNDING RULES:
-1. Cite ONLY records, counts, dates, statuses, and fields explicitly present in the Execution Evidence Package.
-2. If any source has coverageStatus "READ_EMPTY", state clearly that no matching records were found for that source/range. Never invent tasks, mood scores, logs, memories, or events.
-3. If coverageStatus is "PARTIAL_RESULT" or "CAPABILITY_EXECUTION_FAILED", disclose the partial coverage or failure honestly without exposing internal technical error strings.
-4. Keep the response natural, concise, and directly oriented to the user's objective. NEVER output raw internal capability URNs (e.g. "productivity.storage.list_files"), synthetic "Access Status / Status: SUCCESS (Live Verified) / Freshness" headers, or internal metadata.
+1. Cite ONLY records, counts, dates, statuses, and fields explicitly present above.
+2. If a source indicates "No matching records found", state clearly and warmly that nothing matched for that range — never invent tasks, mood scores, logs, memories, or events.
+3. If a source indicates "Partial results available" or "Temporarily unavailable", disclose that calmly in plain English without technical terms.
+4. NEVER output internal field names, enum codes, URNs, internal step IDs, bracketed step references, or meta-phrases like "coverageStatus", "READ_EMPTY", "PARTIAL_RESULT", "Execution Evidence Package", or "based on the evidence you provided". Speak naturally as Aven.
 5. Treat "lifeos.memory.search" items as historical remembered context, NOT live state. If a remembered belief conflicts with live records from "lifeos.tasks.query", "lifeos.goals.query", "lifeos.schedule.query_occurrences", "lifeos.daily_logs.query_range", or "lifeos.telemetry.query_state_history", treat the live record as authoritative and note the difference calmly.
 6. Present ONLY active, non-superseded remembered facts as current truth—never present superseded or expired memories as active. Surface disputed conflicts or stale/low-confidence caveats transparently.
 7. EDITORIAL FORMATTING: ${options?.interactionChannel === "voice"
   ? "This is a live VOICE response. Speak in warm, crisp, natural spoken sentences (no markdown headers, no bullet points, no bold syntax, no tables). Lead immediately with the direct answer so the first clause can be spoken right away."
-  : "Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked."}
+  : "Write in warm, calm, clear prose inspired by Claude. When summarizing broad or multi-topic information, open with a brief framing sentence, then organize into clean markdown sections (## or ###) with concise bullet points and **bold lead-ins** only where natural. Avoid stiff database-report labels or dumping unrelated telemetry unless asked. NEVER emit raw HTML tags like <br>, <b>, or <ul> inside Markdown tables — use concise semicolon-separated items or bullets below the table."}
 8. SCHEDULE PRIORITIES: Treat "TRANSITION_BUFFER" or "TRANSIT" blocks (e.g., commute, driving between places) strictly as passive travel/buffer windows for timing context—NEVER frame them as productive work, actionable achievements, or top priorities.${options?.voiceTurnContext?.wasInterrupted ? `\n9. VOICE INTERRUPTION CONTEXT: The user interrupted your previous reply. Already spoken: "${options.voiceTurnContext.spokenPrefix || ""}". Unspoken remainder: "${options.voiceTurnContext.unspokenRemainder || ""}". Respond naturally to their interruption.` : ""}`;
 
     let emittedAny = false;
@@ -143,7 +179,7 @@ STRICT GROUNDING RULES:
             messages: [{ role: "user", content: prompt }],
             model: resolveGroqModel(),
             temperature: 0.2,
-            maxTokens: 1100,
+            maxTokens: 3200,
             signal: options.signal,
             config: options.runnableConfig,
             onDelta: async (delta) => {
@@ -158,13 +194,13 @@ STRICT GROUNDING RULES:
             messages: [{ role: "user", content: prompt }],
             model: resolveGroqModel(),
             temperature: 0.2,
-            maxTokens: 1100,
+            maxTokens: 3200,
             signal: options?.signal,
             config: options?.runnableConfig,
           });
         }
       }
-      const cleaned = cleanLLMResponse(rawText).trim();
+      const cleaned = sanitizeAssistantOutputText(cleanLLMResponse(rawText).trim());
       if (cleaned.length >= 20) {
         return cleaned;
       }
@@ -310,8 +346,32 @@ STRICT GROUNDING RULES:
     const failures = results.filter((r) => !r.success);
 
     const successSentences: string[] = [];
-    for (const r of successes) {
-      successSentences.push(this.formatSuccess(r));
+    const createdTasks = successes.filter((r) => r.actionType === "create_task");
+    const otherSuccesses = successes.filter((r) => r.actionType !== "create_task");
+
+    if (createdTasks.length >= 2) {
+      const rows = createdTasks
+        .map((r) => {
+          const d = r.data || {};
+          const title = String(r.targetEntity?.displayName || d.taskTitle || d.title || d.task?.title || "Task").replace(/\|/g, "-");
+          const date = d.dueDate || d.task?.dueDate || "—";
+          const time = d.dueTime || d.task?.dueTime || "—";
+          const dur = d.metadata?.estimatedDuration || d.task?.metadata?.estimatedDuration;
+          const durStr = dur ? `~${dur}m` : "—";
+          const prio = d.priority || d.task?.priority || "medium";
+          return `| **${title}** | ${date} | ${time} | ${durStr} | ${prio} |`;
+        })
+        .join("\n");
+      successSentences.push(
+        `### Added ${createdTasks.length} Tasks\n\n| Task | Date | Time | Duration | Priority |\n| :--- | :---: | :---: | :---: | :---: |\n${rows}`
+      );
+      for (const r of otherSuccesses) {
+        successSentences.push(this.formatSuccess(r));
+      }
+    } else {
+      for (const r of successes) {
+        successSentences.push(this.formatSuccess(r));
+      }
     }
 
     const failureSentences: string[] = [];
@@ -446,10 +506,22 @@ STRICT GROUNDING RULES:
 
       case "propose_goal":
       case "revise_goal_proposal": {
-        const proposal = data?.proposal || data;
+        // Safely unwrap both ReviseGoalProposalAdapter ({ proposal }) and handleConfirmGoal ({ data: { proposal } }) shapes
+        const proposal =
+          data?.proposal ||
+          data?.data?.proposal ||
+          (data && typeof data === "object" && (data.title || data.signals || data.milestones) ? data : null);
         const isRevision = result.actionType === "revise_goal_proposal";
-        const title = proposal?.title || result.targetEntity?.displayName || "Untitled";
-        const isHabit = proposal?.nature === "habitual_cadence" || (!Array.isArray(proposal?.milestones) || proposal.milestones.length === 0);
+        const rawTitle = typeof proposal?.title === "string" ? proposal.title.trim() : "";
+        const isHabit =
+          proposal?.nature === "habitual_cadence" ||
+          (!Array.isArray(proposal?.milestones) || proposal.milestones.length === 0);
+
+        // Never render broken "Untitled" / empty fake drafts
+        if (!rawTitle) {
+          return "I couldn't load that draft cleanly — tell me the habit or goal details you want and I'll draft it fresh.";
+        }
+        const title = rawTitle;
 
         const formatSignalName = (key: string) => {
           const map: Record<string, string> = {
@@ -481,19 +553,26 @@ STRICT GROUNDING RULES:
           const header = isRevision ? `### Updated Goal Draft — ${title}` : `### Goal Draft — ${title}`;
           const metaParts: string[] = [];
           if (proposal?.targetCompletionDate) metaParts.push(`**Target:** ${proposal.targetCompletionDate}`);
-          else if (proposal?.horizon) metaParts.push(`**Horizon:** ${proposal.horizon}`);
+          if (proposal?.horizon) metaParts.push(`**Horizon:** ${proposal.horizon}`);
           const tableRows = proposal.milestones.map((m: any, i: number) => {
             const tCount = Array.isArray(m.tasks) ? m.tasks.length : 0;
-            return `| ${i + 1} | **${m.title}** | ${m.targetDate || "—"} | ${tCount > 0 ? `${tCount} ${tCount === 1 ? "task" : "tasks"}` : "—"} |`;
+            return `| ${i + 1} | **${m.title}** | ${m.targetDate || "—"} | ${tCount > 0 ? `${tCount} scheduled` : "—"} |`;
           }).join("\n");
           const taskDetails = proposal.milestones
             .filter((m: any) => Array.isArray(m.tasks) && m.tasks.length > 0)
-            .map((m: any) =>
-              `**${m.title}**\n` +
-              m.tasks.map((t: any) => `- ${t.title}${t.dueDate ? ` — ${t.dueDate}${t.dueTime ? ` · ${t.dueTime}` : ""}` : ""}`).join("\n")
+            .map((m: any, i: number) =>
+              `**${i + 1}. ${m.title}**\n` +
+              m.tasks.map((t: any) => {
+                const slotParts: string[] = [];
+                if (t.dueDate) slotParts.push(t.dueDate);
+                if (t.dueTime) slotParts.push(t.dueTime);
+                const dur = Number(t.estimatedMinutes) > 0 ? ` (${t.estimatedMinutes}m)` : "";
+                const slotLabel = slotParts.length > 0 ? `**${slotParts.join(" · ")}${dur}** — ` : "";
+                return `- ${slotLabel}${t.title}`;
+              }).join("\n")
             )
             .join("\n\n");
-          return `${header}${metaParts.length > 0 ? `\n${metaParts.join(" · ")}` : ""}${proposal?.description ? `\n${proposal.description}` : ""}\n\n| # | Milestone | Target Date | Tasks |\n| :---: | :--- | :---: | :---: |\n${tableRows}${taskDetails ? `\n\n${taskDetails}` : ""}\n\nSay **yes** to create this goal and schedule its tasks, or tell me what to adjust.`;
+          return `${header}${metaParts.length > 0 ? `\n${metaParts.join(" · ")}` : ""}${proposal?.description ? `\n${proposal.description}` : ""}\n\n| # | Milestone | Target Date | Tasks |\n| :---: | :--- | :---: | :---: |\n${tableRows}${taskDetails ? `\n\n${taskDetails}` : ""}\n\nSay **yes** to activate this goal and add these sessions to your Timeline, or tell me any dates, times, or milestones you'd like to adjust.`;
         }
 
         const header = isRevision ? `### Updated Habit Draft — ${title}` : `### Habit Draft — ${title}`;
@@ -534,9 +613,40 @@ STRICT GROUNDING RULES:
         const taskCount = Number(data?.createdTaskCount || 0);
         const isHabit = (data?.nature || data?.goal?.nature) === "habitual_cadence";
         if (taskCount > 0) {
-          return `Created goal **${title}** with ${taskCount} scheduled milestone ${taskCount === 1 ? "task" : "tasks"}. It's now live in Goals.`;
+          return `Created goal **${title}** with ${taskCount} scheduled milestone ${taskCount === 1 ? "task" : "tasks"} — live in **Goals** and on your **Timeline**.\n\nWant me to break down your first milestone (or any specific task) into day-by-day sessions?`;
         }
-        return `Activated ${isHabit ? "habit" : "goal"} **${title}**. It's now live in Goals.`;
+        return `Activated ${isHabit ? "habit" : "goal"} **${title}**. It's now live in Goals.${isHabit ? "" : "\n\nWant me to break down your first milestone into day-by-day sessions?"}`;
+      }
+
+      case "propose_task_batch":
+      case "revise_task_batch": {
+        const batch = data?.batch || data;
+        const batchTitle = String(batch?.title || "Action Plan").trim();
+        const tasks: any[] = Array.isArray(batch?.tasks) ? batch.tasks : [];
+        if (tasks.length === 0) {
+          return "I couldn't draft any concrete steps for that plan yet — tell me what you'd like to break down.";
+        }
+        const isRev = result.actionType === "revise_task_batch";
+        const heading = isRev ? `### Updated Action Plan — ${batchTitle}` : `### Action Plan — ${batchTitle}`;
+        const rows = tasks.map((t: any, i: number) => {
+          const when = `${t.dueDate || "—"}${t.dueTime ? ` · ${t.dueTime}` : ""}`;
+          const dur = Number(t.estimatedMinutes) > 0 ? `${t.estimatedMinutes}m` : "—";
+          return `| ${i + 1} | ${when} | ${dur} | **${t.title}** |`;
+        }).join("\n");
+        return `${heading}\n\n| # | Date & Time | Duration | Step |\n| :---: | :---: | :---: | :--- |\n${rows}\n\nSay **yes** (or confirm in your own words) to add all ${tasks.length} steps to your **Tasks** and **Timeline**, or tell me what to shift or adjust.`;
+      }
+
+      case "confirm_task_batch": {
+        const count = Number(data?.createdCount || 0);
+        const title = String(data?.title || "your plan").trim();
+        if (data?.rejected) return `Discarded that draft action plan.`;
+        return count > 0
+          ? `Added all **${count} steps** from **${title}** to your **Tasks** and **Timeline**.`
+          : `Confirmed **${title}**.`;
+      }
+
+      case "discard_task_batch": {
+        return `Discarded that draft action plan.`;
       }
 
       case "discard_goal_proposal": {
@@ -1181,17 +1291,11 @@ STRICT GROUNDING RULES:
   }
 
   private isTechnicalSchemaError(err: string): boolean {
-    return /Invalid value for\b|is not in allowed enum|INVALID_PARAMETER|UNKNOWN_CAPABILITY_URN|additionalProperties|Validation failed|\bschema\b|Parameter\s+"[^"]+"|exceeds maximum|below minimum|exceeds maxLength|less than minLength|Invalid type for|Missing required parameter|Unknown parameter|Invalid referenceTime/i.test(
-      err
-    );
+    return isInternalTechnicalError(err);
   }
 
   private formatFailure(result: KernelExecutionResult): string {
     const err = result.error || "";
-
-    if (this.isTechnicalSchemaError(err)) {
-      return "I couldn't check that right now — could you try asking again?";
-    }
 
     if (result.actionType === "external_capability_action") {
       const payload = (result as any).payload || (result as any).data || {};
@@ -1218,58 +1322,9 @@ STRICT GROUNDING RULES:
       if (err.includes("permission") || err.includes("forbidden") || err.includes("denied")) {
         return `Aven doesn't currently have permission to do that in ${provName}.`;
       }
-      if (pres && pres.failedPhrase && !pres.failedPhrase.startsWith("Failed ")) {
-        return `${pres.failedPhrase}: ${err}`;
-      }
-      return `Failed to complete action with ${provName}: ${err}`;
+      return translateErrorForUser(err, { actionType: result.actionType, providerName: provName });
     }
 
-    // Clean duplicate conflict prompts
-    if (err.includes("CONFLICT_REQUIRES_CLARIFICATION:")) {
-      return err.replace(/^CONFLICT_REQUIRES_CLARIFICATION:\s*/, "");
-    }
-
-    if (err.includes("DUPLICATE_DETECTED:")) {
-      return err.replace(/^DUPLICATE_DETECTED:\s*/, "");
-    }
-
-    // Clean missing entity errors into natural clarification requests
-    if (err.includes("taskId is required") || err.includes("Target entity")) {
-      return "Which task would you like me to update?";
-    }
-
-    if (err.includes("goalId is required")) {
-      return "Which goal are you referring to?";
-    }
-
-    if (err.includes("sessionId is required")) {
-      return "Which workout session would you like to update?";
-    }
-
-    if (err) {
-      if (
-        result.actionType.includes("occurrence") ||
-        result.actionType.includes("series") ||
-        result.actionType.includes("temporal")
-      ) {
-        if (
-          err.includes("validation failed") ||
-          err.includes("is required") ||
-          err.includes("Path `") ||
-          err.includes("Cast to") ||
-          err.includes("Mongo") ||
-          err.includes("Template")
-        ) {
-          return "I wasn't able to schedule that. Could you confirm the start time or dates?";
-        }
-        return "I wasn't able to complete that schedule update. Could you clarify the details?";
-      }
-
-      return `I couldn't complete ${result.actionType.replace("_", " ")}: ${err}`;
-    }
-
-    const cap = DOMAIN_CAPABILITIES[result.actionType];
-    const noun = cap?.verbalization?.entityNoun || "request";
-    return `I wasn't able to complete that ${noun}. Could you clarify the details?`;
+    return translateErrorForUser(err, { actionType: result.actionType });
   }
 }

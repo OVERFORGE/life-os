@@ -172,6 +172,11 @@ export async function handleCreateTask(payload: any, userId: string) {
     ? payload.dependencies.filter((d: unknown) => typeof d === "string" && d.trim().length > 0)
     : undefined;
 
+  const milestoneId =
+    typeof payload?.milestoneId === "string" && payload.milestoneId.trim()
+      ? payload.milestoneId.trim()
+      : undefined;
+
   const result = await createTask(
     userId,
     {
@@ -182,6 +187,7 @@ export async function handleCreateTask(payload: any, userId: string) {
       priority: normalized.priority,
       recurring: normalized.recurring || undefined,
       goalId: goalId || undefined,
+      milestoneId,
       parentTaskId: normalized.parentTaskId || undefined,
       dependencies,
       reminders: finalReminders,
@@ -190,6 +196,19 @@ export async function handleCreateTask(payload: any, userId: string) {
     } as any,
     timezone
   );
+
+  // Keep Goal.milestones[].linkedTaskIds synchronized when milestoneId + goalId are provided
+  if (result.success && result.task?._id && goalId && milestoneId) {
+    try {
+      const tid = String(result.task._id);
+      await Goal.updateOne(
+        { _id: goalId, "milestones.milestoneId": milestoneId },
+        { $addToSet: { "milestones.$.linkedTaskIds": tid } }
+      );
+    } catch {
+      // Non-fatal linking sync
+    }
+  }
 
   const reminderCount = finalReminders.length;
   return {

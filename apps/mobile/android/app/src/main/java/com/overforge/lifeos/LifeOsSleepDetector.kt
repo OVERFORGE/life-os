@@ -33,6 +33,8 @@ object LifeOsSleepDetector {
     private const val TAG = "LifeOsSleepDetector"
     private const val PREFS_NAME = "lifeos_passive_sleep_v1"
     private const val KEY_LAST_SCREEN_OFF = "last_screen_off_utc"
+    private const val KEY_LAST_SCREEN_ON = "last_screen_on_utc"
+    private const val KEY_CANDIDATE_BEDTIME = "candidate_bedtime_utc"
     private const val KEY_LAST_SLEEP_START = "last_sleep_start_utc"
     private const val KEY_LAST_SLEEP_END = "last_sleep_end_utc"
     private const val KEY_LAST_SLEEP_SOURCE = "last_sleep_source"
@@ -40,6 +42,7 @@ object LifeOsSleepDetector {
     private const val KEY_SUBSCRIBED = "sleep_api_subscribed"
     private const val REQ_CODE_SLEEP_SEG = 9530
     private const val MIN_OVERNIGHT_GAP_MS = 3.5 * 3_600_000L
+    private const val BRIEF_CHECK_MERGE_MS = 15 * 60_000L
     private const val POST_UNLOCK_DELAY_MS = 4 * 60_000L
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -129,10 +132,20 @@ object LifeOsSleepDetector {
 
     fun onScreenOff(context: Context) {
         val now = System.currentTimeMillis()
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_LAST_SCREEN_OFF, now)
-            .apply()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastScreenOn = prefs.getLong(KEY_LAST_SCREEN_ON, 0L)
+        val existingCandidate = prefs.getLong(KEY_CANDIDATE_BEDTIME, 0L)
+        val editor = prefs.edit().putLong(KEY_LAST_SCREEN_OFF, now)
+        // Brief mid-sleep phone check (< 15 min awake) preserves the original bedtime!
+        val isBriefCheck =
+            lastScreenOn > 0L &&
+            (now - lastScreenOn) < BRIEF_CHECK_MERGE_MS &&
+            existingCandidate > 0L &&
+            (now - existingCandidate) < 12 * 3_600_000L
+        if (!isBriefCheck) {
+            editor.putLong(KEY_CANDIDATE_BEDTIME, now)
+        }
+        editor.apply()
     }
 
     fun onSleepSegmentReceived(context: Context, startMs: Long, endMs: Long) {
@@ -160,7 +173,9 @@ object LifeOsSleepDetector {
     fun onUserPresent(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
-        val lastScreenOff = prefs.getLong(KEY_LAST_SCREEN_OFF, 0L)
+        prefs.edit().putLong(KEY_LAST_SCREEN_ON, now).apply()
+        val candidateBedtime = prefs.getLong(KEY_CANDIDATE_BEDTIME, 0L)
+        val lastScreenOff = if (candidateBedtime > 0L) candidateBedtime else prefs.getLong(KEY_LAST_SCREEN_OFF, 0L)
         if (lastScreenOff <= 0L) return
 
         val gapMs = now - lastScreenOff
@@ -218,12 +233,19 @@ object LifeOsSleepDetector {
     }
 
     fun getLastSleepSummary(context: Context): Pair<Long, Long>? {
+        val s = getLastSleepSummaryWithSource(context) ?: return null
+        return Pair(s.first, s.second)
+    }
+
+    fun getLastSleepSummaryWithSource(context: Context): Triple<Long, Long, String>? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val start = prefs.getLong(KEY_LAST_SLEEP_START, 0L)
         val end = prefs.getLong(KEY_LAST_SLEEP_END, 0L)
         if (start <= 0L || end <= start) return null
         if (System.currentTimeMillis() - end > 18 * 3_600_000L) return null
-        return Pair(start, end)
+        val rawSrc = prefs.getString(KEY_LAST_SLEEP_SOURCE, "passive_screen_heuristic") ?: "passive_screen_heuristic"
+        val normalizedSrc = if (rawSrc.contains("sleep_api")) "ANDROID_SLEEP_API" else "PASSIVE_SCREEN_HEURISTIC"
+        return Triple(start, end, normalizedSrc)
     }
 
     private fun postPassiveSignalAsync(

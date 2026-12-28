@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm, appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -1146,8 +1148,8 @@ export default function SettingsWorkspace() {
   };
 
   const handleSaveLocation = async () => {
-    if (!newLocationName.trim()) return alert("Location name is required");
-    if (!newLocationCoord) return alert("Please capture coordinates first");
+    if (!newLocationName.trim()) return appNotify({ title: "Location name required", tone: "error" });
+    if (!newLocationCoord) return appNotify({ title: "Coordinates required", message: "Capture your location first.", tone: "error" });
 
     const updated = [
       ...locations,
@@ -1201,7 +1203,7 @@ export default function SettingsWorkspace() {
   // Signals Actions
   const handleAddSignal = async () => {
     if (!newSignalForm.key || !newSignalForm.label || !newSignalForm.categoryKey) {
-      alert("Key, Label, and Category are required");
+      appNotify({ title: "Missing fields", message: "Key, label, and category are required.", tone: "error" });
       return;
     }
     try {
@@ -1243,7 +1245,13 @@ export default function SettingsWorkspace() {
   };
 
   const handleRemoveSignal = async (key: string) => {
-    if (!confirm(`Delete signal "${key}"?`)) return;
+    const ok = await appConfirm({
+      title: "Delete signal?",
+      description: `Remove "${key}"?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       await fetch(`/api/signals?key=${encodeURIComponent(key)}`, { method: "DELETE" });
       invalidateCacheByTags(["settings", "daily-log"]);
@@ -1256,7 +1264,7 @@ export default function SettingsWorkspace() {
   // Category Actions
   const handleAddCategory = async () => {
     if (!newCategoryForm.key || !newCategoryForm.label) {
-      alert("Key and Label are required");
+      appNotify({ title: "Missing fields", message: "Key and label are required.", tone: "error" });
       return;
     }
     try {
@@ -1279,7 +1287,13 @@ export default function SettingsWorkspace() {
   };
 
   const handleRemoveCategory = async (key: string) => {
-    if (!confirm(`Delete category "${key}"? Signals under this category will need re-assignment.`)) return;
+    const ok = await appConfirm({
+      title: "Delete category?",
+      description: `Remove "${key}"? Signals in it will need a new category.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       await fetch(`/api/categories?key=${encodeURIComponent(key)}`, { method: "DELETE" });
       invalidateCacheByTags(["settings", "daily-log"]);
@@ -1308,7 +1322,13 @@ export default function SettingsWorkspace() {
   };
 
   const handleResetWeights = async () => {
-    if (!confirm("Reset all weights and thresholds to default factory state?")) return;
+    const ok = await appConfirm({
+      title: "Reset weights?",
+      description: "Restore all weights and thresholds to default values.",
+      confirmLabel: "Reset",
+      tone: "amber",
+    });
+    if (!ok) return;
     try {
       await fetch("/api/settings", { method: "DELETE" });
       invalidateCacheByTags(["settings", "goals", "dashboard"]);
@@ -1421,7 +1441,13 @@ export default function SettingsWorkspace() {
 
   // Sign out, revoke server session row, and clear local cache
   const handleSignOut = async () => {
-    if (confirm("Sign out and clear local cache from this device?")) {
+    const ok = await appConfirm({
+      title: "Sign out?",
+      description: "Clear local cache and sign out on this device.",
+      confirmLabel: "Sign out",
+      tone: "danger",
+    });
+    if (ok) {
       await fetch("/api/sessions/current", { method: "DELETE" }).catch(() => {});
       clearAllClientCache();
       try {

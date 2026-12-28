@@ -40,6 +40,7 @@ export interface CreateGoalInput {
     key: string;
     weight?: number;
     direction?: "higher_better" | "lower_better";
+    targetDaysPerWeek?: number;
   }>;
   rules?: {
     minActiveDaysPerWeek?: number;

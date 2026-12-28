@@ -1,5 +1,7 @@
 "use client";
 
+import { appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, Dumbbell, Flame } from "lucide-react";
@@ -45,12 +47,12 @@ function EditSessionWorkoutInner() {
           setExercises(data.exercises);
         }
       } else {
-        alert("Could not load session details.");
+        appNotify({ title: "Couldn't load session", tone: "error" });
         router.back();
       }
     } catch (e) {
       console.error(e);
-      alert("Network error.");
+      appNotify({ title: "Network error", tone: "error" });
     } finally {
       setFetching(false);
     }
@@ -59,7 +61,7 @@ function EditSessionWorkoutInner() {
   const handleSave = async () => {
     const durationNum = parseInt(durationMinutes, 10);
     if (!durationNum || durationNum <= 0) {
-      alert("Please enter a valid workout duration in minutes.");
+      appNotify({ title: "Invalid duration", message: "Enter a valid workout duration in minutes.", tone: "error" });
       return;
     }
 
@@ -82,10 +84,10 @@ function EditSessionWorkoutInner() {
         router.back();
       } else {
         const d = await res.json();
-        alert(d.error || "Failed to edit session.");
+        appNotify({ title: "Couldn't update session", message: d.error || "Please try again.", tone: "error" });
       }
     } catch (e) {
-      alert("Network error while saving changes.");
+      appNotify({ title: "Network error", message: "Could not save changes.", tone: "error" });
     } finally {
       setLoading(false);
     }

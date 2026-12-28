@@ -162,10 +162,10 @@ const PROVIDER_METADATA_EXTRAS: Record<
   brave_search: {
     iconName: "Globe",
     humanPermissions: [
-      "Retrieve real-time web research",
-      "Summarize current public information",
+      "Built-in platform web research (always enabled)",
+      "No user connection required",
     ],
-    defaultAccount: "LifeOS Search Engine",
+    defaultAccount: "LifeOS Built-in Search",
   },
   uber_mobility: {
     iconName: "Car",

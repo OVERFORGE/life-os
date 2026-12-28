@@ -96,7 +96,32 @@ async function withTimeout<T>(
  * Never silently blends stale or failed sources as fresh authoritative data.
  */
 export class ContextHydrator {
+  private static readonly WORLD_CACHE_TTL_MS = 5 * 60_000;
+  private static readonly WORLD_CACHE_MAX_ENTRIES = 200;
+  private static worldProjectionCache = new Map<
+    string,
+    { projection: ILifeContextProjection; cachedAt: number }
+  >();
+
   constructor(private readonly sources: ContextHydratorSources) {}
+
+  private static setCachedWorldProjection(userId: string, projection: ILifeContextProjection): void {
+    if (this.worldProjectionCache.size >= this.WORLD_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.worldProjectionCache.keys().next().value;
+      if (oldestKey) this.worldProjectionCache.delete(oldestKey);
+    }
+    this.worldProjectionCache.set(userId, { projection, cachedAt: Date.now() });
+  }
+
+  private static getCachedWorldProjection(userId: string): ILifeContextProjection | null {
+    const entry = this.worldProjectionCache.get(userId);
+    if (!entry) return null;
+    if (Date.now() - entry.cachedAt > this.WORLD_CACHE_TTL_MS) {
+      this.worldProjectionCache.delete(userId);
+      return null;
+    }
+    return entry.projection;
+  }
 
   async hydrate(
     ctx: RequestContext,
@@ -104,7 +129,7 @@ export class ContextHydrator {
   ): Promise<HydratedTurnContext> {
     const startedAt = Date.now();
     const convTimeout = opts?.conversationTimeoutMs ?? 1500;
-    const worldTimeout = opts?.worldModelTimeoutMs ?? 1500;
+    const worldTimeout = opts?.worldModelTimeoutMs ?? 2500;
     const entTimeout = opts?.entitiesTimeoutMs ?? 1200;
 
     const [convOutcome, worldOutcome, tasksOutcome, goalsOutcome] = await Promise.all([
@@ -133,19 +158,36 @@ export class ContextHydrator {
     ]);
 
     const convData = convOutcome.ok ? convOutcome.value : null;
-    const lifeContext = worldOutcome.ok ? worldOutcome.value : null;
+    let lifeContext: ILifeContextProjection | null = worldOutcome.ok ? worldOutcome.value : null;
+    let usedStaleWorld = false;
+    if (lifeContext) {
+      ContextHydrator.setCachedWorldProjection(ctx.userId, lifeContext);
+    } else {
+      const cached = ContextHydrator.getCachedWorldProjection(ctx.userId);
+      if (cached) {
+        lifeContext = cached;
+        usedStaleWorld = true;
+      }
+    }
     const worldDegraded = Boolean((lifeContext as any)?.degradation?.isDegraded);
-    const worldFreshness: SourceFreshness = worldOutcome.ok
+    const worldFreshness: SourceFreshness = worldOutcome.ok && !usedStaleWorld
       ? {
           status: !lifeContext ? "UNAVAILABLE" : worldDegraded ? "DEGRADED" : "FRESH",
           latencyMs: worldOutcome.latencyMs,
           revision: (lifeContext as any)?.projectionVersion,
         }
-      : {
-          status: worldOutcome.timedOut ? "TIMED_OUT" : "UNAVAILABLE",
-          latencyMs: worldOutcome.latencyMs,
-          error: worldOutcome.error,
-        };
+      : usedStaleWorld
+        ? {
+            status: "STALE",
+            latencyMs: worldOutcome.latencyMs,
+            revision: (lifeContext as any)?.projectionVersion,
+            error: !worldOutcome.ok ? worldOutcome.error : undefined,
+          }
+        : {
+            status: !worldOutcome.ok && worldOutcome.timedOut ? "TIMED_OUT" : "UNAVAILABLE",
+            latencyMs: worldOutcome.latencyMs,
+            error: !worldOutcome.ok ? worldOutcome.error : undefined,
+          };
 
     return {
       conversation: convData?.conversation || null,

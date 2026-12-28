@@ -475,7 +475,8 @@ export class IterativeActionDispatcher {
 
         const outcomeStatus: ObjectiveOutcomeStatus = isEmptySearch ? "OBJECTIVE_UNMET_EMPTY_SOURCE" : "OBJECTIVE_UNREALIZABLE";
         workspace.terminate("TERMINATED_FAILED");
-        const response = decision.reason || "The requested goal could not be completed with available evidence.";
+        const { translateUnrealizableForAven } = await import("../grounding/UserSafeErrorTranslator");
+        const response = translateUnrealizableForAven(decision.reason, req.userRequest || req.goal);
         await this.checkpointTermination(executionId, req.userId, workspace, iteration, completedSteps, workerToken, generation, "EXECUTION_FAILED", "TERMINATED_FAILED");
         req.onChunk?.(response);
         return {
@@ -1497,6 +1498,19 @@ Rules:
 
     const scratchpad = new Map<string, any>();
     const completedSteps: CompletedStepObservation[] = [];
+    const hasGoalDraftNode = Array.from(graph.nodes.values()).some((n) => {
+      const u = n.step.capabilityURN || n.step.actionType;
+      return (
+        u === "propose_goal" ||
+        u === "revise_goal_proposal" ||
+        u === "lifeos.goals.propose" ||
+        u === "lifeos.goals.revise_proposal" ||
+        u === "propose_task_batch" ||
+        u === "revise_task_batch" ||
+        u === "lifeos.tasks.propose_batch" ||
+        u === "lifeos.tasks.revise_batch"
+      );
+    });
     let actionsExecuted = 0;
     let canonicalSynthesizedText: string | undefined;
     let streamedSynthesisEmitted = false;
@@ -1625,52 +1639,99 @@ Rules:
 
           try {
             if (node.step.actionType === "synthesis" || urn === "synthesis") {
-              req.onEvent?.({ type: "status", status: "synthesizing", message: "Synthesizing grounded answer..." });
-              const evidencePackage = buildExecutionEvidencePackage({
-                objective: req.userRequest || req.goal,
-                temporalContext: req.temporalContext,
-                tailoredContextSummary: req.tailoredContext,
-                steps: completedSteps.map((s) => ({
-                  stepId: s.stepId,
-                  capabilityURN: s.capabilityURN,
-                  actionType: s.actionType,
-                  parameters: s.parameters,
-                  data: s.data,
-                  status: s.status,
-                  success: s.status === "SUCCESS",
-                  error: s.error,
-                  integrityHash: s.integrityHash,
-                  isTruncated: s.isTruncated,
-                })),
-              });
-              canonicalSynthesizedText = await GroundedResponseGenerator.getInstance().synthesizeFromEvidence(
-                evidencePackage,
-                {
-                  signal: req.abortSignal,
-                  onDelta: (delta) => {
-                    streamedSynthesisEmitted = true;
-                    req.onChunk?.(delta);
-                    req.onEvent?.({ type: "assistant_delta", text: delta });
-                  },
-                }
-              );
-              actionResult = { text: canonicalSynthesizedText };
+              if (hasGoalDraftNode) {
+                // Single-source-of-truth: propose_goal/revise_goal_proposal owns the user-facing roadmap.
+                // Skip free-form synthesis so it cannot invent a conflicting milestone table.
+                actionResult = { skippedForAuthoritativeGoalDraft: true };
+              } else {
+                req.onEvent?.({ type: "status", status: "synthesizing", message: "Synthesizing grounded answer..." });
+                const evidencePackage = buildExecutionEvidencePackage({
+                  objective: req.userRequest || req.goal,
+                  temporalContext: req.temporalContext,
+                  tailoredContextSummary: req.tailoredContext,
+                  steps: completedSteps.map((s) => ({
+                    stepId: s.stepId,
+                    capabilityURN: s.capabilityURN,
+                    actionType: s.actionType,
+                    parameters: s.parameters,
+                    data: s.data,
+                    status: s.status,
+                    success: s.status === "SUCCESS",
+                    error: s.error,
+                    integrityHash: s.integrityHash,
+                    isTruncated: s.isTruncated,
+                  })),
+                });
+                canonicalSynthesizedText = await GroundedResponseGenerator.getInstance().synthesizeFromEvidence(
+                  evidencePackage,
+                  {
+                    signal: req.abortSignal,
+                    onDelta: (delta) => {
+                      streamedSynthesisEmitted = true;
+                      req.onChunk?.(delta);
+                      req.onEvent?.({ type: "assistant_delta", text: delta });
+                    },
+                  }
+                );
+                actionResult = { text: canonicalSynthesizedText };
+              }
             } else {
               const capDesc = CapabilityRegistry.getCapability(urn);
               const isInternalAdapter =
                 capDesc?.source === "INTERNAL_ADAPTER" && ActionAdapterRegistry.getInstance().has(urn);
+              const isModularProvider = !isInternalAdapter && capDesc?.source === "MODULAR_PROVIDER";
+              const effectiveActionType = isInternalAdapter
+                ? urn
+                : isModularProvider
+                  ? "external_capability_action"
+                  : ActionAdapterRegistry.getInstance().has(node.step.actionType)
+                    ? node.step.actionType
+                    : "external_capability_action";
+
+              let adapterPayload = isInternalAdapter
+                ? { ...resolvedParams }
+                : {
+                  capabilityURN: urn,
+                  providerHint: node.step.providerHint,
+                  parameters: resolvedParams,
+                };
+
+              if (
+                urn === "propose_goal" ||
+                urn === "lifeos.goals.propose" ||
+                node.step.actionType === "propose_goal"
+              ) {
+                const upstreamResearch = completedSteps
+                  .filter(
+                    (s) =>
+                      s.status === "SUCCESS" &&
+                      (s.capabilityURN === "lifeos.research.web_search" ||
+                        s.actionType === "lifeos.research.web_search") &&
+                      s.data
+                  )
+                  .map((s) => s.data);
+                const upstreamCapacity = [...completedSteps]
+                  .reverse()
+                  .find(
+                    (s) =>
+                      s.status === "SUCCESS" &&
+                      (s.capabilityURN === "lifeos.planning.find_capacity_slots" ||
+                        s.actionType === "lifeos.planning.find_capacity_slots") &&
+                      s.data
+                  )?.data;
+                if (upstreamResearch.length > 0 && !adapterPayload._upstreamResearch) {
+                  adapterPayload._upstreamResearch = upstreamResearch;
+                }
+                if (upstreamCapacity && !adapterPayload._upstreamCapacity) {
+                  adapterPayload._upstreamCapacity = upstreamCapacity;
+                }
+              }
 
               const proposal: ActionProposal = {
                 id: `prop_${node.stepId}`,
                 domain: (capDesc?.domain as any) || "productivity",
-                actionType: (isInternalAdapter ? urn : node.step.actionType || "external_capability_action") as any,
-                payload: isInternalAdapter
-                  ? resolvedParams
-                  : {
-                    capabilityURN: urn,
-                    providerHint: node.step.providerHint,
-                    parameters: resolvedParams,
-                  },
+                actionType: effectiveActionType as any,
+                payload: adapterPayload,
                 rationale: node.step.rationale || "Execute workflow step",
                 reversibility: "irreversible_local",
                 idempotencyKey: `idemp_${executionId}_${node.stepId}`,
@@ -1935,14 +1996,23 @@ Rules:
     } else if (hasAmbiguous) {
       status = "TERMINATED_FAILED";
       outcomeStatus = "AMBIGUOUS_EXTERNAL_STATE";
-      responseText = "Workflow terminated due to ambiguous external provider state.";
+      const { translateErrorForUser } = await import("../grounding/UserSafeErrorTranslator");
+      responseText = translateErrorForUser("AMBIGUOUS_EXTERNAL_STATE");
     } else if (hasFailures || !allTerminal) {
       status = "TERMINATED_FAILED";
       outcomeStatus = "OBJECTIVE_UNMET";
-      responseText = "Workflow terminated: one or more steps failed to achieve objective.";
+      const failedNode = Array.from(graph.nodes.values()).find((n) => n.status === "FAILED");
+      const { translateErrorForUser } = await import("../grounding/UserSafeErrorTranslator");
+      responseText = translateErrorForUser(
+        (failedNode as any)?.lastError || (failedNode as any)?.error || "Workflow terminated: one or more steps failed to achieve objective.",
+        { actionType: failedNode?.step?.actionType }
+      );
     } else if (canonicalSynthesizedText) {
       responseText = canonicalSynthesizedText;
-    } else if (completedSteps.some((s) => registry.getCapability(s.capabilityURN || s.actionType)?.operationKind === "READ")) {
+    } else if (
+      !hasGoalDraftNode &&
+      completedSteps.some((s) => registry.getCapability(s.capabilityURN || s.actionType)?.operationKind === "READ")
+    ) {
       req.onEvent?.({ type: "status", status: "synthesizing", message: "Synthesizing grounded answer..." });
       const evidencePackage = buildExecutionEvidencePackage({
         objective: req.userRequest || req.goal,
@@ -1979,6 +2049,80 @@ Rules:
           throw synthErr;
         }
       }
+    }
+
+    // Preserve structured goal/habit drafts in mixed READ + propose_goal workflows
+    // Single source of truth: always render directly from draftStep.data
+    const draftStep = [...completedSteps]
+      .reverse()
+      .find(
+        (s) =>
+          s.status === "SUCCESS" &&
+          (s.actionType === "propose_goal" ||
+            s.actionType === "revise_goal_proposal" ||
+            s.capabilityURN === "propose_goal" ||
+            s.capabilityURN === "revise_goal_proposal" ||
+            s.actionType === "propose_task_batch" ||
+            s.actionType === "revise_task_batch" ||
+            s.capabilityURN === "propose_task_batch" ||
+            s.capabilityURN === "revise_task_batch")
+      );
+    if (status === "COMPLETED" && draftStep) {
+      const rawDraftType = draftStep.capabilityURN || draftStep.actionType;
+      const resolvedActionType =
+        rawDraftType === "revise_goal_proposal" || rawDraftType === "lifeos.goals.revise_proposal"
+          ? "revise_goal_proposal"
+          : rawDraftType === "propose_task_batch" || rawDraftType === "lifeos.tasks.propose_batch"
+            ? "propose_task_batch"
+            : rawDraftType === "revise_task_batch" || rawDraftType === "lifeos.tasks.revise_batch"
+              ? "revise_task_batch"
+              : "propose_goal";
+      const draftMarkdown = GroundedResponseGenerator.getInstance().generateResponse(
+        {
+          primaryClassification: "ACTION_REQUEST",
+          ambiguityStatus: "UNAMBIGUOUS",
+          operations: [],
+        } as any,
+        [
+          {
+            actionId: draftStep.stepId,
+            idempotencyKey: `draft_${draftStep.stepId}`,
+            actionType: resolvedActionType as any,
+            status: "SUCCEEDED",
+            success: true,
+            data: draftStep.data,
+            timestamp: Date.now(),
+          },
+        ]
+      );
+      if (draftMarkdown) {
+        const framingLines: string[] = [];
+        const researchHighlights: string[] = Array.isArray(draftStep.data?.researchHighlights)
+          ? draftStep.data.researchHighlights
+          : [];
+        const capacitySummary: string | null =
+          typeof draftStep.data?.capacitySummary === "string" && draftStep.data.capacitySummary.trim()
+            ? draftStep.data.capacitySummary.trim()
+            : null;
+        if (resolvedActionType === "propose_goal") {
+          if (researchHighlights.length > 0) {
+            framingLines.push(`- **Grounded in current curriculum sources:** ${researchHighlights.join(" · ")}`);
+          }
+          if (capacitySummary) {
+            framingLines.push(`- **Schedule fit:** ${capacitySummary}`);
+          }
+        }
+        responseText =
+          framingLines.length > 0
+            ? `${framingLines.join("\n")}\n\n${draftMarkdown}`
+            : draftMarkdown;
+      }
+    }
+
+    // Final outbound sanitizer gate before emitting or returning
+    if (status !== "CANCELLED_BY_USER" && responseText) {
+      const { sanitizeAssistantOutputText } = await import("../grounding/UserSafeErrorTranslator");
+      responseText = sanitizeAssistantOutputText(responseText);
     }
 
     if (status !== "CANCELLED_BY_USER" && !streamedSynthesisEmitted && responseText) {

@@ -39,6 +39,10 @@ export type TrayPromptItem =
     hasSession: boolean;
     slotIndex: number;
     defaultSleepHours: number;
+    suggestedSleepHours?: number;
+    suggestedSleepTime?: string;
+    suggestedWakeTime?: string;
+    suggestedSleepSource?: string;
   }
   | {
     kind: "ENERGY_STRESS_PULSE";
@@ -218,13 +222,37 @@ export async function GET(req: Request) {
           nowMs < slot0.expireAtUtc));
 
     if (needsWakeCheckin) {
+      let suggestedSleepHours: number | undefined;
+      let suggestedSleepTime: string | undefined;
+      let suggestedWakeTime: string | undefined;
+      let suggestedSleepSource: string | undefined;
+      try {
+        const { resolveAuthoritativeSleepWindow } = await import("@/server/services/sleepArbitrator");
+        const resolved = await resolveAuthoritativeSleepWindow({
+          userId,
+          wakeTimestampUtc: nowMs,
+          timezone,
+        });
+        if (resolved) {
+          suggestedSleepHours = resolved.hours;
+          suggestedSleepTime = resolved.sleepTime;
+          suggestedWakeTime = resolved.wakeTime;
+          suggestedSleepSource = resolved.source;
+        }
+      } catch {
+        // Non-fatal preview lookup
+      }
       queue.push({
         kind: "MORNING_WAKE_CHECKIN",
         id: `wake_${todayDate}`,
         date: todayDate,
         hasSession: Boolean(sessionDoc),
         slotIndex: 0,
-        defaultSleepHours: 7,
+        defaultSleepHours: suggestedSleepHours ? Math.round(suggestedSleepHours) : 7,
+        ...(suggestedSleepHours !== undefined ? { suggestedSleepHours } : {}),
+        ...(suggestedSleepTime ? { suggestedSleepTime } : {}),
+        ...(suggestedWakeTime ? { suggestedWakeTime } : {}),
+        ...(suggestedSleepSource ? { suggestedSleepSource } : {}),
       });
     }
 

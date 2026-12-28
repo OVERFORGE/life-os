@@ -30,6 +30,7 @@ import {
 import Animated, { FadeIn, SlideInRight, SlideOutLeft } from 'react-native-reanimated';
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 import { uploadImageUri } from '../../../utils/mediaUpload';
 import { apiClient } from '../../../utils/apiClient';
@@ -98,6 +99,7 @@ function getMuscleImage(equipmentName: string, isFemale: boolean) {
 }
 
 export default function LiveSessionScreen() {
+  const { confirm } = useConfirm();
   const params = useLocalSearchParams<{ routineId?: string; dayName?: string }>();
   const router = useRouter();
   const qc = useQueryClient();
@@ -212,22 +214,18 @@ export default function LiveSessionScreen() {
       const draftStr = await AsyncStorage.getItem(PERSIST_KEY);
       if (draftStr) {
         const draft = JSON.parse(draftStr);
-        Alert.alert(
-          'Unfinished Session',
-          `Resume your session for ${draft.selectedDay?.dayName || 'Workout'}?`,
-          [
-            {
-              text: 'Discard',
-              style: 'destructive',
-              onPress: () => {
-                void AsyncStorage.removeItem(PERSIST_KEY);
-                handleInitialParams(routinesData);
-              },
-            },
-            {
-              text: 'Resume',
-              onPress: async () => {
-                setSelectedRoutine(draft.selectedRoutine);
+        const resume = await confirm({
+          title: 'Resume workout?',
+          description: `Continue your session for ${draft.selectedDay?.dayName || 'Workout'}?`,
+          confirmLabel: 'Resume',
+          cancelLabel: 'Discard',
+          tone: 'amber',
+        });
+        if (!resume) {
+          void AsyncStorage.removeItem(PERSIST_KEY);
+          handleInitialParams(routinesData);
+        } else {
+          setSelectedRoutine(draft.selectedRoutine);
                 setSelectedDay(draft.selectedDay);
                 if (draft.clientSessionId) clientSessionIdRef.current = draft.clientSessionId;
                 setLogs(draft.logs || {});
@@ -246,10 +244,7 @@ export default function LiveSessionScreen() {
                     if (savedNotes) setSetNotes(JSON.parse(savedNotes));
                   } catch {}
                 }
-              },
-            },
-          ]
-        );
+        }
       } else {
         handleInitialParams(routinesData);
       }
@@ -455,12 +450,16 @@ export default function LiveSessionScreen() {
       {/* Top Bar */}
       <View style={styles.topBar}>
         <TouchableOpacity
-          onPress={() => {
+          onPress={async () => {
             if (active) {
-              Alert.alert('Exit Workout?', 'Your progress is saved locally.', [
-                { text: 'Stay', style: 'cancel' },
-                { text: 'Exit', style: 'destructive', onPress: () => router.back() },
-              ]);
+              const ok = await confirm({
+                title: 'Exit workout?',
+                description: 'Your progress is saved locally.',
+                confirmLabel: 'Exit',
+                cancelLabel: 'Stay',
+                tone: 'danger',
+              });
+              if (ok) router.back();
             } else {
               router.back();
             }

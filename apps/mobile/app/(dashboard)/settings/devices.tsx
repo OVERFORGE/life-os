@@ -23,6 +23,7 @@ import {
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { darkTheme } from '@life-os/design-system';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 
 const MONO_FONT = Platform.select({
@@ -127,28 +128,27 @@ export default function DevicesScreen() {
     }
   };
 
-  const revokeAllOthers = () => {
-    Alert.alert('Sign out all other devices?', 'You will stay signed in on this device.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out All',
-        style: 'destructive',
-        onPress: async () => {
-          setRevokingAll(true);
-          try {
-            const res = await fetchWithAuth('/sessions/all', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ revokeAll: true }),
-            });
-            if (res.ok) await fetchSessions();
-            else Alert.alert('Error', 'Failed to sign out other devices.');
-          } finally {
-            setRevokingAll(false);
-          }
-        },
-      },
-    ]);
+  const { confirm } = useConfirm();
+  const revokeAllOthers = async () => {
+    const ok = await confirm({
+      title: 'Sign out other devices?',
+      description: 'You will stay signed in on this device.',
+      confirmLabel: 'Sign out all',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setRevokingAll(true);
+    try {
+      const res = await fetchWithAuth('/sessions/all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revokeAll: true }),
+      });
+      if (res.ok) await fetchSessions();
+      else Alert.alert('Error', 'Failed to sign out other devices.');
+    } finally {
+      setRevokingAll(false);
+    }
   };
 
   const renderIcon = (s: SessionEntry, color: string) => {

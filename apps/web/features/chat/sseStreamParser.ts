@@ -78,6 +78,8 @@ export interface ChatStreamState {
 export const STATUS_PHASE_LABELS: Record<string, string> = {
   understanding: "Understanding your request…",
   checking_context: "Checking your context…",
+  searching_web: "Searching the web…",
+  analyzing_schedule: "Checking your schedule & energy…",
   planning: "Planning next steps…",
   reasoning: "Thinking through your request…",
   executing: "Working on that…",
@@ -90,6 +92,19 @@ export const STATUS_PHASE_LABELS: Record<string, string> = {
   cancelled: "Stopped",
   failed: "Failed",
 };
+
+export function sanitizeClientErrorMessage(raw?: string): string {
+  const msg = String(raw || "").trim();
+  if (!msg) return "I hit a brief snag finishing that step. Try sending that again.";
+  if (
+    /Cannot read properties|Cannot read property|TypeError|ReferenceError|Cast to ObjectId|CastError|MongoServerError|E11000|Workflow terminated|KERNEL_|VALIDATION_ERROR|Path `/i.test(
+      msg
+    )
+  ) {
+    return "I hit a brief snag finishing that step. Try sending that again.";
+  }
+  return msg;
+}
 
 export function formatStatusPhaseLabel(phase?: string): string {
   if (!phase) return STATUS_PHASE_LABELS.checking_context;

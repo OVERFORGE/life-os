@@ -10,6 +10,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { darkTheme, palette } from '@life-os/design-system';
 import '../global.css';
 import { ToastProvider } from '../components/ui/Toast';
+import { ConfirmProvider } from '../components/ui/ConfirmSheet';
 import { ActiveExecutionNotificationManager } from '../services/ActiveExecutionNotificationManager';
 import {
   activateAuthenticatedRuntime,
@@ -204,12 +205,13 @@ export default function RootLayout() {
       >
         <ThemeProvider value={NavigationDarkTheme}>
           <ToastProvider>
-            <Stack
-              screenOptions={{
-                headerShown: false,
-                contentStyle: { backgroundColor: darkTheme.colors.background.base },
-              }}
-            >
+            <ConfirmProvider>
+              <Stack
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: darkTheme.colors.background.base },
+                }}
+              >
               <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="login" options={{ headerShown: false }} />
               <Stack.Screen name="(dashboard)" options={{ headerShown: false }} />
@@ -236,8 +238,9 @@ export default function RootLayout() {
                   contentStyle: { backgroundColor: 'transparent' },
                 }}
               />
-            </Stack>
-            <StatusBar style="light" />
+              </Stack>
+              <StatusBar style="light" />
+            </ConfirmProvider>
           </ToastProvider>
         </ThemeProvider>
       </PersistQueryClientProvider>

@@ -1357,7 +1357,13 @@ export async function recordMorningWakeCheckinForUser(
     : [];
 
   const dotUpdates: Record<string, any> = {};
-  if (sleepHours !== undefined) dotUpdates["sleep.hours"] = sleepHours;
+  if (sleepHours !== undefined) {
+    dotUpdates["sleep.hours"] = sleepHours;
+    dotUpdates["sleep.source"] = "EXPLICIT_SLEEP_ALARM";
+    dotUpdates["sleep.confidence"] = 0.92;
+  }
+  if (sleepStartUtc) dotUpdates["sleep.sleepStartUtc"] = sleepStartUtc;
+  dotUpdates["sleep.wakeEndUtc"] = wakeTimestampUtc;
   if (sleepTime) dotUpdates["sleep.sleepTime"] = sleepTime;
   if (wakeTime) dotUpdates["sleep.wakeTime"] = wakeTime;
   if (sleepQuality !== undefined) {

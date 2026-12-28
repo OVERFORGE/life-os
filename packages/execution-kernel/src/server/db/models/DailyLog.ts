@@ -43,6 +43,20 @@ const DailyLogSchema = new Schema(
       regularityDeltaMin: Number,
       sleepTime: String,
       wakeTime: String,
+      sleepStartUtc: Number,
+      wakeEndUtc: Number,
+      source: {
+        type: String,
+        enum: [
+          "MANUAL_EDIT",
+          "EXPLICIT_SLEEP_ALARM",
+          "WEARABLE",
+          "ANDROID_SLEEP_API",
+          "PASSIVE_SCREEN_HEURISTIC",
+        ],
+        default: undefined,
+      },
+      confidence: Number,
       naps: [
         {
           napId: String,

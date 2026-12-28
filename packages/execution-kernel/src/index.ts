@@ -2,6 +2,11 @@
 // Pruned in Phase 1: retired Architecture A (KernelEngine / KernelRuntime / brain / world / sync / legacy dispatch) removed.
 
 export { DefaultLLMProvider } from "./shared/llmAdapter";
+export { translateErrorForUser, sanitizeAssistantOutputText, isInternalTechnicalError } from "./orchestration/grounding/UserSafeErrorTranslator";
+export { isValidObjectId, toSafeObjectIdString } from "./orchestration/kernel/utils/entityIdGuard";
+export { normalizeGoalMilestones } from "./orchestration/kernel/utils/goalMilestoneNormalizer";
+export { WebResearchService, type WebResearchResult, type WebResearchSource } from "./research/WebResearchService";
+export { CapacitySlotFinder, type CapacitySlotReport, type CapacitySlotCandidate } from "./planning/CapacitySlotFinder";
 export { getActiveDate, isPastHour, parseLocalToUTC } from "./automation/timeUtils";
 export { runAutomation } from "./automation/automationEngine";
 export { generateId } from "./shared/ids";

@@ -1,5 +1,7 @@
 "use client";
 
+import { appConfirm, appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, MapPin, Plus, Trash2, Mic, AlertCircle } from "lucide-react";
@@ -83,8 +85,8 @@ export default function LocationsPage() {
   };
 
   const handleAdd = () => {
-    if (!newName.trim()) return alert("Name required");
-    if (!selectedCoord) return alert("Please capture location first");
+    if (!newName.trim()) return appNotify({ title: "Name required", tone: "error" });
+    if (!selectedCoord) return appNotify({ title: "Location required", message: "Capture a location first.", tone: "error" });
     
     persist([...locations, {
       name: newName.trim(),
@@ -95,8 +97,14 @@ export default function LocationsPage() {
     }]);
   };
 
-  const handleDelete = (index: number) => {
-    if (confirm(`Delete "${locations[index].name}"?`)) {
+  const handleDelete = async (index: number) => {
+    const ok = await appConfirm({
+      title: "Delete location?",
+      description: `Remove "${locations[index].name}"?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (ok) {
       persist(locations.filter((_, i) => i !== index));
     }
   };

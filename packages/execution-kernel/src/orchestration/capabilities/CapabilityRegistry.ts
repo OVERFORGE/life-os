@@ -37,6 +37,10 @@ const CAPABILITY_URN_ALIASES: Record<string, string> = {
   "lifeos.goals.update": "update_goal",
   "lifeos.goals.delete": "delete_goal",
   "lifeos.signals.log": "log_signal",
+  "lifeos.tasks.propose_batch": "propose_task_batch",
+  "lifeos.tasks.revise_batch": "revise_task_batch",
+  "lifeos.tasks.confirm_batch": "confirm_task_batch",
+  "lifeos.tasks.discard_batch": "discard_task_batch",
 };
 
 export function resolveCanonicalCapabilityURN(urn: string): string {
@@ -424,10 +428,21 @@ export class CapabilityRegistry {
 
     // 3. Property type, enum, bounds, length, pattern, and array item checks
     for (const [key, propDef] of Object.entries(properties)) {
-      const val = params[key];
+      let val = params[key];
       if (val === undefined || val === null) continue;
       if (options?.allowDynamicRefs && typeof val === "string" && val.startsWith("$ref:")) {
         continue;
+      }
+
+      // Case-insensitive enum coercion (e.g. "ACTIVE" -> "active") across all capabilities
+      if (typeof val === "string" && Array.isArray(propDef?.enum) && !propDef.enum.includes(val)) {
+        const matched = propDef.enum.find(
+          (e: any) => typeof e === "string" && e.toLowerCase() === val.toLowerCase()
+        );
+        if (matched !== undefined) {
+          params[key] = matched;
+          val = matched;
+        }
       }
 
       CapabilityRegistry.validatePropertyValue(key, val, propDef, errors, options);
@@ -613,6 +628,8 @@ export class CapabilityRegistry {
       msg.includes("permission denied") ||
       msg.includes("eacces") ||
       msg.includes("access denied") ||
+      msg.includes("unregistered_action_type") ||
+      msg.includes("no kernel adapter") ||
       code === "INVALID_PARAMETER" ||
       code === "VALIDATION_ERROR" ||
       code === "RESOURCE_NOT_FOUND" ||
@@ -836,7 +853,32 @@ export class CapabilityRegistry {
         rules: { type: "object" },
         signals: { type: "array" },
         newSignals: { type: "array" },
-        milestones: { type: "array" },
+        milestones: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              description: { type: "string" },
+              targetDate: { type: "string" },
+              tasks: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    dueDate: { type: "string" },
+                    dueTime: { type: "string" },
+                    estimatedMinutes: { type: "number" },
+                    priority: { type: "string", enum: ["low", "medium", "high"] },
+                  },
+                },
+              },
+            },
+          },
+        },
+        researchContext: { type: "array" },
+        capacityContext: { type: "object" },
       },
       required: ["title"],
     }, { operationKind: "CREATE", targetEntityType: "goal_proposal", isIdempotent: false, isReversible: true, compensationCapabilityURN: "discard_goal_proposal" });
@@ -1346,11 +1388,93 @@ export class CapabilityRegistry {
       properties: {},
     }, { operationKind: "READ", isIdempotent: true, tags: ["system", "clipboard"] });
 
-    seed("context.system.search_web", "MODULAR_PROVIDER", "context", "Search Web", "Searches web via Brave / Google", {
+    seed("context.system.search_web", "INTERNAL_ADAPTER", "context", "Search Web", "Always-on built-in web research engine returning grounded sources and coverage status", {
       type: "object",
-      properties: { query: { type: "string" } },
+      properties: { query: { type: "string" }, maxResults: { type: "number" } },
       required: ["query"],
-    }, { operationKind: "READ", isIdempotent: true, tags: ["search", "web"] });
+    }, { operationKind: "READ", isIdempotent: true, tags: ["search", "web", "research"] });
+
+    seed("lifeos.research.web_search", "INTERNAL_ADAPTER", "context", "Web Research", "Always-on built-in web research engine for up-to-date facts, curricula, technical docs, and roadmaps. Returns grounded sources and coverageStatus (VERIFIED_WEB | INSUFFICIENT_EVIDENCE | SEARCH_UNAVAILABLE).", {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        maxResults: { type: "number" },
+        freshness: { type: "string", enum: ["evergreen", "live"] },
+      },
+      required: ["query"],
+    }, { operationKind: "READ", isIdempotent: true, tags: ["search", "web", "research", "read"] });
+
+    seed("lifeos.research.fetch_url", "INTERNAL_ADAPTER", "context", "Analyze Webpage or GitHub Repo", "Reads and analyzes a public webpage, documentation link, article, or GitHub repository URL safely (SSRF-protected). Returns metadata, README/content, and clean error notes when a repo is private or misspelled.", {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        focus: { type: "string" },
+      },
+      required: ["url"],
+    }, { operationKind: "READ", isIdempotent: true, tags: ["url", "github", "webpage", "read", "analyze", "research"] });
+
+    seed("propose_task_batch", "INTERNAL_ADAPTER", "productivity", "Propose Daily Task Batch", "Creates a durable pending TaskBatchProposal (rolling-wave day-by-day action steps with variable durations 15m-180m+) linked to a goal, milestone, or parent task for user review before creation.", {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        goalId: { type: "string" },
+        goalTitle: { type: "string" },
+        milestoneId: { type: "string" },
+        milestoneTitle: { type: "string" },
+        parentTaskId: { type: "string" },
+        parentTaskTitle: { type: "string" },
+        tasks: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              description: { type: "string" },
+              dueDate: { type: "string" },
+              dueTime: { type: "string" },
+              estimatedMinutes: { type: "number" },
+              priority: { type: "string", enum: ["low", "medium", "high"] },
+            },
+          },
+        },
+      },
+      required: ["title", "tasks"],
+    }, { operationKind: "CREATE", targetEntityType: "task_batch_proposal", isIdempotent: false, isReversible: true, compensationCapabilityURN: "discard_task_batch" });
+
+    seed("revise_task_batch", "INTERNAL_ADAPTER", "productivity", "Revise Task Batch Proposal", "Updates the active pending TaskBatchProposal (shifting dates, skipping a day, adjusting variable durations, adding/removing steps).", {
+      type: "object",
+      properties: {
+        batchId: { type: "string" },
+        modificationInstructions: { type: "string" },
+        updates: { type: "object" },
+      },
+    }, { operationKind: "UPDATE", targetEntityType: "task_batch_proposal", isIdempotent: true, isReversible: true });
+
+    seed("confirm_task_batch", "INTERNAL_ADAPTER", "productivity", "Confirm Task Batch Proposal", "Confirms and materializes every task inside the pending TaskBatchProposal into MongoDB Tasks linked to its goal/milestone/parent task and projected onto the Timeline.", {
+      type: "object",
+      properties: {
+        batchId: { type: "string" },
+        action: { type: "string", enum: ["confirm", "reject"] },
+      },
+    }, { operationKind: "CREATE", targetEntityType: "task", isIdempotent: false, isReversible: false });
+
+    seed("discard_task_batch", "INTERNAL_ADAPTER", "productivity", "Discard Task Batch Proposal", "Discards the active pending TaskBatchProposal draft.", {
+      type: "object",
+      properties: {
+        batchId: { type: "string" },
+      },
+    }, { operationKind: "CANCEL", targetEntityType: "task_batch_proposal", isIdempotent: true, isReversible: false });
+
+    seed("lifeos.planning.find_capacity_slots", "INTERNAL_ADAPTER", "productivity", "Find Capacity Slots", "Finds optimal conflict-free daily schedule windows matched to the user's live schedule, 14-day circadian energy curve, focus preferences, and current goal load.", {
+      type: "object",
+      properties: {
+        startDate: { type: "string" },
+        horizonDays: { type: "number" },
+        sessionDurationMinutes: { type: "number" },
+        slotsPerDay: { type: "number" },
+        preferredTimeOfDay: { type: "string", enum: ["morning", "afternoon", "evening", "any"] },
+      },
+    }, { operationKind: "READ", isIdempotent: true, tags: ["planning", "schedule", "energy", "capacity", "read"] });
 
     seed("context.system.open_url", "INTERNAL_ADAPTER", "context", "Open URL", "Opens a URL in default browser", {
       type: "object",

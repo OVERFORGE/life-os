@@ -5,6 +5,7 @@ import { SessionProvider } from "next-auth/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { getQueryClient } from "@/lib/queryClient";
 import { KernelProvider } from "@/providers/KernelProvider";
+import { ConfirmProvider } from "@/components/ui/ConfirmDialog";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => getQueryClient());
@@ -12,7 +13,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <SessionProvider refetchInterval={0} refetchOnWindowFocus={false}>
       <QueryClientProvider client={queryClient}>
-        <KernelProvider>{children}</KernelProvider>
+        <ConfirmProvider>
+          <KernelProvider>{children}</KernelProvider>
+        </ConfirmProvider>
       </QueryClientProvider>
     </SessionProvider>
   );

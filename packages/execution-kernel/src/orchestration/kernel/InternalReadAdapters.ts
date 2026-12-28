@@ -509,3 +509,46 @@ export class CorrectMemoryAdapter implements IKernelActionAdapter {
     };
   }
 }
+
+export class WebResearchReadAdapter implements IKernelActionAdapter {
+  async validatePreconditions(proposal: ActionProposal) {
+    const params = extractReadParams(proposal);
+    if (!params.query || typeof params.query !== "string" || params.query.trim().length < 2) {
+      return { valid: false, reason: "A search query string is required." };
+    }
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    const params = extractReadParams(proposal);
+    const { WebResearchService } = await import("../../research/WebResearchService");
+    return await WebResearchService.getInstance().search(userId, String(params.query), {
+      maxResults: typeof params.maxResults === "number" ? params.maxResults : 5,
+      freshness: params.freshness === "live" || params.freshness === "evergreen" ? params.freshness : undefined,
+    });
+  }
+}
+
+export class CapacitySlotFinderAdapter implements IKernelActionAdapter {
+  async validatePreconditions() {
+    return { valid: true };
+  }
+
+  async execute(proposal: ActionProposal, userId: string): Promise<any> {
+    const params = extractReadParams(proposal);
+    const { CapacitySlotFinder } = await import("../../planning/CapacitySlotFinder");
+    return await CapacitySlotFinder.getInstance().findSlots(userId, {
+      startDate: typeof params.startDate === "string" ? params.startDate : undefined,
+      horizonDays: typeof params.horizonDays === "number" ? params.horizonDays : 7,
+      sessionDurationMinutes:
+        typeof params.sessionDurationMinutes === "number" ? params.sessionDurationMinutes : 60,
+      slotsPerDay: typeof params.slotsPerDay === "number" ? params.slotsPerDay : 1,
+      preferredTimeOfDay:
+        params.preferredTimeOfDay === "morning" ||
+        params.preferredTimeOfDay === "afternoon" ||
+        params.preferredTimeOfDay === "evening"
+          ? params.preferredTimeOfDay
+          : "any",
+    });
+  }
+}

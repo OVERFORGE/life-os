@@ -12,6 +12,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { darkTheme, palette } from '@life-os/design-system';
 import { Archive, ArrowLeft, Save, Trash2 } from 'lucide-react-native';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { apiClient } from '../../../utils/apiClient';
 import { QUERY_KEYS, STALE_TIMES } from '../../../utils/queryClient';
@@ -64,30 +65,25 @@ export default function MemoryDetailScreen() {
     }
   };
 
-  const handleDelete = (hard: boolean) => {
-    Alert.alert(
-      hard ? 'Delete Permanently' : 'Archive Memory',
-      hard
+  const { confirm } = useConfirm();
+  const handleDelete = async (hard: boolean) => {
+    const ok = await confirm({
+      title: hard ? 'Delete permanently?' : 'Archive memory?',
+      description: hard
         ? 'This removes the memory permanently from retrieval and storage.'
         : 'Archive hides this memory from active retrieval while preserving history.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: hard ? 'Delete' : 'Archive',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const path = `/memory/${encodeURIComponent(memoryId)}${hard ? '?mode=hard' : ''}`;
-              await apiClient.delete(path);
-              await qc.invalidateQueries({ queryKey: ['memory'] });
-              router.back();
-            } catch (err: any) {
-              Alert.alert('Error', err?.message || 'Operation failed');
-            }
-          },
-        },
-      ]
-    );
+      confirmLabel: hard ? 'Delete' : 'Archive',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const path = `/memory/${encodeURIComponent(memoryId)}${hard ? '?mode=hard' : ''}`;
+      await apiClient.delete(path);
+      await qc.invalidateQueries({ queryKey: ['memory'] });
+      router.back();
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Operation failed');
+    }
   };
 
   return (

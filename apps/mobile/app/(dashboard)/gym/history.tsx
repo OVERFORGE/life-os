@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Calendar, Trash2, Clock, PenLine } from 'lucide-react-native';
 import { useState, useCallback } from 'react';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
@@ -58,6 +59,7 @@ function groupSessionsByWeek(sessions: any[]) {
 }
 
 export default function HistoryPage() {
+  const { confirm } = useConfirm();
   const router = useRouter();
   const [sessions, setSessions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,23 +84,25 @@ export default function HistoryPage() {
     }, [loadSessions])
   );
 
-  const deleteSession = (id: string) => {
-    Alert.alert("Delete Session", "Are you sure you want to delete this logged session?", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete", style: "destructive",
-        onPress: async () => {
-          try {
-            const res = await fetchWithAuth(`/gym/session/${id}`, { method: 'DELETE' });
-            if (res.ok) {
-              void invalidateHealthAndGym();
-              loadSessions();
-            }
-            else Alert.alert("Error", "Failed to delete session");
-          } catch { Alert.alert("Error", "Network failed"); }
-        }
+  const deleteSession = async (id: string) => {
+    const ok = await confirm({
+      title: 'Delete workout?',
+      description: 'Remove this logged session?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await fetchWithAuth(`/gym/session/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        void invalidateHealthAndGym();
+        loadSessions();
+      } else {
+        Alert.alert('Error', 'Failed to delete session');
       }
-    ]);
+    } catch {
+      Alert.alert('Error', 'Network failed');
+    }
   };
 
   const weeklyGroups = groupSessionsByWeek(sessions);

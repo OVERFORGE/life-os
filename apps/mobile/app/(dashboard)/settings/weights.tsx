@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArrowLeft, RefreshCw, Save } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { darkTheme, palette } from '@life-os/design-system';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 
 const MONO_FONT = Platform.select({
@@ -92,23 +93,22 @@ export default function WeightsScreen() {
     }
   };
 
-  const resetDefaults = () => {
-    Alert.alert('Reset Defaults?', 'Clear manual tuning and restore default weights.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Reset',
-        style: 'destructive',
-        onPress: async () => {
-          setSaving(true);
-          try {
-            await fetchWithAuth('/settings', { method: 'DELETE' });
-            await loadSettings();
-          } finally {
-            setSaving(false);
-          }
-        },
-      },
-    ]);
+  const { confirm } = useConfirm();
+  const resetDefaults = async () => {
+    const ok = await confirm({
+      title: 'Reset defaults?',
+      description: 'Clear manual tuning and restore default weights.',
+      confirmLabel: 'Reset',
+      tone: 'amber',
+    });
+    if (!ok) return;
+    setSaving(true);
+    try {
+      await fetchWithAuth('/settings', { method: 'DELETE' });
+      await loadSettings();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const getVal = (path: string[], fallback: number) => {

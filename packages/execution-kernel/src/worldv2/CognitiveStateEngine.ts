@@ -35,6 +35,7 @@ export interface EvaluateCognitiveStateInput {
   demand?: DemandSnapshot | null;
   globalPressure?: GlobalGoalPressureResult | null;
   sleepRecovery?: SleepRecoveryResult | null;
+  personalReadinessBias?: number | null;
 }
 
 export class CognitiveStateEngine {
@@ -63,6 +64,7 @@ export class CognitiveStateEngine {
       demand,
       globalPressure,
       sleepRecovery,
+      personalReadinessBias = 0,
     } = input;
 
     // Filter observations within 24-hour observation lookback window
@@ -200,11 +202,17 @@ export class CognitiveStateEngine {
     }
 
     // Incorporate User Micro-Checkin if active and fresh (< 6 hours old)
+    // Live subjective feeling ALWAYS calibrates energy even when canonical capacity is present!
     let provenance: CognitiveProvenanceType = "PASSIVE_INFERENCE";
     if (recentMicroCheckin && (currentTime - recentMicroCheckin.timestamp) < 6 * 3600 * 1000) {
       provenance = "HYBRID";
-      if (!capacity && recentMicroCheckin.perceivedEnergy !== undefined) {
-        energyEstimate = Number((energyEstimate * 0.3 + recentMicroCheckin.perceivedEnergy * 0.7).toFixed(3));
+      const ageHours = Math.max(0, (currentTime - recentMicroCheckin.timestamp) / 3600_000);
+      if (recentMicroCheckin.perceivedEnergy !== undefined) {
+        const liveWeight = ageHours <= 2 ? 0.65 : ageHours <= 4 ? 0.50 : 0.35;
+        const effectiveWeight = capacity ? liveWeight * 0.85 : 0.70;
+        energyEstimate = Number(
+          clamp01(energyEstimate * (1 - effectiveWeight) + recentMicroCheckin.perceivedEnergy * effectiveWeight).toFixed(3)
+        );
         energyFactors.push("User Micro-Checkin Calibration");
       }
       if (recentMicroCheckin.perceivedStress !== undefined) {
@@ -214,14 +222,18 @@ export class CognitiveStateEngine {
       baseConfidence = Math.min(1.0, baseConfidence + 0.20);
     }
 
-    // 4. Focus Readiness
+    // 4. Focus Readiness (with bounded EWMA personal calibration offset [-0.15, +0.15])
     const focusResult = weightedPresenceAverage([
       { signal: toSig(energyEstimate), weight: 0.40 },
       { signal: toSig(deepWorkObs ? deepWorkCapacity : 0.50), weight: 0.25 },
       { signal: toSig(1.0 - cognitiveLoadEstimate), weight: 0.20 },
       { signal: toSig(1.0 - stressEstimate), weight: 0.15 },
     ]);
-    const focusReadinessEstimate = Number((focusResult.value ?? 0.5).toFixed(3));
+    const boundedBias =
+      typeof personalReadinessBias === "number" && Number.isFinite(personalReadinessBias)
+        ? Math.max(-0.15, Math.min(0.15, personalReadinessBias))
+        : 0;
+    const focusReadinessEstimate = Number(clamp01((focusResult.value ?? 0.5) + boundedBias).toFixed(3));
     const focusFactors: string[] = [];
     if (energyEstimate > 0.65) focusFactors.push("High Energy");
     if (deepWorkCapacity > 0.6) focusFactors.push("Available Deep Work Blocks");

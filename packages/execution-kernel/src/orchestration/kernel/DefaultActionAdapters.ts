@@ -1025,19 +1025,53 @@ export class ProposeGoalAdapter implements IKernelActionAdapter {
           )
         : [];
 
+    const { normalizeGoalMilestones } = await import("./utils/goalMilestoneNormalizer");
+    let finalTitle = String(p.title || p.name).trim();
+    let finalDescription = p.description ? String(p.description).trim() : "";
+    let finalHorizon = p.horizon || "3 Months";
+    let finalTargetDate = p.targetCompletionDate || p.targetDate || null;
+    let finalDefinitionOfDone = p.definitionOfDone || null;
+    let normalizedMilestones =
+      nature === "finite_deliverable" ? normalizeGoalMilestones(p.milestones) : [];
+    let capacitySummary: string | null = null;
+    let researchHighlights: string[] = [];
+
+    if (nature === "finite_deliverable") {
+      const { buildGroundedFiniteGoalRoadmap } = await import("../../planning/GoalRoadmapBuilder");
+      const built = await buildGroundedFiniteGoalRoadmap({
+        userId: String(userId),
+        title: finalTitle,
+        description: finalDescription,
+        horizon: finalHorizon,
+        targetCompletionDate: finalTargetDate,
+        definitionOfDone: finalDefinitionOfDone,
+        rawMilestones: p.milestones,
+        researchEvidence: p._upstreamResearch ?? p.researchContext ?? null,
+        capacityReport: p._upstreamCapacity ?? p.capacityContext ?? null,
+      });
+      finalTitle = built.title;
+      finalDescription = built.description;
+      finalHorizon = built.horizon;
+      finalTargetDate = built.targetCompletionDate;
+      finalDefinitionOfDone = built.definitionOfDone;
+      normalizedMilestones = built.milestones;
+      capacitySummary = built.capacitySummary;
+      researchHighlights = built.researchHighlights;
+    }
+
     const draft = {
-      title: String(p.title || p.name).trim(),
-      description: p.description ? String(p.description).trim() : "",
+      title: finalTitle,
+      description: finalDescription,
       nature,
       type: p.type || "performance",
-      horizon: p.horizon || "3 Months",
-      targetCompletionDate: p.targetCompletionDate || p.targetDate || null,
-      definitionOfDone: p.definitionOfDone || null,
+      horizon: finalHorizon,
+      targetCompletionDate: finalTargetDate,
+      definitionOfDone: finalDefinitionOfDone,
       cadence: p.cadence || "daily",
       rules: p.rules || { minActiveDaysPerWeek: p.cadence === "weekly" ? 1 : 4, graceDaysPerWeek: 2 },
       signals: normalizedSignals,
       newSignals: nature === "habitual_cadence" && Array.isArray(p.newSignals) ? p.newSignals : [],
-      milestones: nature === "finite_deliverable" && Array.isArray(p.milestones) ? p.milestones : [],
+      milestones: normalizedMilestones,
     };
 
     // Supersede any older pending proposal with the exact same title so stale drafts don't linger
@@ -1059,6 +1093,8 @@ export class ProposeGoalAdapter implements IKernelActionAdapter {
       proposal: draft,
       title: draft.title,
       nature,
+      capacitySummary,
+      researchHighlights,
       targetEntity: {
         entityId: proposalId,
         displayName: draft.title,
@@ -1066,7 +1102,7 @@ export class ProposeGoalAdapter implements IKernelActionAdapter {
         domain: "productivity" as const,
         status: "proposed",
       },
-      data: { proposalId, proposal: draft, nature },
+      data: { proposalId, proposal: draft, nature, capacitySummary, researchHighlights },
     };
   }
 
@@ -1093,9 +1129,12 @@ export class ReviseGoalProposalAdapter implements IKernelActionAdapter {
     const { handleConfirmGoal } = await import("./adapters/handleConfirmGoal");
     const p = proposal.payload || {};
 
-    if (p.updates && typeof p.updates === "object" && Object.keys(p.updates).length > 0 && !p.modificationInstructions) {
-      const pending = p.proposalId
-        ? await GoalProposal.findOne({ _id: p.proposalId, userId })
+    // Always take deterministic TypeScript merge path whenever structured updates are provided
+    if (p.updates && typeof p.updates === "object" && Object.keys(p.updates).length > 0) {
+      const { toSafeObjectIdString } = await import("./utils/entityIdGuard");
+      const safeProposalId = toSafeObjectIdString(p.proposalId);
+      const pending = safeProposalId
+        ? await GoalProposal.findOne({ _id: safeProposalId, userId })
         : await GoalProposal.findOne({ userId, status: "pending" }).sort({ createdAt: -1 });
       if (!pending) {
         return { success: false, error: "No pending goal proposal found to revise." };
@@ -1109,30 +1148,72 @@ export class ReviseGoalProposalAdapter implements IKernelActionAdapter {
       const prevSignals: any[] = Array.isArray(prevProposal.signals) ? prevProposal.signals : [];
       const merged: Record<string, any> = { ...prevProposal, ...p.updates };
 
-      if (Array.isArray(p.updates.signals)) {
-        merged.signals = normalizeSignalWeights(
-          p.updates.signals.map((s: any) => {
-            const rawKey = typeof s === "string" ? s : s?.key;
-            const canonicalKey = resolveCanonicalSignalKey(rawKey, prevSignals);
-            const prevMatch = prevSignals.find((ps) => resolveCanonicalSignalKey(ps?.key) === canonicalKey);
-            const rawDays = typeof s === "object" ? Number(s?.targetDaysPerWeek) : NaN;
-            const targetDaysPerWeek =
-              Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
-                ? Math.round(rawDays)
-                : prevMatch?.targetDaysPerWeek
-                  ? prevMatch.targetDaysPerWeek
-                  : canonicalKey === "physical.gym" && Number.isFinite(Number(merged.rules?.minActiveDaysPerWeek))
-                    ? Math.min(7, Math.max(1, Math.round(Number(merged.rules.minActiveDaysPerWeek))))
-                    : getDefaultTargetDaysPerWeek(canonicalKey);
-            return {
-              key: canonicalKey,
-              weight: typeof s === "object" && Number(s?.weight) > 0 ? Number(s.weight) : prevMatch?.weight || 25,
-              direction:
-                (typeof s === "object" && s?.direction) || prevMatch?.direction || "higher_better",
-              targetDaysPerWeek,
-            };
-          })
-        );
+      if (Array.isArray(p.updates.signals) && p.updates.signals.length > 0) {
+        const mappedUpdates = p.updates.signals.map((s: any) => {
+          const rawKey = typeof s === "string" ? s : s?.key;
+          const canonicalKey = resolveCanonicalSignalKey(rawKey, prevSignals);
+          return { raw: s, canonicalKey };
+        });
+
+        const allMatchExisting =
+          mappedUpdates.length < prevSignals.length &&
+          mappedUpdates.every((u: { raw: any; canonicalKey: string }) =>
+            prevSignals.some((ps) => resolveCanonicalSignalKey(ps?.key) === u.canonicalKey)
+          );
+
+        if (allMatchExisting) {
+          // Smart partial update: patch matching signals in place while preserving all others & their weights
+          const updateByKey = new Map<string, any>(
+            mappedUpdates.map((u: { raw: any; canonicalKey: string }) => [u.canonicalKey, u.raw])
+          );
+          merged.signals = normalizeSignalWeights(
+            prevSignals.map((ps: any) => {
+              const cKey = resolveCanonicalSignalKey(ps?.key);
+              const patch = updateByKey.get(cKey);
+              if (!patch || typeof patch !== "object") {
+                return { ...ps, key: cKey };
+              }
+              const rawDays = Number(patch.targetDaysPerWeek);
+              const targetDaysPerWeek =
+                Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
+                  ? Math.round(rawDays)
+                  : ps.targetDaysPerWeek || getDefaultTargetDaysPerWeek(cKey);
+              return {
+                key: cKey,
+                weight: Number(patch.weight) > 0 ? Number(patch.weight) : ps.weight || 25,
+                direction: patch.direction || ps.direction || "higher_better",
+                targetDaysPerWeek,
+              };
+            })
+          );
+        } else {
+          merged.signals = normalizeSignalWeights(
+            mappedUpdates.map(({ raw: s, canonicalKey }: { raw: any; canonicalKey: string }) => {
+              const prevMatch = prevSignals.find((ps) => resolveCanonicalSignalKey(ps?.key) === canonicalKey);
+              const rawDays = typeof s === "object" ? Number(s?.targetDaysPerWeek) : NaN;
+              const targetDaysPerWeek =
+                Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 7
+                  ? Math.round(rawDays)
+                  : prevMatch?.targetDaysPerWeek
+                    ? prevMatch.targetDaysPerWeek
+                    : canonicalKey === "physical.gym" && Number.isFinite(Number(merged.rules?.minActiveDaysPerWeek))
+                      ? Math.min(7, Math.max(1, Math.round(Number(merged.rules.minActiveDaysPerWeek))))
+                      : getDefaultTargetDaysPerWeek(canonicalKey);
+              return {
+                key: canonicalKey,
+                weight: typeof s === "object" && Number(s?.weight) > 0 ? Number(s.weight) : prevMatch?.weight || 25,
+                direction:
+                  (typeof s === "object" && s?.direction) || prevMatch?.direction || "higher_better",
+                targetDaysPerWeek,
+              };
+            })
+          );
+        }
+      }
+
+      if (Array.isArray(p.updates.milestones)) {
+        const { normalizeGoalMilestones } = await import("./utils/goalMilestoneNormalizer");
+        merged.milestones = normalizeGoalMilestones(p.updates.milestones);
       }
 
       await GoalProposal.updateOne({ _id: pending._id }, { $set: { proposal: merged, status: "pending" } });
@@ -1170,7 +1251,8 @@ export class DiscardGoalProposalAdapter implements IKernelActionAdapter {
   async execute(proposal: ActionProposal, userId: string): Promise<any> {
     assertDatabaseConnected("discard_goal_proposal");
     const { GoalProposal } = await import("../../server/db/models/GoalProposal");
-    const pid = proposal.payload?.proposalId || proposal.targetEntityId;
+    const { toSafeObjectIdString } = await import("./utils/entityIdGuard");
+    const pid = toSafeObjectIdString(proposal.payload?.proposalId || proposal.targetEntityId);
     const filter: Record<string, any> = pid ? { _id: pid, userId } : { userId, status: "pending" };
     await GoalProposal.updateMany(filter, { $set: { status: "discarded" } });
     return { success: true, discarded: true, proposalId: pid || null };
@@ -1307,18 +1389,27 @@ export class ConfirmGoalAdapter implements IKernelActionAdapter {
 
     if (isDbConnected()) {
       const { GoalProposal } = await import("../../server/db/models/GoalProposal");
-      const pendingProposal = p.proposalId
-        ? await GoalProposal.findOne({ _id: p.proposalId, userId })
-        : explicitId
-          ? await GoalProposal.findOne({ _id: explicitId, userId })
+      const { toSafeObjectIdString } = await import("./utils/entityIdGuard");
+      const safeProposalId = toSafeObjectIdString(p.proposalId);
+      const safeExplicitId = toSafeObjectIdString(p.goalId || proposal.targetEntityId);
+
+      // Strict ObjectId guard: if LLM emits a placeholder like "habit_001", fall back to latest pending proposal
+      let pendingProposal = safeProposalId
+        ? await GoalProposal.findOne({ _id: safeProposalId, userId })
+        : safeExplicitId
+          ? await GoalProposal.findOne({ _id: safeExplicitId, userId })
           : await GoalProposal.findOne({ userId, status: "pending" }).sort({ createdAt: -1 });
+
+      if (!pendingProposal) {
+        pendingProposal = await GoalProposal.findOne({ userId, status: "pending" }).sort({ createdAt: -1 });
+      }
 
       if (pendingProposal || action === "modify" || action === "reject") {
         const { handleConfirmGoal } = await import("./adapters/handleConfirmGoal");
         return await handleConfirmGoal(
           {
             action,
-            goalId: explicitId,
+            goalId: safeExplicitId || undefined,
             modificationInstructions: p.modificationInstructions,
             updates: p.updates,
           },
@@ -1326,27 +1417,27 @@ export class ConfirmGoalAdapter implements IKernelActionAdapter {
         );
       }
 
-      if (explicitId) {
+      if (safeExplicitId) {
         const { updateGoal } = requireKernelBinding("goalEngine");
-        const clientMutationId = p.clientMutationId || `mut_goal_confirm_${explicitId}_${Date.now()}`;
+        const clientMutationId = p.clientMutationId || `mut_goal_confirm_${safeExplicitId}_${Date.now()}`;
         const result = await updateGoal(
           userId,
-          explicitId,
+          safeExplicitId,
           { status: "active", confirmedAt: new Date() },
           undefined,
           { clientMutationId, reason: "Goal confirmed via kernel adapter" }
         );
         if (!result.success) {
-          throw new Error(result.error || `Failed to confirm goal ${explicitId}`);
+          throw new Error(result.error || `Failed to confirm goal ${safeExplicitId}`);
         }
         const updated = result.goal;
         return {
           success: true,
-          goalId: explicitId,
+          goalId: safeExplicitId,
           title: updated?.title || "Goal",
           goal: updated,
           targetEntity: {
-            entityId: explicitId.toString(),
+            entityId: safeExplicitId.toString(),
             displayName: updated?.title || "Goal",
             entityType: "goal" as const,
             domain: "productivity" as const,
@@ -1355,7 +1446,7 @@ export class ConfirmGoalAdapter implements IKernelActionAdapter {
         };
       }
 
-      return { success: false, error: "No pending goal proposal or goalId found to confirm." };
+      return { success: false, error: "No pending goal proposal found to confirm." };
     }
     return {
       success: true,
@@ -1825,6 +1916,8 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
     QueryMemoryAdapter,
     SaveExplicitMemoryAdapter,
     CorrectMemoryAdapter,
+    WebResearchReadAdapter,
+    CapacitySlotFinderAdapter,
   } = require("./InternalReadAdapters");
   if (!registry.has("lifeos.tasks.query")) registry.register("lifeos.tasks.query", new QueryTasksAdapter());
   if (!registry.has("lifeos.goals.query")) registry.register("lifeos.goals.query", new QueryGoalsAdapter());
@@ -1834,6 +1927,22 @@ export function registerDefaultActionAdapters(registry: ActionAdapterRegistry = 
   if (!registry.has("lifeos.memory.search")) registry.register("lifeos.memory.search", new QueryMemoryAdapter());
   if (!registry.has("lifeos.memory.save_explicit")) registry.register("lifeos.memory.save_explicit", new SaveExplicitMemoryAdapter());
   if (!registry.has("lifeos.memory.correct")) registry.register("lifeos.memory.correct", new CorrectMemoryAdapter());
+  if (!registry.has("lifeos.research.web_search")) registry.register("lifeos.research.web_search", new WebResearchReadAdapter());
+  if (!registry.has("lifeos.planning.find_capacity_slots")) registry.register("lifeos.planning.find_capacity_slots", new CapacitySlotFinderAdapter());
+
+  // Phase 3 & 4: SSRF-safe URL/GitHub Analyzer + Rolling-Wave Task Batch Co-Design Adapters
+  const {
+    UrlResearchReadAdapter,
+    ProposeTaskBatchAdapter,
+    ReviseTaskBatchAdapter,
+    ConfirmTaskBatchAdapter,
+    DiscardTaskBatchAdapter,
+  } = require("./TaskBatchAndUrlAdapters");
+  if (!registry.has("lifeos.research.fetch_url")) registry.register("lifeos.research.fetch_url", new UrlResearchReadAdapter());
+  if (!registry.has("propose_task_batch")) registry.register("propose_task_batch", new ProposeTaskBatchAdapter());
+  if (!registry.has("revise_task_batch")) registry.register("revise_task_batch", new ReviseTaskBatchAdapter());
+  if (!registry.has("confirm_task_batch")) registry.register("confirm_task_batch", new ConfirmTaskBatchAdapter());
+  if (!registry.has("discard_task_batch")) registry.register("discard_task_batch", new DiscardTaskBatchAdapter());
 
   // Smart Alarm & Sleep/Wake Lifecycle Adapters
   const makeAlarmBridgeAdapter = (

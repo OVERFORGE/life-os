@@ -61,6 +61,7 @@ ${JSON.stringify(pending.proposal, null, 2)}
 Requested Changes: ${modificationSummary}
 
 Apply ONLY the specified changes. Keep everything else the same.
+CRITICAL: When updating a "finite_deliverable" goal, preserve EVERY milestone's existing "tasks" array (title, dueDate, dueTime, estimatedMinutes, priority) unless the user explicitly asked to remove or change them.
 Return the full updated proposal as strict JSON supporting BOTH natures:
 {
   "title": "...",
@@ -79,8 +80,29 @@ Return the full updated proposal as strict JSON supporting BOTH natures:
 Preserve canonical signal keys (physical.gym, physical.steps, sleep.hours, mental.energy, etc.), use integer percentage weights summing to 100, and include targetDaysPerWeek (1-7) per signal.
 `;
         try {
-            const res = await invokeLifeOSChat({ messages: [{ role: "user", content: mergePrompt }], temperature: 0, model });
-            const merged = JSON.parse(cleanLLMResponse(res));
+            const res = await invokeLifeOSChat({
+                messages: [{ role: "user", content: mergePrompt }],
+                temperature: 0,
+                maxTokens: 2400,
+                model,
+            });
+            const cleaned = cleanLLMResponse(res);
+            let merged: any;
+            try {
+                merged = JSON.parse(cleaned);
+            } catch {
+                const start = cleaned.indexOf("{");
+                const end = cleaned.lastIndexOf("}");
+                if (start !== -1 && end > start) {
+                    merged = JSON.parse(cleaned.slice(start, end + 1));
+                } else {
+                    throw new Error("Could not parse updated draft.");
+                }
+            }
+            if (Array.isArray(merged?.milestones)) {
+                const { normalizeGoalMilestones } = await import("../utils/goalMilestoneNormalizer");
+                merged.milestones = normalizeGoalMilestones(merged.milestones);
+            }
             await upsertCatalogDocWithOutbox({
                 userId,
                 model: GoalProposal,
@@ -97,10 +119,13 @@ Preserve canonical signal keys (physical.gym, physical.steps, sleep.hours, menta
             return {
                 type: "confirm_goal",
                 success: true,
+                proposalId: String(pending._id),
+                proposal: pending.proposal,
                 data: {
                     updated: true,
+                    proposalId: String(pending._id),
                     proposal: pending.proposal,
-                    ai_instruction: `The goal proposal has been updated based on the user's changes. Present the UPDATED proposal: Title: "${pending.proposal.title}", Signals: ${[...(pending.proposal.signals || []), ...(pending.proposal.newSignals?.map((s: any) => `${s.label}`) || [])].join(", ")}. Ask again: "Does this look good now? Say yes to create it."`,
+                    ai_instruction: `The goal proposal has been updated based on the user's changes.`,
                 },
             };
         } catch (e: any) {

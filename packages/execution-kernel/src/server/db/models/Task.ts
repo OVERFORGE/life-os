@@ -99,6 +99,8 @@ const TaskSchema = new mongoose.Schema(
       actualDurationMinutes: { type: Number, min: 1, default: null },
       categoryKey: { type: String, default: null },
       archetypeKey: { type: String, default: null },
+      goalTitle: { type: String, default: null },
+      milestoneTitle: { type: String, default: null },
     },
 
     // Inline subtasks (lightweight checklist items, not full Task documents)

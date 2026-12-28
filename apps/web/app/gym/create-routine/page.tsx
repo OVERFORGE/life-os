@@ -1,5 +1,7 @@
 "use client";
 
+import { appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, useLayoutEffect, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -101,10 +103,10 @@ function CreateRoutineInner() {
 
   const handleSave = async () => {
     if (!routineName.trim() || !selectedGym) {
-      return alert("Please select a gym and name your routine.");
+      return appNotify({ title: "Missing details", message: "Please select a gym and name your routine.", tone: "error" });
     }
     const validDays = splitDays.filter((d) => d.dayName.trim().length > 0);
-    if (validDays.length === 0) return alert("Add at least one split day.");
+    if (validDays.length === 0) return appNotify({ title: "Add a split day", message: "Add at least one split day.", tone: "error" });
 
     setSaving(true);
     try {
@@ -138,7 +140,7 @@ function CreateRoutineInner() {
         });
         router.push("/vitals?view=gym");
       } else {
-        alert(res.error || "Failed to save routine");
+        appNotify({ title: "Couldn't save routine", message: res.error || "Please try again.", tone: "error" });
       }
     } finally {
       setSaving(false);
@@ -226,10 +228,10 @@ function CreateRoutineInner() {
             data.url
           );
         } else {
-          alert("Could not upload image.");
+          appNotify({ title: "Upload failed", message: "Could not upload image.", tone: "error" });
         }
       } catch {
-        alert("Image upload requires an internet connection.");
+        appNotify({ title: "Offline", message: "Image upload requires an internet connection.", tone: "error" });
       } finally {
         setLoading(false);
         if (fileInputRef.current) fileInputRef.current.value = "";

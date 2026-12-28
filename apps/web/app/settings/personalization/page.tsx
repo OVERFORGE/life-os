@@ -1,5 +1,7 @@
 "use client";
 
+import { appNotify } from "@/components/ui/ConfirmDialog";
+
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -150,11 +152,11 @@ export default function PersonalizationPage() {
             }
           } else {
             const err = await res.json();
-            alert(err.error || "Failed to process pronunciation sample");
+            appNotify({ title: "Pronunciation failed", message: err.error || "Could not process sample.", tone: "error" });
           }
         } catch (e: any) {
           console.error("Failed to upload pronunciation sample:", e);
-          alert("Error uploading sample: " + e.message);
+          appNotify({ title: "Upload error", message: e.message, tone: "error" });
         } finally {
           setIsProcessingSample(false);
         }
@@ -164,7 +166,7 @@ export default function PersonalizationPage() {
       setIsRecording(true);
     } catch (err: any) {
       console.error("Microphone access error:", err);
-      alert("Could not access microphone: " + err.message);
+      appNotify({ title: "Microphone unavailable", message: err.message, tone: "error" });
     }
   };
 

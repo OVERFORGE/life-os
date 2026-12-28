@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { appConfirm } from "@/components/ui/ConfirmDialog";
 import { Check, Clock, Zap, Target, Trash2, Calendar, GripVertical } from "lucide-react";
 
 export function TaskInspector({ taskId }: { taskId: string }) {
@@ -64,7 +65,13 @@ export function TaskInspector({ taskId }: { taskId: string }) {
   };
 
   const deleteTask = async () => {
-    if (typeof window !== "undefined" && window.confirm("Are you sure you want to delete this task?")) {
+    const ok = await appConfirm({
+      title: "Delete task?",
+      description: "Remove this task from your list?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (ok) {
       await fetch(`/api/tasks/delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

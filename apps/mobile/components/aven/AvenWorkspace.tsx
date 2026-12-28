@@ -36,6 +36,7 @@ import {
   type AvenMissingConnection,
   type AvenToolActivity,
 } from '../../services/AvenStreamClient';
+import { useConfirm } from '../ui/ConfirmSheet';
 import { apiClient } from '../../utils/apiClient';
 import { scheduleAllTaskReminders } from '../../utils/notifications';
 import { ActiveExecutionNotificationManager } from '../../services/ActiveExecutionNotificationManager';
@@ -271,27 +272,26 @@ export function AvenWorkspace({
     handleSend(approved ? `Confirm action (${confirm.actionId})` : `Cancel action (${confirm.actionId})`);
   };
 
-  const handleDeleteConversation = (convId: string) => {
-    Alert.alert('Delete Conversation', 'Remove this thread from history?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await apiClient.delete(`/conversations/${encodeURIComponent(convId)}`);
-            setConversations((prev) => prev.filter((c) => c.conversationId !== convId));
-            if (activeConversationId === convId) {
-              setActiveConversationId(undefined);
-              setMessages([]);
-              setActiveTitle('Aven');
-            }
-          } catch {
-            // Ignore delete error
-          }
-        },
-      },
-    ]);
+  const { confirm } = useConfirm();
+  const handleDeleteConversation = async (convId: string) => {
+    const ok = await confirm({
+      title: 'Delete conversation?',
+      description: 'Remove this thread from history?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await apiClient.delete(`/conversations/${encodeURIComponent(convId)}`);
+      setConversations((prev) => prev.filter((c) => c.conversationId !== convId));
+      if (activeConversationId === convId) {
+        setActiveConversationId(undefined);
+        setMessages([]);
+        setActiveTitle('Aven');
+      }
+    } catch {
+      // Ignore delete error
+    }
   };
 
   return (
@@ -416,9 +416,11 @@ export function AvenWorkspace({
                     {hasContent ? (
                       <MobileMarkdown content={item.content} />
                     ) : (
-                      <View style={styles.thinkingPill}>
-                        <View style={styles.thinkingDot} />
-                        <Text style={styles.thinkingText}>Thinking...</Text>
+                      <View style={styles.thinkingRow}>
+                        <View style={styles.thinkingRing}>
+                          <View style={styles.thinkingDot} />
+                        </View>
+                        <Text style={styles.thinkingText}>Thinking through your request…</Text>
                       </View>
                     )}
                     {item.confirmation ? (
@@ -709,27 +711,31 @@ const styles = StyleSheet.create({
     width: '100%',
     paddingVertical: 2,
   },
-  thinkingPill: {
+  thinkingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     alignSelf: 'flex-start',
-    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#17171A',
+  },
+  thinkingRing: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
     borderWidth: 1,
-    borderColor: '#23242A',
+    borderColor: 'rgba(217, 139, 43, 0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   thinkingDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#ffb86c',
+    backgroundColor: '#D98B2B',
   },
   thinkingText: {
-    color: '#D8D5CD',
-    fontSize: 12,
+    color: '#B8B4AA',
+    fontSize: 13,
   },
   toolStrip: {
     flexDirection: 'row',

@@ -735,7 +735,45 @@ export class KernelCapabilityService implements IKernelCapabilityService {
         };
       }
 
-      const results = await this.executeActionBatch(userId, validation.validDecisions);
+      let results: KernelExecutionResult[];
+      try {
+        results = await this.executeActionBatch(userId, validation.validDecisions);
+      } catch (batchErr: any) {
+        const errMsg = batchErr?.message || String(batchErr);
+        this.auditStore.set(cacheKey, {
+          idempotencyKey,
+          actionId: proposal.id,
+          userId,
+          actionType: proposal.actionType,
+          requestFingerprint,
+          status: "FAILED",
+          error: errMsg,
+          timestamp: Date.now(),
+        });
+        if (useAuditModel) {
+          try {
+            await this.auditModel.updateOne(
+              { userId, idempotencyKey },
+              {
+                $set: {
+                  status: "FAILED",
+                  error: errMsg,
+                  completedAt: new Date(),
+                },
+              }
+            );
+          } catch { }
+        }
+        return {
+          actionId: proposal.id,
+          idempotencyKey,
+          actionType: proposal.actionType,
+          status: "FAILED",
+          success: false,
+          error: errMsg,
+          timestamp: Date.now(),
+        };
+      }
       const mainResult = results[0];
 
       // Update durable store with terminal state
@@ -992,7 +1030,7 @@ export class KernelCapabilityService implements IKernelCapabilityService {
   }
 
   private async getAggregateCurrentVersion(actionType: string, aggregateId: string): Promise<number | null> {
-    if (!this.aggregateModelResolver || !aggregateId) return null;
+    if (!this.aggregateModelResolver || !aggregateId || !/^[a-fA-F0-9]{24}$/.test(aggregateId)) return null;
     try {
       const model = this.aggregateModelResolver(actionType);
       if (!model) return null;

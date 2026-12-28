@@ -554,6 +554,27 @@ export class WorldModelBridge {
         mappedProvenance = "TELEMETRY";
       }
 
+      // Real physical telemetry from canonical SleepRecoverySnapshot (fallback to newest obs)
+      const canonicalSleep = kernelSnapshot.subsystems.sleepRecovery;
+      const latestSleepObs = [...observations].reverse().find((o: any) => o.type === "SleepDurationHours");
+      const sleepHoursVal = canonicalSleep?.durationHours?.value ?? (latestSleepObs ? Number(latestSleepObs.rawValue) : null);
+      const sleepMins = typeof sleepHoursVal === "number" ? Math.round(sleepHoursVal * 60) : null;
+      const sleepQuality = canonicalSleep?.recoveryScore?.value ?? null;
+
+      // Decouple Fatigue from (1 - energy): combine strain, personal sleep debt, and energy depletion
+      const sleepDebtNorm = sleepQuality !== null ? Math.max(0, Math.min(1, 1 - sleepQuality)) : 0.3;
+      const decoupledFatigue = Number(
+        Math.max(
+          0,
+          Math.min(
+            1,
+            0.40 * cognitiveEstimate.stress.estimate +
+              0.35 * sleepDebtNorm +
+              0.25 * (1.0 - cognitiveEstimate.energy.estimate)
+          )
+        ).toFixed(2)
+      );
+
       cognitiveState = {
         state: stateLabel,
         confidence: cognitiveEstimate.focusReadiness.confidence,
@@ -564,21 +585,23 @@ export class WorldModelBridge {
           ...cognitiveEstimate.stress.primaryFactors,
           ...cognitiveEstimate.energy.primaryFactors,
         ],
-        estimatedFatigue: Number((1.0 - cognitiveEstimate.energy.estimate).toFixed(2)),
+        estimatedFatigue: decoupledFatigue,
         estimatedReadiness: cognitiveEstimate.focusReadiness.estimate,
         evidenceEvaluationStatus: "EVALUATED",
       };
 
-      // Real physical telemetry from canonical SleepRecoverySnapshot (fallback to newest obs)
-      const canonicalSleep = kernelSnapshot.subsystems.sleepRecovery;
-      const latestSleepObs = [...observations].reverse().find((o: any) => o.type === "SleepDurationHours");
-      const sleepHoursVal = canonicalSleep?.durationHours?.value ?? (latestSleepObs ? Number(latestSleepObs.rawValue) : null);
-      const sleepMins = typeof sleepHoursVal === "number" ? Math.round(sleepHoursVal * 60) : null;
-      const sleepQuality = canonicalSleep?.recoveryScore?.value ?? null;
-
       let recoveryStatus: "OPTIMAL" | "ADEQUATE" | "IMPAIRED" | "UNKNOWN" = "UNKNOWN";
       if (sleepQuality !== null) {
-        recoveryStatus = sleepQuality >= 0.75 ? "OPTIMAL" : sleepQuality >= 0.5 ? "ADEQUATE" : "IMPAIRED";
+        if (sleepQuality >= 0.75) {
+          recoveryStatus = "OPTIMAL";
+        } else if (
+          sleepQuality >= 0.5 ||
+          (cognitiveEstimate.energy.estimate >= 0.70 && cognitiveEstimate.stress.estimate <= 0.40)
+        ) {
+          recoveryStatus = "ADEQUATE";
+        } else {
+          recoveryStatus = "IMPAIRED";
+        }
       }
 
       if (sleepMins === null) {

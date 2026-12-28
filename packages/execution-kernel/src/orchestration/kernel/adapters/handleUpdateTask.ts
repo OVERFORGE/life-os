@@ -3,6 +3,7 @@ import { requireKernelBinding } from "../../../persistence/KernelAppBindings";
 const findTaskByTitle = (...args: any[]) => requireKernelBinding("taskEngine").findTaskByTitle(...args);
 const updateTask = (...args: any[]) => requireKernelBinding("taskEngine").updateTask(...args);
 import { Task } from "../../../server/db/models/Task";
+import { isValidObjectId } from "../utils/entityIdGuard";
 import { User } from "../../../server/db/models/User";
 import { getActiveDate, parseLocalToUTC } from "../../../automation/timeUtils";
 import { validateAndNormalizeTaskUpdate } from "../../../validation/TaskSchemaValidator";
@@ -86,7 +87,7 @@ export async function handleUpdateTask(payload: any, userId: string) {
   }
 
   // If a new dueDate is being set and no explicit new reminders, shift existing reminders proportionally
-  if (newDueDate && resolvedReminders.length === 0) {
+  if (newDueDate && resolvedReminders.length === 0 && isValidObjectId(taskId)) {
     const existingTask = await Task.findOne({ _id: taskId, userId }).lean();
     if (existingTask && (existingTask as any).reminders?.length > 0) {
       const oldDueDateObj = new Date((existingTask as any).dueDate + 'T00:00:00');

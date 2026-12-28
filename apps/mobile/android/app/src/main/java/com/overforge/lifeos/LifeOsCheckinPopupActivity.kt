@@ -320,7 +320,7 @@ class LifeOsCheckinPopupActivity : Activity() {
     }
 
     private fun submitMorning() {
-        val sleepSummary = LifeOsSleepDetector.getLastSleepSummary(this)
+        val sleepSummary = LifeOsSleepDetector.getLastSleepSummaryWithSource(this)
         val body = JSONObject().apply {
             put("date", dateStr)
             put("slotIndex", 0)
@@ -330,6 +330,10 @@ class LifeOsCheckinPopupActivity : Activity() {
             if (sleepSummary != null) {
                 val hrs = ((sleepSummary.second - sleepSummary.first) / 3_600_000.0).coerceIn(1.0, 14.0)
                 put("sleepHours", Math.round(hrs * 100.0) / 100.0)
+                put("sleepStartUtc", sleepSummary.first)
+                // Always tag passive phone heuristics honestly so server-side SleepArbitrator
+                // lets explicit "going to sleep" / alarm windows override them!
+                put("sleepSource", sleepSummary.third)
             }
         }
         postToApi("/daily-session/wake", body, dismissOnSuccess = true)

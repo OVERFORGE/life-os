@@ -91,11 +91,31 @@ export class CapacityEstimator {
       };
     }
 
+    // Dynamic acute-energy weighting: fresh direct user check-ins (< 2h old) carry higher immediate weight
+    let wAcute: number = CAPACITY_CONSTANTS.BASE_WEIGHTS.ACUTE_ENERGY;
+    let wRec: number = CAPACITY_CONSTANTS.BASE_WEIGHTS.RECOVERY;
+    let wStrain: number = CAPACITY_CONSTANTS.BASE_WEIGHTS.STRAIN_RESERVE;
+    if (
+      latestEnergySignal &&
+      latestEnergySignal.value !== null &&
+      (latestEnergySignal.provenance === "DIRECT_USER" ||
+        latestEnergySignal.provenance === "CONVERSATION_EXPLICIT")
+    ) {
+      const obsMs = latestEnergySignal.observedAtMs ?? referenceTimestampMs;
+      const ageHours = Math.max(0, (referenceTimestampMs - obsMs) / MS_PER_HOUR);
+      if (ageHours <= 2.0) {
+        const freshness = Math.max(0, 1 - ageHours / 2.0);
+        wAcute = Number((0.45 + 0.15 * freshness).toFixed(3));
+        wRec = Number((0.35 - 0.10 * freshness).toFixed(3));
+        wStrain = Number((0.20 - 0.05 * freshness).toFixed(3));
+      }
+    }
+
     const baseCapacity = weightedPresenceAverage(
       [
-        { signal: acuteEnergy, weight: CAPACITY_CONSTANTS.BASE_WEIGHTS.ACUTE_ENERGY },
-        { signal: recovery, weight: CAPACITY_CONSTANTS.BASE_WEIGHTS.RECOVERY },
-        { signal: strainReserve, weight: CAPACITY_CONSTANTS.BASE_WEIGHTS.STRAIN_RESERVE },
+        { signal: acuteEnergy, weight: wAcute },
+        { signal: recovery, weight: wRec },
+        { signal: strainReserve, weight: wStrain },
       ],
       "HYBRID"
     );

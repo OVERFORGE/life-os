@@ -7,6 +7,7 @@ import { ArrowLeft, Plus, Dna, Layers, Leaf, Camera, Edit2, Trash2, X, Check, Co
 import { useRouter } from 'expo-router';
 import { useFocusCallback } from '../../../utils/useFocusQuery';
 import { useToast } from '../../../components/ui/Toast';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../utils/api';
 import { invalidateHealthAndGym } from '../../../utils/queryClient';
 import { getFoodId } from '../../../utils/nutritionMath';
@@ -144,11 +145,15 @@ export default function FoodLibraryScreen() {
     }
   };
 
-  const deleteFood = (id: string, name: string) => {
-    Alert.alert('Delete Food', `Remove "${name}" from your library?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => void performDeleteFood(id, name) },
-    ]);
+  const { confirm } = useConfirm();
+  const deleteFood = async (id: string, name: string) => {
+    const ok = await confirm({
+      title: 'Delete food?',
+      description: `Remove "${name}" from your library?`,
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (ok) void performDeleteFood(id, name);
   };
 
   const performDeleteTemplate = async (id: string, name: string) => {
@@ -170,11 +175,14 @@ export default function FoodLibraryScreen() {
     }
   };
 
-  const deleteTemplate = (id: string, name: string) => {
-    Alert.alert('Delete Template', `Delete "${name}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => void performDeleteTemplate(id, name) },
-    ]);
+  const deleteTemplate = async (id: string, name: string) => {
+    const ok = await confirm({
+      title: 'Delete template?',
+      description: `Remove "${name}"?`,
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (ok) void performDeleteTemplate(id, name);
   };
 
   return (

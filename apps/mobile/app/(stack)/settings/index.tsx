@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ChevronRight } from 'lucide-react-native';
 import { darkTheme } from '@life-os/design-system';
+import { useConfirm } from '../../../components/ui/ConfirmSheet';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { computeUserInitials } from '../../../components/navigation/GlobalHeader';
 import { useFocusQuery } from '../../../utils/useFocusQuery';
@@ -66,6 +67,7 @@ function StudioRow({ title, valueText, onPress, showDivider = false }: StudioRow
 }
 
 export default function SettingsStudioScreen() {
+  const { confirm } = useConfirm();
   const router = useRouter();
   const qc = useQueryClient();
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -142,32 +144,29 @@ export default function SettingsStudioScreen() {
     memoryOverview?.data?.stats?.activeCount ?? memoryOverview?.stats?.activeCount ?? 0;
   const sessionCount = Array.isArray(sessionsData?.sessions) ? sessionsData!.sessions!.length : 1;
 
-  const handleClearCache = () => {
-    Alert.alert('Clear Offline Cache', 'Refresh cached dashboard, timeline, and memory data?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Clear Cache',
-        onPress: () => {
-          void import('../../../utils/queryClient').then(({ clearQueryCacheOnSignOut }) =>
-            clearQueryCacheOnSignOut()
-          );
-        },
-      },
-    ]);
+  const handleClearCache = async () => {
+    const ok = await confirm({
+      title: 'Clear offline cache?',
+      description: 'Refresh cached dashboard, timeline, and memory data.',
+      confirmLabel: 'Clear',
+      tone: 'amber',
+    });
+    if (!ok) return;
+    void import('../../../utils/queryClient').then(({ clearQueryCacheOnSignOut }) =>
+      clearQueryCacheOnSignOut()
+    );
   };
 
-  const handleSignOut = () => {
-    Alert.alert('Sign Out', 'Clear local caches and sign out of LifeOS on this device?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out',
-        style: 'destructive',
-        onPress: async () => {
-          await performFullSignOut();
-          router.replace('/login');
-        },
-      },
-    ]);
+  const handleSignOut = async () => {
+    const ok = await confirm({
+      title: 'Sign out?',
+      description: 'Clear local caches and sign out of LifeOS on this device.',
+      confirmLabel: 'Sign out',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    await performFullSignOut();
+    router.replace('/login');
   };
 
   return (

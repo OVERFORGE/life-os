@@ -6,6 +6,7 @@ import { DailyCheckinScheduleModel } from "@/server/db/models/DailyCheckinSchedu
 import { DailyLog } from "@/server/db/models/DailyLog";
 import { DailySession } from "@/features/dailySession/models/DailySession";
 import { cancelWakeCascadeAfterCheckin } from "@/server/services/alarmService";
+import { resolveAuthoritativeSleepWindow } from "@/server/services/sleepArbitrator";
 import {
   broadcastCheckinResolved,
   broadcastCheckinScheduleUpdated,
@@ -157,25 +158,20 @@ export async function POST(req: Request) {
     );
   }
 
-  // Optional initial morning answers (Sleep Hours, Sleep Quality 1-5, Morning Energy 1-5)
-  let sleepHours =
-    typeof body?.sleepHours === "number" && body.sleepHours >= 1 && body.sleepHours <= 16
-      ? Number(body.sleepHours.toFixed(2))
-      : undefined;
-  if (sleepHours === undefined) {
-    const prevSession: any = await DailySession.findOne({
-      userId,
-      sleepTimestampUtc: { $ne: null, $lt: wakeTimestampUtc },
-    })
-      .sort({ sleepTimestampUtc: -1 })
-      .lean();
-    if (prevSession?.sleepTimestampUtc) {
-      const autoHours = (wakeTimestampUtc - prevSession.sleepTimestampUtc) / 3_600_000;
-      if (autoHours >= 1 && autoHours <= 16) {
-        sleepHours = Number(autoHours.toFixed(2));
-      }
-    }
-  }
+  // Optional initial morning answers — arbitrated by strict source priority
+  const existingLog: any = await DailyLog.findOne({ userId, date: computed.date }).lean();
+  const resolvedSleep = await resolveAuthoritativeSleepWindow({
+    userId,
+    wakeTimestampUtc,
+    timezone,
+    incomingHours: typeof body?.sleepHours === "number" ? body.sleepHours : null,
+    incomingSleepTime: typeof body?.sleepTime === "string" ? body.sleepTime.trim() : null,
+    incomingWakeTime: typeof body?.wakeTime === "string" ? body.wakeTime.trim() : null,
+    incomingSleepStartUtc: typeof body?.sleepStartUtc === "number" ? body.sleepStartUtc : null,
+    incomingSource: typeof body?.sleepSource === "string" ? body.sleepSource : null,
+    existingSleep: existingLog?.sleep || null,
+  });
+  const sleepHours = resolvedSleep?.hours;
   const sleepQuality =
     typeof body?.sleepQuality === "number" && body.sleepQuality >= 1 && body.sleepQuality <= 5
       ? Math.round(body.sleepQuality)
@@ -197,18 +193,23 @@ export async function POST(req: Request) {
       }
     }
 
-    const existingLog: any = await DailyLog.findOne({ userId, date: computed.date }).lean();
     const prevCheckins: any[] = Array.isArray(existingLog?.mental?.energyCheckins)
       ? existingLog.mental.energyCheckins
       : [];
 
     const dotUpdates: Record<string, any> = {};
-    if (sleepHours !== undefined) dotUpdates["sleep.hours"] = sleepHours;
-    if (typeof body?.sleepTime === "string" && body.sleepTime.trim()) {
-      dotUpdates["sleep.sleepTime"] = body.sleepTime.trim();
-    }
-    if (typeof body?.wakeTime === "string" && body.wakeTime.trim()) {
-      dotUpdates["sleep.wakeTime"] = body.wakeTime.trim();
+    if (resolvedSleep) {
+      dotUpdates["sleep.hours"] = resolvedSleep.hours;
+      dotUpdates["sleep.sleepTime"] = resolvedSleep.sleepTime;
+      dotUpdates["sleep.wakeTime"] = resolvedSleep.wakeTime;
+      if (resolvedSleep.sleepStartUtc !== null) {
+        dotUpdates["sleep.sleepStartUtc"] = resolvedSleep.sleepStartUtc;
+      }
+      if (resolvedSleep.wakeEndUtc !== null) {
+        dotUpdates["sleep.wakeEndUtc"] = resolvedSleep.wakeEndUtc;
+      }
+      dotUpdates["sleep.source"] = resolvedSleep.source;
+      dotUpdates["sleep.confidence"] = resolvedSleep.confidence;
     }
     if (sleepQuality !== undefined) {
       dotUpdates["sleep.quality"] = sleepQuality;

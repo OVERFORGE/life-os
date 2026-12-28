@@ -1,9 +1,21 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { Target, Activity, Zap, TrendingUp, AlertCircle, Sparkles } from "lucide-react";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { queryKeys } from "@/lib/queryKeys";
+import {
+  CACHE_TTLS,
+  getCacheEntry,
+  invalidateCacheByTags,
+  removeCacheEntry,
+  setCacheEntry,
+} from "@/lib/clientCache";
 
 export function GoalInspector({ goalId }: { goalId: string }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { confirm, notify } = useConfirm();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -56,10 +68,45 @@ export function GoalInspector({ goalId }: { goalId: string }) {
             </button>
             <button 
               onClick={async () => {
-                if (confirm("Are you sure you want to delete this goal?")) {
-                  await fetch(`/api/goals/${goalId}`, { method: "DELETE" });
-                  router.push("/goals");
-                }
+                const ok = await confirm({
+                  title: goal.nature === "habitual_cadence" ? "Delete habit?" : "Delete goal?",
+                  description: `Remove "${goal.title}" from your active list?`,
+                  confirmLabel: "Delete",
+                  tone: "danger",
+                });
+                if (!ok) return;
+                const prevList =
+                  queryClient.getQueryData<any[]>(queryKeys.goals()) ??
+                  getCacheEntry<any[]>("goals:list")?.data ??
+                  [];
+                const nextList = prevList.filter(
+                  (g: any) => String(g.id ?? g._id) !== String(goalId)
+                );
+                queryClient.setQueryData(queryKeys.goals(), nextList);
+                setCacheEntry("goals:list", nextList, {
+                  ...CACHE_TTLS.goals,
+                  tags: ["goals", "dashboard", "world"],
+                });
+                removeCacheEntry(`goals:detail:${goalId}`);
+                router.push("/trajectory");
+                void fetch(`/api/goals/${goalId}`, { method: "DELETE", keepalive: true })
+                  .then((res) => {
+                    if (!res.ok) throw new Error("Delete failed");
+                    invalidateCacheByTags(["dashboard", "world"]);
+                    void queryClient.invalidateQueries({ queryKey: queryKeys.goals() });
+                  })
+                  .catch(() => {
+                    queryClient.setQueryData(queryKeys.goals(), prevList);
+                    setCacheEntry("goals:list", prevList, {
+                      ...CACHE_TTLS.goals,
+                      tags: ["goals", "dashboard", "world"],
+                    });
+                    notify({
+                      title: "Couldn't delete",
+                      message: `"${goal.title}" was restored.`,
+                      tone: "error",
+                    });
+                  });
               }}
               className="px-3 py-1.5 text-xs font-medium bg-[#E8414A]/10 border border-[#E8414A]/20 rounded-lg text-[#E8414A] hover:bg-[#E8414A]/20 transition-colors"
             >

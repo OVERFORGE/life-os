@@ -13,6 +13,7 @@ import {
   Trash2, Edit3, X, ChevronRight, AlertCircle, Calendar,
   AlarmClock, History
 } from 'lucide-react-native';
+import { useConfirm } from '../../../../components/ui/ConfirmSheet';
 import { fetchWithAuth } from '../../../../utils/api';
 import { formatLocalDateOnly, getRelativeLocalDateOnly, parseLocalDateOnly } from '../../../../utils/timezone';
 import { scheduleAllTaskReminders } from '../../../../utils/notifications';
@@ -26,6 +27,7 @@ const PRIORITY_CONFIG: Record<string, { color: string; border: string; label: st
 };
 
 export default function TasksScreen() {
+  const { confirm } = useConfirm();
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [tasksData, setTasksData] = useState<any>(null);
@@ -71,24 +73,24 @@ export default function TasksScreen() {
       .catch(() => loadTasks(true));
   };
 
-  const handleDelete = (taskId: string) => {
-    Alert.alert('Delete Task', 'This cannot be undone.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive', onPress: () => {
-          // Optimistic — remove immediately, send request in bg
-          const upd = (list: any[]) => list?.filter(t => t._id !== taskId);
-          setTasksData((prev: any) => ({ today: upd(prev.today), upcoming: upd(prev.upcoming), overdue: upd(prev.overdue) }));
-          closeModal();
-          fetchWithAuth('/tasks/delete', { method: 'POST', body: JSON.stringify({ taskId }) })
-            .then(() => {
-              void invalidateTasksAndTimeline();
-              scheduleAllTaskReminders().catch(() => {});
-            })
-            .catch(() => loadTasks(true));
-        }
-      },
-    ]);
+  const handleDelete = async (taskId: string) => {
+    const ok = await confirm({
+      title: 'Delete task?',
+      description: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    // Optimistic — remove immediately, send request in bg
+    const upd = (list: any[]) => list?.filter(t => t._id !== taskId);
+    setTasksData((prev: any) => ({ today: upd(prev.today), upcoming: upd(prev.upcoming), overdue: upd(prev.overdue) }));
+    closeModal();
+    fetchWithAuth('/tasks/delete', { method: 'POST', body: JSON.stringify({ taskId }) })
+      .then(() => {
+        void invalidateTasksAndTimeline();
+        scheduleAllTaskReminders().catch(() => {});
+      })
+      .catch(() => loadTasks(true));
   };
 
   const handleReschedule = async () => {
