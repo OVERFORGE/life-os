@@ -9,6 +9,33 @@ import { stripThinkTags } from './thinkFilter';
 import { MobileVoiceModelManager } from '../services/localVoice/MobileVoiceModelManager';
 import { resolveKokoroVoice } from '../services/localVoice/voiceModelRegistry';
 
+import { NativeModules, Platform } from 'react-native';
+import { getBaseUrl } from './api';
+
+function getNativePcmAudio(): {
+  streamPcmPost: (url: string, bearerToken: string, jsonBody: string) => Promise<string>;
+  playWavFile: (filePath: string) => Promise<string>;
+  stopImmediate: () => void;
+  release: () => void;
+} | null {
+  if (Platform.OS !== 'android') return null;
+  const mod = NativeModules?.LifeOsPcmAudio;
+  return mod && typeof mod.streamPcmPost === 'function' ? mod : null;
+}
+
+let audioModeConfiguredForSession = false;
+async function ensureAudioModeOnce() {
+  if (audioModeConfiguredForSession) return;
+  audioModeConfiguredForSession = true;
+  await setAudioModeAsync({
+    allowsRecording: true,
+    playsInSilentMode: true,
+    shouldPlayInBackground: true,
+  }).catch(() => {
+    audioModeConfiguredForSession = false;
+  });
+}
+
 export function splitIntoSpeechClauses(
   buffer: string,
   isFirstChunk: boolean
@@ -20,25 +47,27 @@ export function splitIntoSpeechClauses(
   let working = buffer;
 
   if (isFirstChunk) {
-    const firstClause = working.match(
-      /^(.{12,}?(?:[.!?]+(?=\s|$)|(?<!\d)[:;—](?=\s)|\n+))([\s\S]*)$/
+    const firstSentence = working.match(
+      /^(.{18,}?(?:[.!?]+(?=\s|$)|\n+))([\s\S]*)$/
     );
-    if (firstClause) {
-      const c = firstClause[1].trim();
+    if (firstSentence) {
+      const c = firstSentence[1].trim();
       if (c.length > 0) ready.push(c);
-      working = firstClause[2];
-    } else if (working.length >= 36) {
-      const commaIdx = working.indexOf(',', 24);
-      if (commaIdx !== -1 && commaIdx <= 90) {
-        const c = working.slice(0, commaIdx + 1).trim();
+      working = firstSentence[2];
+    } else if (working.length >= 65) {
+      // Only break at soft punctuation when the opening sentence is already long (>= 55 chars)
+      const softBreak = working.slice(55, 160).search(/[;:—,](\s|$)/);
+      if (softBreak !== -1) {
+        const splitPos = 55 + softBreak + 1;
+        const c = working.slice(0, splitPos).trim();
         if (c.length > 0) ready.push(c);
-        working = working.slice(commaIdx + 1);
+        working = working.slice(splitPos);
       }
     }
   }
 
   let cursor = 0;
-  const regex = /([^.!?\n]+[.!?\n]+)(?:\s+|$)/g;
+  const regex = /([^.!?\n]{3,}[.!?]+(?:\s+|$)|[^\n]{12,}\n+)/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(working)) !== null) {
     const sentence = match[1].trim();
@@ -49,9 +78,9 @@ export function splitIntoSpeechClauses(
   }
 
   let remainder = working.slice(cursor);
-  if (remainder.length > 140) {
-    const splitIdx = Math.max(remainder.lastIndexOf(',', 140), remainder.lastIndexOf(' ', 140));
-    if (splitIdx > 20) {
+  if (remainder.length > 220) {
+    const splitIdx = Math.max(remainder.lastIndexOf(',', 220), remainder.lastIndexOf(' ', 220));
+    if (splitIdx > 60) {
       const chunk = remainder.slice(0, splitIdx).trim();
       if (chunk.length > 0) ready.push(chunk + '.');
       remainder = remainder.slice(splitIdx + 1);
@@ -348,6 +377,10 @@ export async function speakAndListen(text: string, onFinish: () => void, voice?:
 export async function stopSpeaking() {
   playbackGeneration++;
   Speech.stop();
+  const nativePcm = getNativePcmAudio();
+  if (nativePcm) {
+    try { nativePcm.stopImmediate(); } catch (_) {}
+  }
   if (activeSubscription) {
     activeSubscription.remove();
     activeSubscription = null;
@@ -565,41 +598,94 @@ export class StreamingTtsQueue {
     });
   }
 
+  private async playSentenceSerialized(text: string, myGen: number): Promise<void> {
+    if (this.aborted || myGen !== this.generation) return;
+
+    await ensureAudioModeOnce();
+    const snap = await MobileVoiceModelManager.initialize().catch(() => MobileVoiceModelManager.getSnapshot());
+    const resolvedVoice = resolveKokoroVoice(this.voice || snap.localVoice);
+    const cloudVoice =
+      this.voice && !this.voice.startsWith('bm_') && !this.voice.startsWith('af_')
+        ? this.voice
+        : resolvedVoice.edgeVoice;
+
+    this.spokenTexts.push(text);
+    const nativePcm = getNativePcmAudio();
+
+    // 1. Primary Android B+C path: persistent native AudioTrack/MediaPlayer streaming from /api/voice/tts?format=pcm
+    if (nativePcm) {
+      try {
+        const session = await getSecureSession().catch(() => null);
+        const token = session?.token || '';
+        const baseUrl = getBaseUrl().replace(/\/+$/, '');
+        const userName = session?.userName || (await AsyncStorage.getItem('user_name').catch(() => null)) || undefined;
+        const phoneticName = (await AsyncStorage.getItem('user_phonetic_name').catch(() => null)) || undefined;
+        const body = JSON.stringify({
+          text,
+          voice: cloudVoice,
+          localVoice: resolvedVoice.id,
+          engine: 'cloud',
+          format: 'pcm',
+          ...(userName ? { userName } : {}),
+          ...(phoneticName ? { phoneticName } : {}),
+        });
+        this.onStartSpeaking?.();
+        const res = await nativePcm.streamPcmPost(`${baseUrl}/voice/tts`, token, body);
+        if (res === 'pcm_done' || res === 'mp3_done' || res === 'wav_done' || res === 'cancelled') {
+          return;
+        }
+      } catch {
+        // Fall through cleanly to serialized local Sherpa-ONNX offline synthesis
+      }
+    }
+
+    if (this.aborted || myGen !== this.generation) return;
+
+    // 2. Serialized local Sherpa-ONNX offline fallback (never called concurrently!)
+    try {
+      const { synthesizeLocalSpeech } = await import('../services/localVoice/MobileLocalVoiceRuntime');
+      const localSynth = await synthesizeLocalSpeech(text, resolvedVoice.id);
+      if (this.aborted || myGen !== this.generation) return;
+      if (localSynth?.uri) {
+        this.onStartSpeaking?.();
+        if (nativePcm) {
+          await nativePcm.playWavFile(localSynth.uri);
+          return;
+        }
+        await this.playPrepared({ text, uri: localSynth.uri, tempFile: null, useFallbackSpeech: false }, myGen);
+        return;
+      }
+    } catch {
+      // Fall through to expo-speech
+    }
+
+    if (this.aborted || myGen !== this.generation) return;
+
+    // 3. Final fallback: non-native / iOS / Expo Go cloud fetch or expo-speech
+    const prepared = await this.prepareClause(text, myGen);
+    if (this.aborted || myGen !== this.generation) {
+      if (prepared.tempFile) {
+        try { if (prepared.tempFile.exists) prepared.tempFile.delete(); } catch (_) {}
+      }
+      return;
+    }
+    this.onStartSpeaking?.();
+    await this.playPrepared(prepared, myGen);
+  }
+
   private async runLoop() {
     if (this.isRunning) return;
     this.isRunning = true;
     const myGen = this.generation;
 
     while (!this.aborted && myGen === this.generation) {
-      let currentPromise = this.nextPrefetchPromise;
-      this.nextPrefetchPromise = null;
-
-      if (!currentPromise) {
-        const nextText = this.pendingTexts.shift();
-        if (!nextText) break;
-        currentPromise = this.prepareClause(nextText, myGen);
-      }
-
-      // Immediately start prefetching clause N+1 in parallel while clause N prepares/plays
-      const upcomingText = this.pendingTexts.shift();
-      if (upcomingText) {
-        this.nextPrefetchPromise = this.prepareClause(upcomingText, myGen);
-      }
-
-      const prepared = await currentPromise;
-      if (this.aborted || myGen !== this.generation) {
-        if (prepared.tempFile) {
-          try { if (prepared.tempFile.exists) prepared.tempFile.delete(); } catch (_) {}
-        }
-        break;
-      }
-
-      this.onStartSpeaking?.();
-      await this.playPrepared(prepared, myGen);
+      const nextText = this.pendingTexts.shift();
+      if (!nextText) break;
+      await this.playSentenceSerialized(nextText, myGen);
     }
 
     this.isRunning = false;
-    if (!this.aborted && myGen === this.generation && this.streamDone && this.pendingTexts.length === 0 && !this.nextPrefetchPromise) {
+    if (!this.aborted && myGen === this.generation && this.streamDone && this.pendingTexts.length === 0) {
       this.onAllDone?.();
     }
   }

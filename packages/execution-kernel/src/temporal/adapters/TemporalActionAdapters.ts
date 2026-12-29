@@ -535,6 +535,25 @@ export class CancelOccurrenceAdapter implements IKernelActionAdapter {
     let title = p.title || "Scheduled block";
     let cancelDate: string = p.dateOnly || "";
 
+    // Unified delete routing for virtual ad-hoc ExecutionChronicle projections (adhoc_chron_*)
+    if (typeof occId === "string" && occId.startsWith("adhoc_chron_") && isDbConnected()) {
+      const chronicleId = `chron_${occId.slice("adhoc_chron_".length)}`;
+      const { ExecutionChronicle } = await import("../../server/db/models/ExecutionChronicle");
+      const deleted = await ExecutionChronicle.findOneAndDelete({ userId, chronicleId });
+      if (deleted) {
+        return {
+          cancelled: true,
+          occurrenceId: occId,
+          chronicleId,
+          title: deleted.title || title,
+          status: targetStatus,
+          deletedAdHocChronicle: true,
+          message: `Removed "${deleted.title || title}" from your timeline.`,
+        };
+      }
+      throw new Error(`[NOT_FOUND]: Ad-hoc chronicle '${chronicleId}' not found for user`);
+    }
+
     if (this.deps?.occurrenceModel || isDbConnected()) {
       const TemporalOccurrence = this.deps?.occurrenceModel || (await import("../../server/db/models/TemporalOccurrence")).TemporalOccurrence;
       const TemporalSeriesTemplate = this.deps?.seriesModel || (await import("../../server/db/models/TemporalSeriesTemplate")).TemporalSeriesTemplate;

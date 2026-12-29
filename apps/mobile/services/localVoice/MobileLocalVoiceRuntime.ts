@@ -4,6 +4,8 @@ import { resolveKokoroVoice, type LocalVoiceId } from './voiceModelRegistry';
 let cachedWhisperCtx: any = null;
 let cachedWhisperPath: string | null = null;
 let cachedTtsInitializedDir: string | null = null;
+// Strict single-flight mutex prevents concurrent native C++ SherpaOnnx calls from colliding
+let localTtsMutex: Promise<unknown> = Promise.resolve();
 
 function stripFileScheme(uri: string): string {
   return uri.startsWith('file://') ? uri.replace(/^file:\/\//, '') : uri;
@@ -75,47 +77,51 @@ export async function synthesizeLocalSpeech(
     return null;
   }
 
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const sherpaMod = require('@siteed/sherpa-onnx.rn');
-    const TTS = sherpaMod?.TTS ?? sherpaMod?.default?.TTS;
-    if (!TTS?.initialize || !TTS?.generateSpeech) return null;
+  const run = localTtsMutex.then(async (): Promise<{ uri: string } | null> => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const sherpaMod = require('@siteed/sherpa-onnx.rn');
+      const TTS = sherpaMod?.TTS ?? sherpaMod?.default?.TTS;
+      if (!TTS?.initialize || !TTS?.generateSpeech) return null;
 
-    const modelDir = stripFileScheme(snap.ttsModelDir);
-    if (cachedTtsInitializedDir !== modelDir) {
-      const initRes = await TTS.initialize({
-        modelDir,
-        ttsModelType: 'kokoro',
-        modelFile: 'model.int8.onnx',
-        voicesFile: 'voices.bin',
-        tokensFile: 'tokens.txt',
-        lexiconFile: 'lexicon-us-en.txt,lexicon-gb-en.txt',
-        lang: 'en',
-        numThreads: 2,
+      const modelDir = stripFileScheme(snap.ttsModelDir!);
+      if (cachedTtsInitializedDir !== modelDir) {
+        const initRes = await TTS.initialize({
+          modelDir,
+          ttsModelType: 'kokoro',
+          modelFile: 'model.int8.onnx',
+          voicesFile: 'voices.bin',
+          tokensFile: 'tokens.txt',
+          lexiconFile: 'lexicon-us-en.txt,lexicon-gb-en.txt',
+          lang: 'en',
+          numThreads: 2,
+        });
+        if (!initRes?.success) return null;
+        cachedTtsInitializedDir = modelDir;
+      }
+
+      const voice = resolveKokoroVoice(voiceId || snap.localVoice);
+      const result = await TTS.generateSpeech(text, {
+        speakerId: voice.speakerId,
+        speakingRate: 1.0,
+        playAudio: false,
       });
-      if (!initRes?.success) return null;
-      cachedTtsInitializedDir = modelDir;
+      const outPath: string | undefined =
+        result?.success && typeof result?.filePath === 'string'
+          ? result.filePath
+          : undefined;
+      if (outPath) {
+        const uri = outPath.startsWith('file://') ? outPath : `file://${outPath}`;
+        return { uri };
+      }
+      return null;
+    } catch (err) {
+      console.warn('[MobileLocalVoiceRuntime] Local Kokoro TTS unavailable, falling back to cloud:', err);
+      return null;
     }
-
-    const voice = resolveKokoroVoice(voiceId || snap.localVoice);
-    const result = await TTS.generateSpeech(text, {
-      speakerId: voice.speakerId,
-      speakingRate: 1.0,
-      playAudio: false,
-    });
-    const outPath: string | undefined =
-      result?.success && typeof result?.filePath === 'string'
-        ? result.filePath
-        : undefined;
-    if (outPath) {
-      const uri = outPath.startsWith('file://') ? outPath : `file://${outPath}`;
-      return { uri };
-    }
-    return null;
-  } catch (err) {
-    console.warn('[MobileLocalVoiceRuntime] Local Kokoro TTS unavailable, falling back to cloud:', err);
-    return null;
-  }
+  });
+  localTtsMutex = run.catch(() => null);
+  return run;
 }
 
 export interface RealtimeTranscriptionHandle {

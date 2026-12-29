@@ -275,10 +275,26 @@ export class TemporalTimelineEngine {
       });
     }
 
-    // Sort blocks by start time (planned startMinute or actual startedAtMs)
+    // Sort blocks by start time in the user's local timezone (planned startMinute or actual local minute)
+    const getLocalStartMinute = (ms: number): number => {
+      try {
+        const parts = new Intl.DateTimeFormat("en-GB", {
+          timeZone: timezone || "UTC",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+          hourCycle: "h23",
+        }).formatToParts(new Date(ms));
+        const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+        const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+        return h * 60 + m;
+      } catch {
+        return new Date(ms).getUTCHours() * 60 + new Date(ms).getUTCMinutes();
+      }
+    };
     blocks.sort((a, b) => {
-      const aStart = a.planned?.startMinute ?? (a.actual ? new Date(a.actual.startedAtMs).getUTCHours() * 60 : 0);
-      const bStart = b.planned?.startMinute ?? (b.actual ? new Date(b.actual.startedAtMs).getUTCHours() * 60 : 0);
+      const aStart = a.planned?.startMinute ?? (a.actual ? getLocalStartMinute(a.actual.startedAtMs) : 0);
+      const bStart = b.planned?.startMinute ?? (b.actual ? getLocalStartMinute(b.actual.startedAtMs) : 0);
       return aStart - bStart;
     });
 

@@ -119,7 +119,8 @@ async function handleSynthesize(
   userPhoneticName?: string,
   userName?: string,
   engine?: string,
-  localVoice?: string
+  localVoice?: string,
+  format?: string
 ) {
   let cleanText = sanitizeForSpeech(text);
 
@@ -162,9 +163,43 @@ async function handleSynthesize(
   }
 
   cleanText = applyPhoneticNames(cleanText, customPhoneticName, originalName);
+  const wantPcm = format === "pcm";
 
-  // 1. Prefer warm local Kokoro-82M Q8 ONNX when installed and not forced to cloud
-  if (engine !== "cloud" && isTtsReady()) {
+  // 1. Optional ultra-low-latency Deepgram Aura-2 raw 24kHz PCM stream (when DEEPGRAM_API_KEY is configured)
+  const deepgramKey = process.env.DEEPGRAM_API_KEY?.trim();
+  if (deepgramKey && engine !== "local" && (wantPcm || engine === "deepgram")) {
+    try {
+      const isFemale = localVoice === "af_heart" || localVoice === "af_bella" || voice?.includes("Ava") || voice?.includes("Sonia");
+      const dgModel = isFemale ? "aura-2-thalia-en" : "aura-2-arcas-en";
+      const dgUrl = `https://api.deepgram.com/v1/speak?model=${dgModel}&encoding=linear16&sample_rate=24000&container=none`;
+      const dgRes = await fetch(dgUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Token ${deepgramKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ text: cleanText }),
+      });
+      if (dgRes.ok && dgRes.body) {
+        return new Response(dgRes.body, {
+          status: 200,
+          headers: {
+            "Content-Type": "audio/pcm; rate=24000; channels=1; encoding=signed-integer; bits=16",
+            "Cache-Control": "private, no-store",
+            "X-Accel-Buffering": "no",
+            "x-lifeos-voice": dgModel,
+            "x-lifeos-voice-engine": "cloud",
+            "x-lifeos-audio-format": "pcm",
+          },
+        });
+      }
+    } catch (dgErr: any) {
+      console.warn("[TTS] Deepgram Aura stream failed, falling back to EdgeTTS:", dgErr?.message || dgErr);
+    }
+  }
+
+  // 2. Prefer warm local Kokoro-82M Q8 ONNX only when explicitly requested (skip on low-latency streaming cloud requests)
+  if (!wantPcm && engine !== "cloud" && isTtsReady()) {
     try {
       const { buffer, voice: resolvedLocalVoice } = await synthesizeLocal(cleanText, localVoice || voice);
       return new Response(new Uint8Array(buffer), {
@@ -176,6 +211,7 @@ async function handleSynthesize(
           "Cache-Control": "private, no-store",
           "x-lifeos-voice": resolvedLocalVoice,
           "x-lifeos-voice-engine": "local",
+          "x-lifeos-audio-format": "wav",
         },
       });
     } catch (localErr: any) {
@@ -246,6 +282,7 @@ async function handleSynthesize(
         "X-Accel-Buffering": "no",
         "x-lifeos-voice": selectedVoice,
         "x-lifeos-voice-engine": "cloud",
+        "x-lifeos-audio-format": "mp3",
       },
     });
   } catch (err: any) {
@@ -258,8 +295,8 @@ async function handleSynthesize(
 }
 
 /**
- * GET /api/voice/tts?text=...&voice=...
- * Streaming endpoint ideal for HTML Audio and pre-fetching sentence queues
+ * GET /api/voice/tts?text=...&voice=...&format=pcm|mp3
+ * Streaming endpoint ideal for HTML Audio, persistent AudioContext, and Android AudioTrack
  */
 export async function GET(req: NextRequest) {
   const session = await getAuthSession();
@@ -279,13 +316,14 @@ export async function GET(req: NextRequest) {
   const userName = searchParams.get("userName") || req.headers.get("x-user-name") || undefined;
   const engine = searchParams.get("engine") || undefined;
   const localVoice = searchParams.get("localVoice") || undefined;
+  const format = searchParams.get("format") || undefined;
 
-  return handleSynthesize(text, voice, rate, pitch, phoneticName, userName, engine, localVoice);
+  return handleSynthesize(text, voice, rate, pitch, phoneticName, userName, engine, localVoice, format);
 }
 
 /**
  * POST /api/voice/tts
- * Body: { text: string, voice?: string, rate?: string, pitch?: string, phoneticName?: string, userName?: string, engine?: string, localVoice?: string }
+ * Body: { text: string, voice?: string, rate?: string, pitch?: string, phoneticName?: string, userName?: string, engine?: string, localVoice?: string, format?: "pcm" | "mp3" }
  */
 export async function POST(req: NextRequest) {
   const session = await getAuthSession();
@@ -298,9 +336,9 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { text, voice, rate, pitch, phoneticName, userName, engine, localVoice } = body;
+    const { text, voice, rate, pitch, phoneticName, userName, engine, localVoice, format } = body;
     const boundedText = typeof text === "string" ? text.slice(0, 4000) : "";
-    return handleSynthesize(boundedText, voice, rate, pitch, phoneticName, userName, engine, localVoice);
+    return handleSynthesize(boundedText, voice, rate, pitch, phoneticName, userName, engine, localVoice, format);
   } catch (err: any) {
     return new Response(JSON.stringify({ error: "Invalid JSON payload" }), {
       status: 400,

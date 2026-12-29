@@ -85,6 +85,7 @@ class LifeOsAlarmReceiver : BroadcastReceiver() {
                 )
                 LifeOsAlarmStore.updateAlarmStatus(context, alarmId, "SNOOZED", snoozeAt)
                 LifeOsAlarmScheduler.scheduleSingleAlarm(context, snoozedAlarm)
+                GlanceWidgetProvider.updateAllWidgets(context)
                 reportAlarmEventAsync(context, alarmId, "SNOOZED", 10)
             }
 
@@ -112,6 +113,7 @@ class LifeOsAlarmReceiver : BroadcastReceiver() {
                 } else {
                     LifeOsAlarmStore.updateAlarmStatus(context, alarmId, "DISMISSED")
                 }
+                GlanceWidgetProvider.updateAllWidgets(context)
 
                 // Schedule gentle Aven check-in +4 min later (ONLY for WAKE_UP or NAP_WAKE)
                 if (purpose == "WAKE_UP" || purpose == "NAP_WAKE") {
@@ -150,44 +152,66 @@ class LifeOsAlarmReceiver : BroadcastReceiver() {
     }
 
     private fun postGentleCheckinNotification(context: Context, alarmId: String, purpose: String) {
+        // Compute biological active date (4 AM rollover) to coalesce with synced MORNING_WAKE_CHECKIN
+        val cal = java.util.Calendar.getInstance()
+        if (cal.get(java.util.Calendar.HOUR_OF_DAY) < 4) {
+            cal.add(java.util.Calendar.DAY_OF_MONTH, -1)
+        }
+        val activeDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+        val isNap = purpose == "NAP_WAKE"
+        val promptId = if (isNap) "nap_$alarmId" else "wake_$activeDate"
+
+        // Deduplicate: if morning check-in was already completed on Phone or Desktop, skip firing
+        if (!isNap && LifeOsCheckinScheduler.isResolved(context, promptId)) {
+            return
+        }
+
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHECKIN_CHANNEL_ID) == null) {
+        val channelId = if (isNap) CHECKIN_CHANNEL_ID else "lifeos_sync_checkins"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(channelId) == null) {
             val ch = NotificationChannel(
-                CHECKIN_CHANNEL_ID,
-                "Aven Wake Check-in",
-                NotificationManager.IMPORTANCE_DEFAULT
+                channelId,
+                if (isNap) "Aven Wake Check-in" else "LifeOS Check-ins & Prompts",
+                NotificationManager.IMPORTANCE_HIGH
             )
             nm.createNotificationChannel(ch)
         }
 
-        val checkinKind = if (purpose == "NAP_WAKE") "nap" else "morning"
-        val deepLink = Uri.parse("mobile://aven?checkin=$checkinKind&alarmId=${Uri.encode(alarmId)}")
-        val tapIntent = Intent(Intent.ACTION_VIEW, deepLink, context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context,
-            CHECKIN_NOTIFICATION_ID,
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val title = if (purpose == "NAP_WAKE") "Back from your nap" else "Good morning"
-        val body = if (purpose == "NAP_WAKE") {
-            "Feeling refreshed? Tell Aven how your energy feels."
+        val title = if (isNap) "Back from your nap" else "Good morning"
+        val body = if (isNap) {
+            "Feeling refreshed? Tap to log your energy."
         } else {
             "How rested do you feel, and how's your energy starting off?"
         }
 
-        val notif = NotificationCompat.Builder(context, CHECKIN_CHANNEL_ID)
+        // Launch the native check-in card (LifeOsCheckinPopupActivity) directly instead of Aven Chat
+        val popupIntent = Intent(context, LifeOsCheckinPopupActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(LifeOsCheckinReceiver.EXTRA_PROMPT_ID, promptId)
+            putExtra(LifeOsCheckinReceiver.EXTRA_KIND, if (isNap) "ENERGY_STRESS_PULSE" else "MORNING_WAKE_CHECKIN")
+            putExtra(LifeOsCheckinReceiver.EXTRA_DATE, activeDate)
+            putExtra(LifeOsCheckinReceiver.EXTRA_SLOT_INDEX, 0)
+            putExtra(LifeOsCheckinReceiver.EXTRA_TITLE, title)
+            putExtra(LifeOsCheckinReceiver.EXTRA_SUBTITLE, body)
+        }
+        val notifId = if (isNap) CHECKIN_NOTIFICATION_ID else LifeOsCheckinReceiver.notificationIdFor(promptId)
+        val pi = PendingIntent.getActivity(
+            context,
+            notifId,
+            popupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.notification_icon)
             .setContentTitle(title)
             .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
 
-        nm.notify(CHECKIN_NOTIFICATION_ID, notif)
+        nm.notify(notifId, notif)
     }
 
     private fun reportAlarmEventAsync(

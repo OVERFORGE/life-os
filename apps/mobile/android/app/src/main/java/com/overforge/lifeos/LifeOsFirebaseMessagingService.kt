@@ -64,6 +64,14 @@ class LifeOsFirebaseMessagingService : FirebaseMessagingService() {
                 LifeOsCheckinScheduler.dismissPrompt(applicationContext, promptId)
             }
 
+            "SURFACE_SYNC" -> {
+                Log.d(TAG, "Received SURFACE_SYNC push — refreshing home-screen widget")
+                val synced = LifeOsBackgroundSyncWorker.performSyncNow(applicationContext, "surface")
+                if (!synced) {
+                    LifeOsBackgroundSyncWorker.enqueueImmediateSync(applicationContext, "surface")
+                }
+            }
+
             else -> {
                 // Display general notification payload if present
                 val notif = remoteMessage.notification ?: return

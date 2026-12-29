@@ -6,6 +6,19 @@ import { TemporalOccurrence } from "@/server/db/models/TemporalOccurrence";
 import { ExecutionChronicle } from "@/server/db/models/ExecutionChronicle";
 import { TemporalTimelineEngine, parseLocalToUTC } from "@life-os/execution-kernel";
 
+function getDateOnlyInTz(ms: number, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().split("T")[0];
+  }
+}
+
 function getWeekDays(referenceDate: string): string[] {
   const [y, m, d] = referenceDate.split("-").map(Number);
   const date = new Date(y, m - 1, d);
@@ -142,10 +155,8 @@ export async function GET(req: NextRequest) {
             }
             return o;
           });
-        const dayStartMs = new Date(`${day}T00:00:00Z`).getTime() - 6 * 3600 * 1000;
-        const dayEndMs = new Date(`${day}T23:59:59Z`).getTime() + 6 * 3600 * 1000;
         const dayChronicles = allChronicles.filter(
-          (c: any) => c.startedAtMs >= dayStartMs && c.startedAtMs <= dayEndMs
+          (c: any) => getDateOnlyInTz(c.startedAtMs, timezone) === day
         );
         const dayTasks = allTasks.filter((t: any) => t.dueDate === day);
 
@@ -326,10 +337,10 @@ export async function GET(req: NextRequest) {
       (o) => o.status !== "CANCELLED" && o.status !== "SKIPPED"
     );
 
-    const dayStartMs = new Date(`${dateOnly}T00:00:00Z`).getTime() - 6 * 3600 * 1000;
-    const dayEndMs = new Date(`${dateOnly}T23:59:59Z`).getTime() + 6 * 3600 * 1000;
+    const dayStartMs = new Date(`${dateOnly}T00:00:00Z`).getTime() - 14 * 3600 * 1000;
+    const dayEndMs = new Date(`${dateOnly}T23:59:59Z`).getTime() + 14 * 3600 * 1000;
 
-    const [chronicles, tasks, activeDaySeries] = await Promise.all([
+    const [chroniclesRaw, tasks, activeDaySeries] = await Promise.all([
       ExecutionChronicle.find({
         userId,
         startedAtMs: { $gte: dayStartMs, $lte: dayEndMs },
@@ -345,6 +356,10 @@ export async function GET(req: NextRequest) {
         status: "ACTIVE",
       }).lean(),
     ]);
+    // Strictly anchor each chronicle to its local start date so midnight-crossing sessions never leak onto the next day
+    const chronicles = (chroniclesRaw as any[]).filter(
+      (c) => getDateOnlyInTz(c.startedAtMs, timezone) === dateOnly
+    );
 
     const unscheduledTasks: Array<{
       id: string;

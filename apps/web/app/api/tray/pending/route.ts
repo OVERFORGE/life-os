@@ -33,6 +33,16 @@ export type TrayPromptItem =
     category: string;
   }
   | {
+    kind: "TASK_END_CHECKIN";
+    id: string;
+    taskId?: string;
+    occurrenceId?: string;
+    title: string;
+    elapsedMinutes: number;
+    plannedEndUtc: number;
+    category: string;
+  }
+  | {
     kind: "MORNING_WAKE_CHECKIN";
     id: string;
     date: string;
@@ -203,6 +213,31 @@ export async function GET(req: Request) {
       plannedDurationMinutes: activeExec.plannedDurationMinutes || 30,
       category: activeExec.category || "DEEP_WORK",
     });
+  } else if (
+    activeExec &&
+    activeExec.status === "ACTIVE" &&
+    (activeExec as any).durationMode !== "OPEN_ENDED" &&
+    activeExec.startedAtMs &&
+    activeExec.plannedDurationMinutes > 0
+  ) {
+    const plannedEndUtc =
+      activeExec.startedAtMs + activeExec.plannedDurationMinutes * 60_000;
+    if (nowMs >= plannedEndUtc) {
+      const entityId = activeExec.occurrenceId || activeExec.taskId || "task";
+      queue.push({
+        kind: "TASK_END_CHECKIN",
+        id: `task_end_${entityId}_${plannedEndUtc}`,
+        taskId: activeExec.taskId,
+        occurrenceId: activeExec.occurrenceId,
+        title: activeExec.title,
+        elapsedMinutes: Math.max(
+          activeExec.plannedDurationMinutes,
+          Math.round((nowMs - activeExec.startedAtMs) / 60_000)
+        ),
+        plannedEndUtc,
+        category: activeExec.category || "DEEP_WORK",
+      });
+    }
   }
 
   // 2. Morning wake-up check-in (first open of the day or Slot 0 pending)

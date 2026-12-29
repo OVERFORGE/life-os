@@ -45,27 +45,29 @@ export function extractSpokenClauses(
   const clauses: string[] = [];
   let working = normalized;
 
-  // Fast first-clause flush so TTS begins speaking immediately on the opening clause
+  // Natural first-sentence flush: avoid tiny mid-sentence comma chops that hurt prosody
   if (isFirstChunk) {
-    const firstClauseMatch = working.match(
-      /^(.{12,}?(?:[.!?]+(?=\s|$)|(?<!\d)[:;—](?=\s)|\n+))([\s\S]*)$/
+    const firstSentenceMatch = working.match(
+      /^(.{18,}?(?:[.!?]+(?=\s|$)|\n+))([\s\S]*)$/
     );
-    if (firstClauseMatch) {
-      const c = firstClauseMatch[1].trim();
+    if (firstSentenceMatch) {
+      const c = firstSentenceMatch[1].trim();
       if (c.length > 0) clauses.push(c);
-      working = firstClauseMatch[2];
-    } else if (working.length >= 36) {
-      const commaIdx = working.indexOf(",", 24);
-      if (commaIdx !== -1 && commaIdx <= 90) {
-        const c = working.slice(0, commaIdx + 1).trim();
+      working = firstSentenceMatch[2];
+    } else if (working.length >= 65) {
+      // Soft clause break only when the opening sentence is long (>= 55 chars before punctuation)
+      const softBreak = working.slice(55, 160).search(/[;:—,](\s|$)/);
+      if (softBreak !== -1) {
+        const splitPos = 55 + softBreak + 1;
+        const c = working.slice(0, splitPos).trim();
         if (c.length > 0) clauses.push(c);
-        working = working.slice(commaIdx + 1);
+        working = working.slice(splitPos);
       }
     }
   }
 
   // Extract complete sentences or newline-delimited items from remaining buffer
-  const sentenceRegex = /([^.!?\n]{3,}[.!?]+(?:\s+|$)|[^\n]{8,}\n+)/g;
+  const sentenceRegex = /([^.!?\n]{3,}[.!?]+(?:\s+|$)|[^\n]{12,}\n+)/g;
   let match: RegExpExecArray | null;
   let lastIdx = 0;
 
@@ -79,10 +81,10 @@ export function extractSpokenClauses(
 
   let remainder = lastIdx > 0 ? working.slice(lastIdx) : working;
 
-  // Safety break so a long unpunctuated clause never stalls TTS
-  if (remainder.length > 140) {
-    const splitIdx = Math.max(remainder.lastIndexOf(",", 140), remainder.lastIndexOf(" ", 140));
-    if (splitIdx > 20) {
+  // Safety break only for very long unpunctuated paragraphs so TTS stays responsive without chopping clauses
+  if (remainder.length > 220) {
+    const splitIdx = Math.max(remainder.lastIndexOf(",", 220), remainder.lastIndexOf(" ", 220));
+    if (splitIdx > 60) {
       const chunk = remainder.slice(0, splitIdx).trim();
       if (chunk.length > 0) {
         clauses.push(chunk + ".");

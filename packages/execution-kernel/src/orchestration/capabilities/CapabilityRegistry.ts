@@ -41,6 +41,10 @@ const CAPABILITY_URN_ALIASES: Record<string, string> = {
   "lifeos.tasks.revise_batch": "revise_task_batch",
   "lifeos.tasks.confirm_batch": "confirm_task_batch",
   "lifeos.tasks.discard_batch": "discard_task_batch",
+  "google_calendar.create_event": "productivity.calendar.create_event",
+  "calendar.create_event": "productivity.calendar.create_event",
+  "google_calendar.read_events": "productivity.calendar.read_events",
+  "calendar.read_events": "productivity.calendar.read_events",
 };
 
 export function resolveCanonicalCapabilityURN(urn: string): string {
@@ -357,12 +361,30 @@ export class CapabilityRegistry {
       const isEmptyString = typeof val === "string" && !val.trim();
       const isEmptyArray = Array.isArray(val) && val.filter(Boolean).length === 0;
       if (val === undefined || val === null || isEmptyString || isEmptyArray) {
+        const humanFieldPrompts: Record<string, string> = {
+          content: "What would you like me to note down?",
+          title: "What should I call this?",
+          startTime: "What time should this start?",
+          endTime: "What time should this wrap up?",
+          dueDate: "Which date works best for this?",
+          dueTime: "What time should I put this down for?",
+          query: "What would you like me to look up?",
+          description: "Could you share a quick detail about this?",
+        };
+        const naturalField = field
+          .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+          .replace(/[_.-]/g, " ")
+          .toLowerCase();
+        const fallbackPrompt = capabilityURN === "lifeos.memory.save_explicit" && field === "content"
+          ? "What would you like me to remember?"
+          : humanFieldPrompts[field] ||
+            (prop.description
+              ? `Could you share ${prop.description.toLowerCase()}?`
+              : `What should the ${naturalField} be?`);
         return {
           valid: false,
           missingParameterName: field,
-          clarificationQuestion: prop.description
-            ? `Please provide ${prop.description.toLowerCase()}.`
-            : `What value should I use for "${field}"?`,
+          clarificationQuestion: fallbackPrompt,
           userExplanation: `Required parameter '${field}' is missing for ${desc.displayName}.`,
         };
       }

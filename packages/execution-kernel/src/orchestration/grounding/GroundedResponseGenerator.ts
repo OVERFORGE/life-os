@@ -403,7 +403,13 @@ STRICT GROUNDING RULES:
         const dueDate = data?.dueDate || data?.task?.dueDate;
         const dueTime = data?.dueTime || data?.task?.dueTime;
         const prio = data?.priority || data?.task?.priority;
-        const dur = data?.metadata?.estimatedDuration || data?.task?.metadata?.estimatedDuration;
+        const durationMode = data?.durationMode || data?.metadata?.durationMode || data?.task?.metadata?.durationMode;
+        const isOpenEnded = durationMode === "OPEN_ENDED";
+        const dur = isOpenEnded ? null : (data?.metadata?.estimatedDuration || data?.task?.metadata?.estimatedDuration);
+        if (isOpenEnded) {
+          const startNote = data?.startNow || data?.metadata?.startNow ? "Started" : "Added";
+          return `${startNote} "${title}" — tracking live until you tell me you're done.`;
+        }
         const due = dueDate ? ` for ${dueDate}` : "";
         const time = dueTime ? ` at ${dueTime}` : "";
         const extras: string[] = [];
@@ -1281,11 +1287,45 @@ STRICT GROUNDING RULES:
         return "Action completed successfully.";
       }
 
+      case "lifeos.memory.save_explicit": {
+        const content = String(
+          data?.content ||
+          data?.statement ||
+          data?.fact ||
+          data?.memory?.content ||
+          (result as any)?.payload?.content ||
+          ""
+        ).trim();
+        if (content) {
+          const concise = content.length > 140 ? `${content.slice(0, 137).trim()}...` : content;
+          return `Got it — I'll remember that ${concise.charAt(0).toLowerCase()}${concise.slice(1).replace(/\.+$/, "")}.`;
+        }
+        return "Got it — I've saved that to your memory.";
+      }
+
+      case "lifeos.memory.correct": {
+        const content = String(
+          data?.content ||
+          data?.updatedContent ||
+          data?.memory?.content ||
+          (result as any)?.payload?.content ||
+          ""
+        ).trim();
+        if (content) {
+          const concise = content.length > 140 ? `${content.slice(0, 137).trim()}...` : content;
+          return `Updated — I'll remember that ${concise.charAt(0).toLowerCase()}${concise.slice(1).replace(/\.+$/, "")}.`;
+        }
+        return "Updated — I've corrected that in your memory.";
+      }
+
       default: {
         const noun = cap?.verbalization?.entityNoun || "item";
         const verb = cap?.verbalization?.actionVerbPast || "processed";
-        const title = data?.title || data?.name || noun;
-        return `I've ${verb} "${title}".`;
+        const title = data?.title || data?.name || data?.content;
+        if (title) {
+          return `Done — I've ${verb} "${String(title).slice(0, 100)}".`;
+        }
+        return `Done — that ${noun} is ${verb}.`;
       }
     }
   }

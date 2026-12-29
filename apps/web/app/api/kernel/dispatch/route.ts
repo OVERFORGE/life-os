@@ -183,6 +183,9 @@ export async function POST(req: NextRequest) {
         terminationReason: outcome,
         finalFrontendPayload: { outcome, actionId: kernelResult.actionId, idempotent: kernelResult.idempotent },
       });
+      void import("@/server/services/fcmPushService")
+        .then(({ sendSurfaceSyncPushToUser }) => sendSurfaceSyncPushToUser(String(userId)))
+        .catch(() => {});
 
       return apiSuccess(successResult);
     });

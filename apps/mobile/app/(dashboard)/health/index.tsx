@@ -35,14 +35,19 @@ import { apiClient } from '../../../utils/apiClient';
 import { QUERY_KEYS, STALE_TIMES } from '../../../utils/queryClient';
 import { useFocusQuery } from '../../../utils/useFocusQuery';
 import { formatLocalDateOnly, getDeviceTimezone } from '../../../utils/timezone';
-import GymHub from '../gym/index';
-import NutritionDashboard from '../nutrition/index';
+
+function getBiologicalActiveDate(rolloverHour = 4): string {
+  const now = new Date();
+  if (now.getHours() < rolloverHour) {
+    now.setDate(now.getDate() - 1);
+  }
+  return formatLocalDateOnly(now);
+}
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
-type VitalsTab = 'overview' | 'gym' | 'nutrition';
 type VitalsRange = 'today' | '7d' | '30d';
 
 const MONO_FONT = Platform.select({
@@ -135,16 +140,10 @@ export default function HealthDashboardScreen() {
   const router = useRouter();
   const qc = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<VitalsTab>('overview');
-  const [mountedTabs, setMountedTabs] = useState<Record<VitalsTab, boolean>>({
-    overview: true,
-    gym: false,
-    nutrition: false,
-  });
   const [range, setRange] = useState<VitalsRange>('today');
   const [refreshing, setRefreshing] = useState(false);
 
-  const todayStr = formatLocalDateOnly();
+  const todayStr = getBiologicalActiveDate(4);
   const waterStorageKey = `@lifeos_water_${todayStr}`;
   const [waterCount, setWaterCount] = useState<number>(0);
 
@@ -165,10 +164,8 @@ export default function HealthDashboardScreen() {
     await AsyncStorage.setItem(waterStorageKey, String(next)).catch(() => {});
   };
 
-  const switchTab = (next: VitalsTab) => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setMountedTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
-    setActiveTab(next);
+  const switchToGym = () => {
+    router.push('/(dashboard)/gym' as any);
   };
 
   const healthQuery = useFocusQuery<any>({
@@ -413,58 +410,32 @@ export default function HealthDashboardScreen() {
           <Text style={styles.pageTitle}>Vitals</Text>
         </TouchableOpacity>
 
-        {activeTab === 'overview' && (
-          <View style={styles.rangeTrack}>
-            {(
-              [
-                { id: 'today', label: 'Today' },
-                { id: '7d', label: '7D' },
-                { id: '30d', label: '30D' },
-              ] as Array<{ id: VitalsRange; label: string }>
-            ).map((opt) => {
-              const active = range === opt.id;
-              return (
-                <TouchableOpacity
-                  key={opt.id}
-                  onPress={() => setRange(opt.id)}
-                  style={[styles.rangePill, active && styles.rangePillActive]}
-                >
-                  <Text style={[styles.rangeText, active && styles.rangeTextActive]}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        )}
+        <View style={styles.rangeTrack}>
+          {(
+            [
+              { id: 'today', label: 'Today' },
+              { id: '7d', label: '7D' },
+              { id: '30d', label: '30D' },
+            ] as Array<{ id: VitalsRange; label: string }>
+          ).map((opt) => {
+            const active = range === opt.id;
+            return (
+              <TouchableOpacity
+                key={opt.id}
+                onPress={() => setRange(opt.id)}
+                style={[styles.rangePill, active && styles.rangePillActive]}
+              >
+                <Text style={[styles.rangeText, active && styles.rangeTextActive]}>
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </View>
 
-      {/* Segmented In-Place Tab Switcher */}
-      <View style={styles.tabTrack}>
-        {(
-          [
-            { id: 'overview', label: 'Overview' },
-            { id: 'gym', label: 'Gym' },
-            { id: 'nutrition', label: 'Nutrition' },
-          ] as Array<{ id: VitalsTab; label: string }>
-        ).map((tab) => {
-          const active = activeTab === tab.id;
-          return (
-            <TouchableOpacity
-              key={tab.id}
-              onPress={() => switchTab(tab.id)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              style={[styles.tabPill, active && styles.tabPillActive]}
-            >
-              <Text style={[styles.tabText, active && styles.tabTextActive]}>{tab.label}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      {/* Overview Tab */}
-      <View style={{ flex: 1, display: activeTab === 'overview' ? 'flex' : 'none' }}>
+      {/* Overview Content */}
+      <View style={{ flex: 1 }}>
         {healthQuery.isLoading && !healthData ? (
           <View style={styles.loadingWrap}>
             <ActivityIndicator color={C.amber} size="large" />
@@ -586,7 +557,7 @@ export default function HealthDashboardScreen() {
                   </Text>
                 </View>
                 <TouchableOpacity
-                  onPress={() => switchTab('gym')}
+                  onPress={switchToGym}
                   style={styles.startPill}
                 >
                   <Text style={styles.startPillText}>Start</Text>
@@ -789,20 +760,6 @@ export default function HealthDashboardScreen() {
           </ScrollView>
         )}
       </View>
-
-      {/* Embedded Gym Tab */}
-      {mountedTabs.gym && (
-        <View style={{ flex: 1, display: activeTab === 'gym' ? 'flex' : 'none' }}>
-          <GymHub embedded />
-        </View>
-      )}
-
-      {/* Embedded Nutrition Tab */}
-      {mountedTabs.nutrition && (
-        <View style={{ flex: 1, display: activeTab === 'nutrition' ? 'flex' : 'none' }}>
-          <NutritionDashboard embedded />
-        </View>
-      )}
 
       {/* Biometric Edit Modal */}
       <Modal visible={editModal.visible} transparent animationType="fade">

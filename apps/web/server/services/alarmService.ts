@@ -235,7 +235,7 @@ export async function scheduleAlarmsForUser(
   const timezone = await resolveUserTimezone(userId, input.timezone);
   const nowUtc = Date.now();
   const todayLocal = getLocalDateAndTimeInTz(nowUtc, timezone).localDate;
-  const purpose: AlarmPurpose = input.purpose || "WAKE_UP";
+  let purpose: AlarmPurpose = input.purpose || "WAKE_UP";
   const source = input.source || "aven";
 
   const triggerPoints: Array<{
@@ -427,6 +427,24 @@ export async function scheduleAlarmsForUser(
     throw new Error("No valid alarm time or event anchor could be resolved.");
   }
 
+  // Physiological guard: any sleep window >= 4 hours (240 min) is MAIN_SLEEP / WAKE_UP,
+  // and re-setting an alarm within 90 min of dismissing a WAKE_UP alarm stays in the same wake episode.
+  if (purpose === "NAP_WAKE") {
+    const earliestTrigger = Math.min(...triggerPoints.map((pt) => pt.triggerAtUtc));
+    const horizonMin = (earliestTrigger - nowUtc) / 60_000;
+    const recentWakeDismissed = await UserAlarm.findOne({
+      userId,
+      purpose: "WAKE_UP",
+      status: "DISMISSED",
+      dismissedAtUtc: { $gte: nowUtc - 90 * 60_000 },
+    })
+      .select("alarmId")
+      .lean();
+    if (horizonMin >= 240 || (recentWakeDismissed && horizonMin <= 90)) {
+      purpose = "WAKE_UP";
+    }
+  }
+
   const groupId =
     triggerPoints.length > 1 ? `grp_${crypto.randomUUID().slice(0, 12)}` : null;
   const label =
@@ -588,6 +606,8 @@ export async function updateAlarmForUser(
     existing.enabled = updates.enabled;
     if (updates.enabled && existing.status === "DISMISSED") {
       existing.status = "SCHEDULED";
+    } else if (!updates.enabled && (existing.status === "RINGING" || existing.status === "SCHEDULED")) {
+      existing.status = "DISMISSED";
     }
   }
   if (Array.isArray(updates.recurrenceDays)) {

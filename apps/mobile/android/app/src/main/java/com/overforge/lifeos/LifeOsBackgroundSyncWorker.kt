@@ -117,6 +117,43 @@ class LifeOsBackgroundSyncWorker(
                 }
             }
 
+            if (target == "all" || target == "surface") {
+                try {
+                    val body = httpGet("$baseUrl/api/surface/state", session.token)
+                    if (body != null) {
+                        val root = JSONObject(body)
+                        val data = root.optJSONObject("data") ?: root
+                        val prefs = context.getSharedPreferences(GlanceWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
+                        val activeExec = data.optJSONObject("activeExecution")
+                        val nextCommit = data.optJSONObject("nextCommitment")
+                        val state = when {
+                            activeExec != null && (activeExec.optString("status") == "ACTIVE" || activeExec.optString("status") == "IN_PROGRESS") -> "ACTIVE"
+                            activeExec != null && activeExec.optString("status") == "PAUSED" -> "PAUSED"
+                            activeExec != null && activeExec.optString("status") == "PROPOSAL_PENDING" -> "PROPOSAL"
+                            nextCommit != null -> "UPCOMING"
+                            else -> "CLEAR"
+                        }
+                        prefs.edit().apply {
+                            putString(LifeOsWidgetBridgeModule.KEY_DISPLAY_STATE, state)
+                            putString(LifeOsWidgetBridgeModule.KEY_PRIMARY_TITLE, activeExec?.optString("title") ?: nextCommit?.optString("title") ?: "You're clear.")
+                            putInt(LifeOsWidgetBridgeModule.KEY_ACTIVE_PLANNED_MINS, activeExec?.optInt("plannedDurationMinutes", 0) ?: 0)
+                            putLong(LifeOsWidgetBridgeModule.KEY_ACTIVE_STARTED_AT_MS, activeExec?.optLong("startedAtUtc", 0L) ?: 0L)
+                            putString(LifeOsWidgetBridgeModule.KEY_ACTIVE_ENTITY_ID, activeExec?.optString("occurrenceId") ?: activeExec?.optString("taskId") ?: "")
+                            putString(LifeOsWidgetBridgeModule.KEY_NEXT_TITLE, nextCommit?.optString("title") ?: "")
+                            putLong(LifeOsWidgetBridgeModule.KEY_NEXT_START_MS, nextCommit?.optLong("startUtc", 0L) ?: 0L)
+                            putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_START, state == "PAUSED" || state == "PROPOSAL" || state == "UPCOMING")
+                            putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_COMPLETE, state == "ACTIVE" || state == "PAUSED")
+                            putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_PAUSE, state == "ACTIVE")
+                            putBoolean(LifeOsWidgetBridgeModule.KEY_CAN_EXTEND, state == "ACTIVE" || state == "PROPOSAL")
+                            apply()
+                        }
+                        GlanceWidgetProvider.updateAllWidgets(context)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Background surface widget sync failed", e)
+                }
+            }
+
             return ok
         }
 

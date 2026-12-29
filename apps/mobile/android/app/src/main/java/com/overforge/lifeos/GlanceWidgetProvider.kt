@@ -82,6 +82,16 @@ class GlanceWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        fun updateAllWidgets(context: Context) {
+            try {
+                val mgr = AppWidgetManager.getInstance(context)
+                val ids = mgr.getAppWidgetIds(android.content.ComponentName(context, GlanceWidgetProvider::class.java))
+                ids.forEach { id -> updateWidget(context, mgr, id) }
+            } catch (e: Exception) {
+                Log.w(TAG, "updateAllWidgets failed", e)
+            }
+        }
+
         fun updateWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int) {
             try {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -183,7 +193,12 @@ class GlanceWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(R.id.widget_clear_title, primaryTitle)
                         views.setTextViewText(R.id.txt_action_start, "Start")
                         val nextAlarm = LifeOsAlarmStore.getAlarms(context)
-                            .filter { it.enabled && (it.status == "SCHEDULED" || it.status == "SNOOZED") && it.triggerAtUtc > nowMs }
+                            .filter {
+                                it.enabled &&
+                                    (it.status == "SCHEDULED" || it.status == "SNOOZED") &&
+                                    it.triggerAtUtc > nowMs &&
+                                    it.triggerAtUtc <= nowMs + 24L * 3_600_000L
+                            }
                             .minByOrNull { it.triggerAtUtc }
                         if (nextStartMs > 0 && nextTitle.isNotEmpty()) {
                             val timeStr = DateFormat.getTimeFormat(context).format(Date(nextStartMs))

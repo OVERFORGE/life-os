@@ -134,3 +134,12 @@ export async function sendAlarmSyncPushToUser(
     timestamp: String(Date.now()),
   });
 }
+
+export async function sendSurfaceSyncPushToUser(
+  userId: string
+): Promise<{ sent: number; configured: boolean }> {
+  return sendDataPushToUser(userId, {
+    type: "SURFACE_SYNC",
+    timestamp: String(Date.now()),
+  });
+}

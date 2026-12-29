@@ -6,6 +6,7 @@ import { encodeAudioBlobToWav16k } from "./audioWav";
 import { getCacheEntry } from "@/lib/clientCache";
 import { base64ToWavBlob, blobToBase64 } from "@/lib/voiceModelsClient";
 import { cleanTextForSpeech, extractSpokenClauses } from "./spokenClauseChunker";
+import { PcmStreamPlayer } from "./pcmStreamPlayer";
 
 export type VoiceStatus =
   | "idle"
@@ -124,6 +125,7 @@ export function useRealtimeVoice({
   // Playback & Strictly Ordered Sentence Playback Queue
   const reusableAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
+  const pcmPlayerRef = useRef<PcmStreamPlayer | null>(null);
   const activeBufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const audioQueueRef = useRef<Array<{ url: string; text: string }>>([]);
   const isPlayingQueueRef = useRef<boolean>(false);
@@ -171,6 +173,10 @@ export function useRealtimeVoice({
         activeBufferSourceRef.current.disconnect();
       } catch (_) { }
       activeBufferSourceRef.current = null;
+    }
+
+    if (pcmPlayerRef.current) {
+      pcmPlayerRef.current.stopImmediate();
     }
 
     if (reusableAudioRef.current) {
@@ -476,10 +482,10 @@ export function useRealtimeVoice({
       try {
         console.log(`[VOICE_TTS] Synthesizing [${index}] (${localVoiceRef.current}): "${clean}"`);
 
-        // 1. Prefer native Electron local Kokoro TTS via IPC when not forced to cloud
+        // 1. Only use native Electron local Kokoro TTS when explicitly set to "local" (in "auto", stream fast cloud PCM/MP3 first to avoid 2-4s CPU stall)
         const desktopVoice =
           typeof window !== "undefined" ? window.lifeosDesktop?.voiceModels : null;
-        if (enginePreferenceRef.current !== "cloud" && desktopVoice) {
+        if (enginePreferenceRef.current === "local" && desktopVoice) {
           try {
             const localRes = await desktopVoice.synthesize(clean, localVoiceRef.current);
             if (signal?.aborted) return;
@@ -490,7 +496,7 @@ export function useRealtimeVoice({
             drainOrderedSlots();
             return;
           } catch {
-            // Fall through to cloud/server TTS if local TTS isn't installed yet
+            // Fall through to cloud/server TTS if local TTS fails
           }
         }
 
@@ -500,6 +506,7 @@ export function useRealtimeVoice({
           voice,
           engine: enginePreferenceRef.current,
           localVoice: localVoiceRef.current,
+          format: "pcm",
         });
         if (cachedProfile?.preferences?.phoneticName) {
           params.set("phoneticName", cachedProfile.preferences.phoneticName);
@@ -525,9 +532,51 @@ export function useRealtimeVoice({
         }
 
         if (!res.ok) {
+          // Offline fallback to local Kokoro if installed and auto mode
+          if (enginePreferenceRef.current === "auto" && desktopVoice) {
+            try {
+              const localRes = await desktopVoice.synthesize(clean, localVoiceRef.current);
+              if (signal?.aborted) return;
+              const localBlob = base64ToWavBlob(localRes.wavBase64);
+              setActiveEngine("local");
+              pendingTTSSlotsRef.current.set(index, { url: URL.createObjectURL(localBlob), text: clean });
+              drainOrderedSlots();
+              return;
+            } catch {}
+          }
           console.warn("[VOICE_TTS] TTS fetch returned status:", res.status);
           pendingTTSSlotsRef.current.set(index, { url: "", text: "" });
           drainOrderedSlots();
+          return;
+        }
+
+        // True streaming raw 24kHz PCM path (e.g. Deepgram Aura-2) via persistent WebAudio ring buffer
+        const contentType = res.headers.get("content-type") || "";
+        const audioFormat = res.headers.get("x-lifeos-audio-format") || "";
+        if (
+          (audioFormat === "pcm" || contentType.includes("audio/pcm")) &&
+          index === nextPlayIndexRef.current &&
+          !isPlayingQueueRef.current
+        ) {
+          if (!pcmPlayerRef.current) {
+            pcmPlayerRef.current = new PcmStreamPlayer();
+          }
+          const player = pcmPlayerRef.current;
+          player.setOnDrain(() => {
+            lastPlaybackEndedAtRef.current = performance.now();
+            isPlayingQueueRef.current = false;
+            checkIfTurnFullyComplete();
+          });
+          isPlayingQueueRef.current = true;
+          spokenClausesRef.current.push(clean);
+          nextPlayIndexRef.current++;
+          const ok = await player.playPcmStream(res, 24000, player.getGeneration(), () => {
+            activeStatusRef.current = "speaking";
+            setStatus("speaking");
+          });
+          if (!ok && isPlayingQueueRef.current && !player.isPlaying) {
+            isPlayingQueueRef.current = false;
+          }
           return;
         }
 

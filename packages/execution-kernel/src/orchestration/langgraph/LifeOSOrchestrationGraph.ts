@@ -1778,7 +1778,8 @@ export class LifeOSOrchestrationGraph {
             (semanticTurn.operations.length > 0 &&
               Boolean(
                 (semanticTurn.operations[0] as any).confirmationGranted ||
-                semanticTurn.operations[0].executionEligibility === "READY"
+                semanticTurn.operations[0].executionEligibility === "READY" ||
+                semanticTurn.operations[0].actionType === pendingOp.actionType
               )));
 
         if (userConfirmedPending && pendingOp) {

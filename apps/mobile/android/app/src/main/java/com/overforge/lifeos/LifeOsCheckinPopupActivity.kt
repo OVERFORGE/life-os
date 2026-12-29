@@ -180,7 +180,17 @@ class LifeOsCheckinPopupActivity : Activity() {
                     setPadding(0, 0, 0, dp(14))
                 }
                 card.addView(hint)
-                card.addView(buildActionRow("Start Now", "Defer 15m", onPrimary = { submitTask("start_execution") }, onSecondary = { submitTask("defer_execution") }))
+                card.addView(buildActionRow("Start Now", "Defer 15m", onPrimary = { submitTask("start_execution") }, onSecondary = { submitTask("defer_execution", 15) }))
+            }
+            "TASK_END_CHECKIN" -> {
+                val hint = TextView(this).apply {
+                    text = "Time's up on this block — done or need more time?"
+                    setTextColor(Color.parseColor("#9A9AA2"))
+                    textSize = 13f
+                    setPadding(0, 0, 0, dp(12))
+                }
+                card.addView(hint)
+                card.addView(buildActionRow("Done", "+15m", onPrimary = { submitTask("complete_task") }, onSecondary = { submitTask("defer_execution", 15) }))
             }
             else -> {
                 card.addView(buildScaleRow("Energy", ENERGY_OPTIONS, energyVal) { energyVal = it })
@@ -350,11 +360,29 @@ class LifeOsCheckinPopupActivity : Activity() {
         postToApi("/daily-session/sleep", body, dismissOnSuccess = true)
     }
 
-    private fun submitTask(action: String) {
+    private fun submitTask(actionType: String, extendMinutes: Int = 15) {
+        val entityId = if (occurrenceId.isNotEmpty()) occurrenceId else taskId
+        val nowMs = System.currentTimeMillis()
+        val bucket = nowMs / 10_000L
+        val payloadObj = JSONObject().apply {
+            if (actionType == "defer_execution") {
+                put("deferMinutes", extendMinutes)
+                put("mode", if (kind == "TASK_END_CHECKIN") "extend" else "defer")
+            } else if (actionType == "complete_task") {
+                put("endedAtMs", nowMs)
+            } else {
+                put("startedAtMs", nowMs)
+            }
+        }
         val body = JSONObject().apply {
-            put("action", action)
-            if (occurrenceId.isNotEmpty()) put("occurrenceId", occurrenceId)
-            if (taskId.isNotEmpty()) put("taskId", taskId)
+            put("sourceSurface", "ANDROID_CHECKIN_POPUP")
+            put("actionType", actionType)
+            put("entityId", entityId)
+            put("timestampMs", nowMs)
+            put("idempotencyKey", "idemp_mob_${actionType}_${entityId}_${bucket}")
+            put("observedProjectionVersion", 1)
+            put("clientSessionToken", "android_popup")
+            put("payload", payloadObj)
         }
         postToApi("/kernel/dispatch", body, dismissOnSuccess = true)
     }

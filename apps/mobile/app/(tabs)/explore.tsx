@@ -156,30 +156,16 @@ export default function ExploreScreen() {
             id: 'memory-space',
             shortcutId: 'memory',
             title: 'Memory Space',
-            subtitle: 'Connection map, timeline & recall',
+            subtitle: (() => {
+              const parts: string[] = [];
+              if (peopleCount > 0) parts.push(`${peopleCount} ${peopleCount === 1 ? 'person' : 'people'}`);
+              if (projectsCount > 0) parts.push(`${projectsCount} ${projectsCount === 1 ? 'project' : 'projects'}`);
+              if (reviewCount > 0) parts.push(`${reviewCount} to review`);
+              return parts.length > 0 ? parts.join(' · ') : 'Connection map, people, projects & review';
+            })(),
+            hasAmberDot: reviewCount > 0,
             route: '/(stack)/memory',
             icon: <Network size={17} color={darkTheme.colors.brand.primary} />,
-          },
-          {
-            id: 'people-projects',
-            title: 'People & Projects',
-            subtitle:
-              peopleCount > 0 || projectsCount > 0
-                ? `${peopleCount} people · ${projectsCount} projects`
-                : 'Entity dossiers & links',
-            route: '/(stack)/memory',
-            icon: <Users size={17} color="#C5C2BA" />,
-          },
-          {
-            id: 'memory-review',
-            title: 'Memory Review',
-            subtitle:
-              reviewCount > 0
-                ? `${reviewCount} ${reviewCount === 1 ? 'item' : 'items'} to verify`
-                : 'All caught up',
-            hasAmberDot: reviewCount > 0,
-            route: '/(stack)/memory?tab=review',
-            icon: <CheckCircle2 size={17} color={darkTheme.colors.brand.primary} />,
           },
         ],
       },

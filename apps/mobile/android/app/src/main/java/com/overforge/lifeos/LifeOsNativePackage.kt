@@ -18,7 +18,8 @@ class LifeOsNativePackage : ReactPackage {
         return listOf(
             LifeOsWidgetBridgeModule(reactContext),
             AvenWakeWordBridgeModule(reactContext),
-            LifeOsAlarmBridgeModule(reactContext)
+            LifeOsAlarmBridgeModule(reactContext),
+            LifeOsPcmAudioModule(reactContext)
         )
     }
 

@@ -57,5 +57,51 @@ export async function GET(req: Request) {
     await doc.save();
   }
 
-  return NextResponse.json({ schedule: doc.toObject() });
+  const { fetchAuthoritativeSurfaceProjection } = await import(
+    "@/server/services/surfaceProjection.service"
+  );
+  const surface = await fetchAuthoritativeSurfaceProjection(
+    userId,
+    req.headers.get("x-timezone") || undefined
+  ).catch(() => null);
+  const taskPrompts: Array<Record<string, any>> = [];
+  const activeExec: any = surface?.activeExecution;
+  if (activeExec && activeExec.status === "PROPOSAL_PENDING") {
+    const entityId = activeExec.occurrenceId || activeExec.taskId || "task";
+    taskPrompts.push({
+      id: `task_start_${entityId}`,
+      kind: "TASK_START_PROMPT",
+      date: doc?.date || getTodayDateString(),
+      scheduledAtUtc: Date.now(),
+      title: activeExec.title || "Focus block ready",
+      subtitle: "Ready to start?",
+      taskId: activeExec.taskId || "",
+      occurrenceId: activeExec.occurrenceId || "",
+    });
+  } else if (
+    activeExec &&
+    activeExec.status === "ACTIVE" &&
+    activeExec.durationMode !== "OPEN_ENDED" &&
+    activeExec.startedAtMs &&
+    activeExec.plannedDurationMinutes > 0
+  ) {
+    const plannedEndUtc =
+      activeExec.startedAtMs + activeExec.plannedDurationMinutes * 60_000;
+    const entityId = activeExec.occurrenceId || activeExec.taskId || "task";
+    taskPrompts.push({
+      id: `task_end_${entityId}_${plannedEndUtc}`,
+      kind: "TASK_END_CHECKIN",
+      date: doc?.date || getTodayDateString(),
+      scheduledAtUtc: plannedEndUtc,
+      title: activeExec.title || "Wrapping up?",
+      subtitle: "Done or need more time?",
+      taskId: activeExec.taskId || "",
+      occurrenceId: activeExec.occurrenceId || "",
+    });
+  }
+
+  return NextResponse.json({
+    schedule: doc ? doc.toObject() : null,
+    taskPrompts,
+  });
 }

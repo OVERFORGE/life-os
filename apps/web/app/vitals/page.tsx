@@ -198,9 +198,17 @@ function toLocalDateIso(d: Date): string {
   ).padStart(2, "0")}`;
 }
 
+function getBiologicalTodayDateString(rolloverHour = 4): string {
+  const now = new Date();
+  if (now.getHours() < rolloverHour) {
+    now.setDate(now.getDate() - 1);
+  }
+  return toLocalDateIso(now);
+}
+
 export default function VitalsPage() {
   const router = useRouter();
-  const todayStr = useMemo(() => getTodayDateString(), []);
+  const todayStr = useMemo(() => getBiologicalTodayDateString(4), []);
 
   const [activeView, setActiveView] = useState<"overview" | "gym" | "nutrition" | "phases">("overview");
   const [timeframe, setTimeframe] = useState<"today" | "7d" | "30d">("today");
@@ -439,13 +447,14 @@ export default function VitalsPage() {
       }
 
       if (need("vitals:energy-1d")) {
+        const energyRange = timeframe === "today" ? "1d" : timeframe;
         tasks.push(
-          fetch(`/api/telemetry/energy-history?range=1d&timezone=${encodeURIComponent(tz)}`)
+          fetch(`/api/telemetry/energy-history?range=${energyRange}&timezone=${encodeURIComponent(tz)}`)
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
               if (d) {
                 setEnergyHistory(d);
-                setCacheEntry("vitals:energy-1d", d, {
+                setCacheEntry(`vitals:energy-${timeframe}`, d, {
                   ...CACHE_TTLS.telemetry,
                   tags: ["telemetry", "daily-log", "vitals", "dashboard"],
                 });
@@ -774,15 +783,17 @@ export default function VitalsPage() {
     showToast("Vitals exported");
   };
 
-  /* ---------------- Derived Sleep Telemetry (Real Only) ---------------- */
+  /* ---------------- Derived Sleep Telemetry (Real Only, Timeframe-Aware) ---------------- */
   const sleepHorizon = useMemo(() => {
+    const windowDays = timeframe === "30d" ? 30 : 7;
     const days: { dayLetter: string; dateStr: string; hours: number | null; isToday: boolean }[] =
       [];
-    const now = new Date();
+    const [ty, tm, td] = todayStr.split("-").map(Number);
+    const anchor = new Date(ty, (tm || 1) - 1, td || 1);
 
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(now.getDate() - i);
+    for (let i = windowDays - 1; i >= 0; i--) {
+      const d = new Date(anchor);
+      d.setDate(anchor.getDate() - i);
       const iso = toLocalDateIso(d);
       const dayLetter = ["S", "M", "T", "W", "T", "F", "S"][d.getDay()];
 
@@ -804,13 +815,13 @@ export default function VitalsPage() {
 
     const logged = days.filter((d) => d.hours !== null) as Array<{ hours: number }>;
     if (logged.length === 0) {
-      return { days, avgDisplay: "No data" };
+      return { days, avgDisplay: "No data", avgHours: null as number | null, loggedCount: 0 };
     }
     const avg = logged.reduce((acc, c) => acc + c.hours, 0) / logged.length;
     const avgH = Math.floor(avg);
     const avgM = Math.round((avg - avgH) * 60);
-    return { days, avgDisplay: `${avgH}h ${avgM}m` };
-  }, [historyLogs, todayLog, todayStr]);
+    return { days, avgDisplay: `${avgH}h ${avgM}m`, avgHours: avg, loggedCount: logged.length };
+  }, [historyLogs, todayLog, todayStr, timeframe]);
 
   const todayNaps = useMemo(() => {
     const raw = (todayLog.sleep as any)?.naps;
@@ -829,21 +840,32 @@ export default function VitalsPage() {
   }, [todayNaps]);
 
   const sleepHoursDisplay = useMemo(() => {
+    if (timeframe !== "today") {
+      if (sleepHorizon.avgHours === null) return "—";
+      const hrs = Math.floor(sleepHorizon.avgHours);
+      const mins = Math.round((sleepHorizon.avgHours - hrs) * 60);
+      return `${hrs}h ${mins.toString().padStart(2, "0")}m`;
+    }
     const hVal = todayLog.sleep?.hours;
     if (typeof hVal !== "number" || !Number.isFinite(hVal)) return "—";
     const hrs = Math.floor(hVal);
     const mins = Math.round((hVal - hrs) * 60);
     return `${hrs}h ${mins.toString().padStart(2, "0")}m`;
-  }, [todayLog]);
+  }, [todayLog, timeframe, sleepHorizon]);
 
   const sleepRangeDisplay = useMemo(() => {
+    if (timeframe !== "today") {
+      if (sleepHorizon.loggedCount === 0) return "No nights logged";
+      const label = timeframe === "7d" ? "7-day avg" : "30-day avg";
+      return `${label} · ${sleepHorizon.loggedCount} ${sleepHorizon.loggedCount === 1 ? "night" : "nights"}`;
+    }
     const asleep = todayLog.sleep?.sleepTime;
     const awake = todayLog.sleep?.wakeTime;
     if (asleep && awake) return `${asleep} – ${awake}`;
     if (asleep) return `Bed ${asleep}`;
     if (awake) return `Woke ${awake}`;
     return "Not logged";
-  }, [todayLog]);
+  }, [todayLog, timeframe, sleepHorizon]);
 
   /* ---------------- Derived Energy, Stress & Mood Telemetry (Real Only) ---------------- */
   const energyCheckinsToday = useMemo(() => {
@@ -854,26 +876,62 @@ export default function VitalsPage() {
   }, [todayLog]);
 
   const latestEnergyScore = useMemo(() => {
+    if (timeframe !== "today") {
+      const windowDays = timeframe === "30d" ? 30 : 7;
+      const dates = new Set(sleepHorizon.days.slice(-windowDays).map((d) => d.dateStr));
+      const vals: number[] = [];
+      for (const h of historyLogs) {
+        if (h?.date && dates.has(h.date) && typeof h.mental?.energy === "number") {
+          vals.push(h.mental.energy);
+        }
+      }
+      if (typeof todayLog.mental?.energy === "number" && !historyLogs.some((h) => h.date === todayStr)) {
+        vals.push(todayLog.mental.energy);
+      }
+      if (vals.length > 0) return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+    }
     if (energyCheckinsToday.length > 0) return energyCheckinsToday[0].energy;
     if (typeof todayLog.mental?.energy === "number") return todayLog.mental.energy;
     const pct = energyHistory?.summary?.currentEnergyPct;
     if (typeof pct === "number") return Math.max(1, Math.min(5, Math.round((pct / 100) * 4 + 1)));
     return null;
-  }, [energyCheckinsToday, todayLog, energyHistory]);
+  }, [energyCheckinsToday, todayLog, energyHistory, timeframe, sleepHorizon, historyLogs, todayStr]);
 
   const latestStressScore = useMemo(() => {
+    if (timeframe !== "today") {
+      const windowDays = timeframe === "30d" ? 30 : 7;
+      const dates = new Set(sleepHorizon.days.slice(-windowDays).map((d) => d.dateStr));
+      const vals: number[] = [];
+      for (const h of historyLogs) {
+        if (h?.date && dates.has(h.date) && typeof h.mental?.stress === "number") {
+          vals.push(h.mental.stress);
+        }
+      }
+      if (vals.length > 0) return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+    }
     const withStrain = energyCheckinsToday.find((c) => typeof c.strain === "number");
     if (withStrain?.strain) return withStrain.strain;
     if (typeof todayLog.mental?.stress === "number") return todayLog.mental.stress;
     return null;
-  }, [energyCheckinsToday, todayLog]);
+  }, [energyCheckinsToday, todayLog, timeframe, sleepHorizon, historyLogs]);
 
   const latestMoodScore = useMemo(() => {
+    if (timeframe !== "today") {
+      const windowDays = timeframe === "30d" ? 30 : 7;
+      const dates = new Set(sleepHorizon.days.slice(-windowDays).map((d) => d.dateStr));
+      const vals: number[] = [];
+      for (const h of historyLogs) {
+        if (h?.date && dates.has(h.date) && typeof h.mental?.mood === "number") {
+          vals.push(h.mental.mood);
+        }
+      }
+      if (vals.length > 0) return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+    }
     const withMood = energyCheckinsToday.find((c) => typeof c.mood === "number");
     if (withMood?.mood) return withMood.mood;
     if (typeof todayLog.mental?.mood === "number") return todayLog.mental.mood;
     return null;
-  }, [energyCheckinsToday, todayLog]);
+  }, [energyCheckinsToday, todayLog, timeframe, sleepHorizon, historyLogs]);
 
   /* ---------------- Merged Physical Activity (Backend + Offline Queue) ---------------- */
   const mergedActivities = useMemo<PhysicalActivityItem[]>(() => {

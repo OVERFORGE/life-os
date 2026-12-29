@@ -70,6 +70,31 @@ object LifeOsCheckinScheduler {
                     )
                 )
             }
+            val taskPrompts = root.optJSONArray("taskPrompts")
+            if (taskPrompts != null) {
+                for (i in 0 until taskPrompts.length()) {
+                    val tp = taskPrompts.optJSONObject(i) ?: continue
+                    val id = tp.optString("id", "")
+                    val kind = tp.optString("kind", "")
+                    val schedAt = tp.optLong("scheduledAtUtc", 0L)
+                    if (id.isEmpty() || kind.isEmpty() || schedAt <= 0L) continue
+                    if (prompts.none { it.promptId == id }) {
+                        prompts.add(
+                            StoredCheckinPrompt(
+                                promptId = id,
+                                kind = kind,
+                                date = tp.optString("date", date),
+                                slotIndex = 0,
+                                scheduledAtUtc = schedAt,
+                                title = tp.optString("title", if (kind == "TASK_END_CHECKIN") "Wrapping up?" else "Focus block ready"),
+                                subtitle = tp.optString("subtitle", if (kind == "TASK_END_CHECKIN") "Done or need more time?" else "Ready to start?"),
+                                taskId = tp.optString("taskId", ""),
+                                occurrenceId = tp.optString("occurrenceId", "")
+                            )
+                        )
+                    }
+                }
+            }
             val activePrompt = root.optJSONObject("activePrompt")
             if (activePrompt != null) {
                 val id = activePrompt.optString("id", "")
