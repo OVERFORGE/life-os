@@ -1,7 +1,7 @@
 import { connectDB } from "@/server/db/connect";
 import { DailyLog } from "@/server/db/models/DailyLog";
 import { User } from "@/server/db/models/User";
-import { getTodayDateString } from "@/utils/date";
+import { getActiveDate } from "@life-os/execution-kernel";
 
 import { getAuthSession } from "@/lib/auth";
 
@@ -24,9 +24,15 @@ export async function GET() {
 
   await connectDB();
 
-  const userDoc: any = await User.findById(userId).select("settings.timezone timezone").lean();
-  const tz = userDoc?.settings?.timezone || userDoc?.timezone;
-  const today = getTodayDateString(tz);
+  const userDoc: any = await User.findById(userId)
+    .select("settings.timezone timezone preferences.dayRolloverHour")
+    .lean();
+  const tz = userDoc?.settings?.timezone || userDoc?.timezone || "UTC";
+  const dayRolloverHour =
+    typeof userDoc?.preferences?.dayRolloverHour === "number"
+      ? userDoc.preferences.dayRolloverHour
+      : 4;
+  const today = getActiveDate(tz, dayRolloverHour);
 
   const log = await DailyLog.findOne({ userId, date: today }).lean();
 
@@ -60,9 +66,15 @@ export async function POST(req: Request) {
 
   await connectDB();
 
-  const userDoc: any = await User.findById(userId).select("settings.timezone timezone").lean();
-  const tz = userDoc?.settings?.timezone || userDoc?.timezone;
-  const today = getTodayDateString(tz);
+  const userDoc: any = await User.findById(userId)
+    .select("settings.timezone timezone preferences.dayRolloverHour")
+    .lean();
+  const tz = userDoc?.settings?.timezone || userDoc?.timezone || "UTC";
+  const dayRolloverHour =
+    typeof userDoc?.preferences?.dayRolloverHour === "number"
+      ? userDoc.preferences.dayRolloverHour
+      : 4;
+  const today = getActiveDate(tz, dayRolloverHour);
   const result = await upsertDailyLogWithOutbox({
     userId,
     date: today,

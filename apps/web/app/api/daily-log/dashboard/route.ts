@@ -14,10 +14,12 @@ export async function GET() {
 
   await connectDB();
 
-  const logs = await DailyLog.find({ userId })
-    .sort({ date: 1 }) // oldest → newest
+  const logsDesc = await DailyLog.find({ userId })
+    .sort({ date: -1 }) // newest first so limit(60) gets the most recent 60 days
     .limit(60)
     .lean();
+
+  const logs = logsDesc.reverse(); // oldest -> newest for charts
 
   return NextResponse.json(logs);
 }

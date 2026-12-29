@@ -429,14 +429,14 @@ export default function VitalsPage() {
         );
       }
 
-      if (need("vitals:activity")) {
+      if (need(`vitals:activity-${timeframe}`)) {
         tasks.push(
           fetch(`/api/vitals/activity?days=${daysParam}&timezone=${encodeURIComponent(tz)}`)
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
               if (d?.ok) {
                 setActivityData(d);
-                setCacheEntry("vitals:activity", d, {
+                setCacheEntry(`vitals:activity-${timeframe}`, d, {
                   ...CACHE_TTLS.activity,
                   tags: ["activity", "gym", "vitals", "health"],
                 });
@@ -446,7 +446,7 @@ export default function VitalsPage() {
         );
       }
 
-      if (need("vitals:energy-1d")) {
+      if (need(`vitals:energy-${timeframe}`)) {
         const energyRange = timeframe === "today" ? "1d" : timeframe;
         tasks.push(
           fetch(`/api/telemetry/energy-history?range=${energyRange}&timezone=${encodeURIComponent(tz)}`)
@@ -969,36 +969,39 @@ export default function VitalsPage() {
     userProfile?.targetCalories || userProfile?.maintenanceCalories || 2200;
 
   const formattedTodayDate = useMemo(() => {
-    return new Date().toLocaleDateString("en-US", {
+    const [y, m, d] = todayStr.split("-").map(Number);
+    return new Date(y, (m || 1) - 1, d || 1).toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
     });
-  }, []);
+  }, [todayStr]);
 
   const topSummarySentence = useMemo(() => {
     const parts: string[] = [];
     if (sleepHoursDisplay !== "—") {
-      parts.push(`${sleepHoursDisplay} sleep logged`);
+      parts.push(`${sleepHoursDisplay} sleep`);
     }
     if (latestEnergyScore !== null) {
-      parts.push(`energy is ${energyLabel(latestEnergyScore).toLowerCase()}`);
+      parts.push(`${energyLabel(latestEnergyScore)} energy`);
     }
     if (latestStressScore !== null) {
-      parts.push(`stress is ${stressLabel(latestStressScore).toLowerCase()}`);
+      parts.push(`${stressLabel(latestStressScore)} stress`);
     }
     if (mergedActivities.length > 0) {
       parts.push(
-        `${activityCounts.gymCount} ${
-          activityCounts.gymCount === 1 ? "workout" : "workouts"
-        } and ${activityCounts.walkCount} ${
-          activityCounts.walkCount === 1 ? "walk" : "walks"
-        } in the last ${timeframe === "30d" ? "30" : "7"} days`
+        `${activityCounts.gymCount} ${activityCounts.gymCount === 1 ? "workout" : "workouts"}`
       );
     }
     if (parts.length === 0) {
-      return "Log a check-in, workout, or meal to see today's vitals.";
+      return "Log a check-in, workout, or meal to see your vitals.";
     }
-    return parts.join(" · ") + ".";
+    if (timeframe === "7d") {
+      return `7-day avg: ${parts.join(" · ")}`;
+    }
+    if (timeframe === "30d") {
+      return `30-day avg: ${parts.join(" · ")}`;
+    }
+    return parts.join(" · ");
   }, [
     sleepHoursDisplay,
     latestEnergyScore,
@@ -1164,11 +1167,13 @@ export default function VitalsPage() {
                   <div className="flex items-center gap-2">
                     <Sparkles size={14} className="text-[#D98B2B]" />
                     <span className="text-xs font-semibold uppercase tracking-wider text-[#D98B2B]">
-                      Today
+                      {timeframe === "today" ? "Today" : timeframe === "7d" ? "Last 7 Days" : "Last 30 Days"}
                     </span>
-                    <span className="text-xs text-[#85827A]">· {formattedTodayDate}</span>
+                    {timeframe === "today" && (
+                      <span className="text-xs text-[#85827A]">· {formattedTodayDate}</span>
+                    )}
                   </div>
-                  <p className="text-sm md:text-[15px] text-[#D8D5CD] leading-relaxed">
+                  <p className="text-sm md:text-[15px] text-[#F7F5F0] font-medium leading-snug truncate">
                     {topSummarySentence}
                   </p>
                 </div>
@@ -1239,7 +1244,7 @@ export default function VitalsPage() {
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-[#85827A] font-medium">
-                        {formattedTodayDate}
+                        {timeframe === "today" ? formattedTodayDate : timeframe === "7d" ? "7D Avg" : "30D Avg"}
                       </span>
                       <button
                         type="button"
@@ -1337,36 +1342,41 @@ export default function VitalsPage() {
                     </div>
                   </div>
 
-                  {/* 7-Day Horizon Bar Chart */}
+                  {/* Sleep Horizon Bar Chart */}
                   <div className="pt-2 flex flex-col gap-2">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="uppercase text-[10px] font-bold tracking-wider text-[#85827A] font-mono">
-                        Last 7 Days
+                        {timeframe === "30d" ? "Last 30 Days" : "Last 7 Days"}
                       </span>
                       <span className="text-[#85827A] text-[11px] font-mono">
                         Avg {sleepHorizon.avgDisplay}
                       </span>
                     </div>
 
-                    <div className="flex items-end justify-between gap-1.5 h-16 pt-2">
+                    <div className={`flex items-end justify-between h-16 pt-2 ${sleepHorizon.days.length > 10 ? "gap-[3px]" : "gap-1.5"}`}>
                       {sleepHorizon.days.map((d, idx) => {
-                        const hasVal = d.hours !== null;
+                        const hasVal = d.hours !== null && d.hours > 0;
                         const heightPct = hasVal
-                          ? Math.min(100, Math.max(18, ((d.hours as number) / 9) * 100))
-                          : 12;
+                          ? Math.min(100, Math.max(20, ((d.hours as number) / 10) * 100))
+                          : 10;
+                        const showLabel =
+                          sleepHorizon.days.length <= 10 ||
+                          idx === 0 ||
+                          idx === sleepHorizon.days.length - 1 ||
+                          idx % 5 === 0;
                         return (
                           <div
-                            key={idx}
-                            className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
+                            key={d.dateStr}
+                            className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end min-w-0"
                           >
                             <div
                               style={{ height: `${heightPct}%` }}
                               className={`w-full rounded-sm transition-all ${
                                 !hasVal
-                                  ? "bg-[#23242A]/40"
+                                  ? "bg-[#23242A]/50"
                                   : d.isToday
-                                  ? "bg-[#D98B2B] shadow-[0_0_8px_rgba(217,139,43,0.4)]"
-                                  : "bg-[#2E3038] hover:bg-[#3A3D47]"
+                                  ? "bg-[#D98B2B] shadow-[0_0_8px_rgba(217,139,43,0.45)]"
+                                  : "bg-[#D98B2B]/45 hover:bg-[#D98B2B]/75"
                               }`}
                               title={
                                 hasVal
@@ -1375,11 +1385,11 @@ export default function VitalsPage() {
                               }
                             />
                             <span
-                              className={`text-[10px] font-mono ${
+                              className={`text-[10px] font-mono h-3 ${
                                 d.isToday ? "text-[#D98B2B] font-bold" : "text-[#66635B]"
                               }`}
                             >
-                              {d.dayLetter}
+                              {showLabel ? d.dayLetter : ""}
                             </span>
                           </div>
                         );
