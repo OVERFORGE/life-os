@@ -1248,9 +1248,11 @@ export class LifeOSOrchestrationGraph {
       .addNode("execute_unregistered", async (state: ConversationGraphStateType) => {
         const rt = this.getRuntime(state.executionId);
         const { req } = rt;
-        const response =
+        const { translateErrorForUser } = await import("../grounding/UserSafeErrorTranslator");
+        const response = translateErrorForUser(
           state.routingEval?.userExplanation ||
-          "The requested action cannot be executed because the required capability is not registered.";
+            "The requested action cannot be executed because the required capability is not registered."
+        );
         rt.mainExecutionFinished = true;
         rt.fillerSettled = true;
         this.emitText(req, response);

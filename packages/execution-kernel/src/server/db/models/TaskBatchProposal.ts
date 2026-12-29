@@ -44,3 +44,4 @@ const TaskBatchProposalSchema = new Schema(
 
 export const TaskBatchProposal =
   models.TaskBatchProposal || model("TaskBatchProposal", TaskBatchProposalSchema);
+

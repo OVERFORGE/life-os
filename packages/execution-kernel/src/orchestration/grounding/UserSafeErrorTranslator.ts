@@ -17,6 +17,7 @@ const INTERNAL_TECHNICAL_PATTERNS: RegExp[] = [
   /Failed to apply changes:/i,
   /\[INVALID_CAPABILITY_PARAMETERS\]/i,
   /\[UNREGISTERED_ACTION_TYPE\]/i,
+  /not registered in the LifeOS capability catalog/i,
   /\bcoverageStatus\b/i,
   /\bREAD_EMPTY\b/,
   /\bCAPABILITY_EXECUTION_FAILED\b/,
@@ -83,6 +84,11 @@ export function translateErrorForUser(
   }
   if (err.includes("DUPLICATE_DETECTED:")) {
     return err.replace(/^.*DUPLICATE_DETECTED:\s*/, "");
+  }
+
+  // Unregistered capability catalog rejection
+  if (/not registered in the LifeOS capability catalog/i.test(err)) {
+    return "I don't have a direct tool for that specific action yet — tell me what you're trying to do and I'll handle it another way.";
   }
 
   // Goal proposal / confirmation gaps

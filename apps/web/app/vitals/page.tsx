@@ -226,6 +226,10 @@ export default function VitalsPage() {
 
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [isSleepHistoryOpen, setIsSleepHistoryOpen] = useState(false);
+  const [isEditingSleep, setIsEditingSleep] = useState(false);
+  const [editSleepTime, setEditSleepTime] = useState("");
+  const [editWakeTime, setEditWakeTime] = useState("");
+  const [isSavingSleep, setIsSavingSleep] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -1175,10 +1179,82 @@ export default function VitalsPage() {
                       </div>
                       <h3 className="text-sm font-bold text-[#F7F5F0]">Sleep &amp; Rest</h3>
                     </div>
-                    <span className="text-xs text-[#85827A] font-medium">
-                      {formattedTodayDate}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-[#85827A] font-medium">
+                        {formattedTodayDate}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditSleepTime(checkinForm.sleepTime || "00:00");
+                          setEditWakeTime(checkinForm.wakeTime || "07:30");
+                          setIsEditingSleep((v) => !v);
+                        }}
+                        className="px-2 py-0.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-medium text-[#D98B2B] transition cursor-pointer"
+                      >
+                        {isEditingSleep ? "Cancel" : "Edit"}
+                      </button>
+                    </div>
                   </div>
+
+                  {isEditingSleep ? (
+                    <div className="rounded-xl bg-[#111113] border border-white/[0.08] p-3 flex flex-col gap-2.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-1 text-[10px] text-[#85827A] uppercase tracking-wider">
+                          Bedtime
+                          <input
+                            type="time"
+                            value={editSleepTime}
+                            onChange={(e) => setEditSleepTime(e.target.value)}
+                            className="rounded-lg bg-[#17171A] border border-white/[0.1] px-2 py-1 text-xs font-mono text-[#F7F5F0]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-[10px] text-[#85827A] uppercase tracking-wider">
+                          Wake time
+                          <input
+                            type="time"
+                            value={editWakeTime}
+                            onChange={(e) => setEditWakeTime(e.target.value)}
+                            className="rounded-lg bg-[#17171A] border border-white/[0.1] px-2 py-1 text-xs font-mono text-[#F7F5F0]"
+                          />
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSavingSleep || !editSleepTime || !editWakeTime}
+                        onClick={async () => {
+                          setIsSavingSleep(true);
+                          try {
+                            const res = await fetch("/api/vitals/sleep", {
+                              method: "PUT",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                sleepTime: editSleepTime,
+                                wakeTime: editWakeTime,
+                              }),
+                            });
+                            if (res.ok) {
+                              const json = await res.json();
+                              const payload = json?.data || json;
+                              setCheckinForm((prev) => ({
+                                ...prev,
+                                sleepTime: payload.sleepTime || editSleepTime,
+                                wakeTime: payload.wakeTime || editWakeTime,
+                                sleepHours: payload.hours ?? prev.sleepHours,
+                              }));
+                              setIsEditingSleep(false);
+                              showToast("Sleep window updated");
+                            }
+                          } finally {
+                            setIsSavingSleep(false);
+                          }
+                        }}
+                        className="w-full py-1.5 rounded-lg bg-[#D98B2B] hover:bg-[#E59D3E] disabled:opacity-50 text-[11px] font-semibold text-[#111113] transition cursor-pointer"
+                      >
+                        {isSavingSleep ? "Saving..." : "Save sleep"}
+                      </button>
+                    </div>
+                  ) : null}
 
                   <div className="flex items-baseline justify-between pt-2">
                     <div>

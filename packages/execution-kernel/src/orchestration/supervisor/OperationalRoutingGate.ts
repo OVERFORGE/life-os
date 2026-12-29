@@ -99,7 +99,7 @@ export function evaluateOperationalRouting(semanticTurn: SemanticTurn): RoutingE
         category: "UNREGISTERED_CAPABILITY",
         eligibleForImmediateExecution: false,
         rejectionCode: "UNREGISTERED_CAPABILITY",
-        userExplanation: "I don't have a direct tool for that specific action yet — tell me what you're trying to do and I'll handle it another way.",
+        userExplanation: `The capability '${rawUrn}' is not registered in the LifeOS capability catalog.`,
       };
     }
     if (canonicalUrn !== rawUrn) {
